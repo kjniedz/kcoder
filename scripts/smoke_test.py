@@ -41,6 +41,16 @@ FAKE_CLAUDE = textwrap.dedent('''
         sys.exit(0)
     if sys.argv[1:2] == ["--version"]:
         print("9.9.9 (fake)"); sys.exit(0)
+    if sys.argv[1:3] == ["auth", "login"]:      # the in-app sign-in: a link, then a code on stdin
+        print("Opening browser to sign in...")
+        print("If the browser didn't open, visit: https://fake.example/oauth?redirect_uri=code&state=xyz")
+        print("Paste code here if prompted > ", end=""); sys.stdout.flush()
+        code = sys.stdin.readline().strip()
+        with open(os.path.join(D, "login.log"), "a") as f:
+            f.write("code %s\\n" % code)
+        if code == "good-code":
+            print("Login successful"); sys.exit(0)
+        print("Invalid code"); sys.exit(1)
     def out(d):
         print(json.dumps(d)); sys.stdout.flush()
     def turn(n):
@@ -225,6 +235,17 @@ def main() -> int:
                     r = req("archive", sid=sid)
                     time.sleep(1.5)
                     check("archive ends the claude process", r.get("ok", True) and "error" not in r and not compat.pid_alive(pid3), json.dumps(r)[:200])
+                if not WINDOWS:
+                    # the in-app Claude sign-in: kcoderd runs `claude auth login` under a pty, hands back the link, takes the code
+                    r = req("claude_login", action="start")
+                    check("claude_login start gives the link", r.get("running") is True and "fake.example/oauth" in str(r.get("url")), json.dumps(r)[:300])
+                    r = req("claude_login", action="code", code="good-code")
+                    try:
+                        login_log = open(os.path.join(fake, "login.log"), encoding="utf-8").read()
+                    except OSError:
+                        login_log = ""
+                    check("claude_login code signs in", r.get("done") is True and r.get("signed_in") is True and "code good-code" in login_log
+                          and isinstance(r.get("claude"), dict), json.dumps(r)[:300] + " | " + login_log[-100:])
         except Exception as exc:  # noqa: BLE001
             check("websocket session + terminal", False, f"{type(exc).__name__}: {exc}")
 

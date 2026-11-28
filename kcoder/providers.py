@@ -73,7 +73,8 @@ _OUTAGE_TEXT = ("rate limit", "rate_limit", "usage limit", "session limit", "wee
                 "capacity", "too many requests", "quota")
 # an API error from Claude Code that means its sign-in was refused, not that the model or the request was
 _AUTH_TEXT = ("401", "authentication_error", "invalid x-api-key", "invalid api key", "unauthorized")
-_LOGIN_TEXT = ("token expired", "has expired", "oauth", "please run /login", "not logged in", "login required")   # unmistakably the login
+_LOGIN_TEXT = ("token expired", "has expired", "login expired", "oauth", "please run /login", "run /login", "not logged in",
+               "login required", "re-authenticate", "sign in again", "logged out")   # unmistakably the login
 _MODEL_TEXT = ("403", "permission_error", "404", "not_found_error", "does not have access", "not available",
                "no access", "not supported", "not permitted")
 
@@ -1120,7 +1121,8 @@ class ClaudeCodeBackend:
                     hooks.usage(total_in, int(u.get("output_tokens") or 0), cache_read=cr, cache_write=cw,
                                 cost=float(d.get("total_cost_usd") or 0.0), context=min(context, total_in) if context else None)
                     if d.get("is_error") or d.get("subtype") not in (None, "success"):
-                        text_ = f"{d.get('subtype') or ''} {str(d.get('result') or '')}"
+                        sub = d.get("subtype") or ""
+                        text_ = f"{sub} {str(d.get('result') or '')}" if sub != "success" else str(d.get("result") or "")
                         low = text_.lower()
                         if any(k in low for k in ("usage limit", "hit your limit", "session limit", "weekly limit",
                                                   "credit balance", "out of usage", "extra usage", "out of credits")):

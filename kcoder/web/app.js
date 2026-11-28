@@ -17,6 +17,7 @@ const SLASH = [
   ['/fork', 'fork this chat'], ['/compact', 'summarise history to free context'], ['/export', 'download as markdown'], ['/recap', 'where we left off (/recap new rewrites it)'],
   ['/archive', 'archive this chat'], ['/shell', 'toggle the shell pane'], ['/grid', 'sessions: the grid'],
   ['/panes', 'sessions: 1 to 4 panes (/panes 2)'], ['/terminal', 'toggle this pane between chat and terminal view'],
+  ['/login', 'sign in to your Claude plan again (the link and the code, right here)'],
 ];
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -1791,6 +1792,7 @@ async function slashCommand(sid, line) {
   try {
     switch (cmd) {
       case '/help': settingsDialog(); return true;
+      case '/login': claudeDialog({ login: true }); return true;
       case '/clear': await request('clear', { sid }); return true;
       case '/cd': if (arg) await request('set', { sid, cwd: arg }); return true;
       case '/trust': if (arg) await request('set', { sid, trust: arg }); else toast('trust: ' + s.trust); return true;
@@ -2542,9 +2544,9 @@ async function settingsDialog() {
   });
 }
 
-async function claudeDialog() {
+async function claudeDialog(opts = {}) {
   if (!state.connected) { toast('kcoderd is not running: Claude is fine, the app just cannot reach kcoderd. ' + (window.pywebview ? 'It is being started; try again in a few seconds.' : 'Run `kcoder app` in a terminal.'), 'warn'); return; }
-  const d = openDialog(`<h2>your Claude plan<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body setup"><div id="cl-body" class="help plain">checking…</div></div>
+  const d = openDialog(`<h2>your Claude plan<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body setup"><div id="cl-login" class="cl-login" hidden></div><div id="cl-body" class="help plain">checking…</div></div>
     <div class="foot"><span class="help plain" id="cl-status"></span><span class="spacer" style="flex:1"></span><button data-cl="check">Check again</button><button class="primary" data-cl="login">Reconnect Claude</button></div>`, 'claude');
   const body = $('#cl-body', d), status = $('#cl-status', d);
   const render = (c) => {
@@ -2571,11 +2573,72 @@ async function claudeDialog() {
     } catch (err) { el.textContent = err.message; }
   };
   state._renderClaude = render;
-  render(await refreshClaude());
   let poll = null;
   const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
+  // the in-app sign-in: kcoderd runs `claude auth login` and this panel shows the link and takes the code.
+  // On this Mac the browser link comes back to Claude Code by itself; from the phone (or any other machine)
+  // the page shows a code to paste here instead.
+  const remote = isPhone() || !!RELAY;
+  const panel = $('#cl-login', d);
+  const loginDone = async () => {
+    stopPoll(); const now = await refreshClaude(); render(now);
+    if (now.on_plan) toast(`Claude plan connected${now.email ? ' as ' + now.email : ''}`, 'ok');
+  };
+  const showLogin = (r) => {
+    panel.hidden = false;
+    const link = remote ? r.url : (r.browser_url || r.url);
+    if (r.done) {
+      panel.dataset.url = '';
+      panel.innerHTML = r.signed_in ? `<div class="help plain"><b class="ok">Signed in.</b> ${esc(r.text || '')}</div>`
+        : `<div class="help plain"><b class="warn">The sign-in did not finish.</b> ${esc(r.text || '')}</div><div class="row"><button data-cl="login">Try again</button></div>`;
+      return;
+    }
+    if (!link) { panel.innerHTML = `<div class="help plain">starting Claude Code's sign-in… ${esc(r.text || '')}</div>`; return; }
+    if (panel.dataset.url === link) { const t = $('.cl-tail', panel); if (t) t.textContent = r.text || ''; return; }   // keep the code field while typing
+    panel.dataset.url = link;
+    panel.innerHTML = `<div class="label-h">sign in to your Claude plan</div>
+      <div class="row"><button class="primary" data-cl="open">Open the sign-in page</button><button data-cl="copy">Copy the link</button><button data-cl="cancel">Cancel</button></div>
+      <div class="help plain">Sign in with the Claude account that holds your plan. ${remote ? 'The page then shows a code: paste it below.' : 'The page hands the sign-in back to Claude Code by itself; if it shows a code instead, paste it below.'}</div>
+      <a class="cl-link" href="${esc(link)}" target="_blank" rel="noopener">${esc(link)}</a>
+      <div class="row cl-code"><input id="cl-code" placeholder="paste the code from the page" autocomplete="off" spellcheck="false"><button class="primary" data-cl="code">Sign in</button></div>
+      <div class="help plain cl-tail">${esc(r.text || '')}</div>`;
+  };
+  const pollLogin = () => {
+    stopPoll(); let n = 0;
+    poll = setInterval(async () => {
+      if (state.dialog !== 'claude' || ++n > 400) { stopPoll(); return; }
+      try { const s = await request('claude_login'); showLogin(s); if (s.done) await loginDone(); } catch (err) { stopPoll(); status.textContent = err.message; }
+    }, 1500);
+  };
+  const pollPlan = (c) => {        // the Terminal window flow: wait for the login to change
+    const was = c.email; let n = 0; stopPoll();
+    poll = setInterval(async () => {
+      if (state.dialog !== 'claude' || ++n > 90) { stopPoll(); return; }
+      const now = await refreshClaude();
+      if (now.on_plan && (n > 3 || now.email !== was || !c.on_plan)) { stopPoll(); render(now); status.textContent = ''; toast(`Claude plan connected${now.email ? ' as ' + now.email : ''}`, 'ok'); }
+    }, 2000);
+  };
+  const startLogin = async () => {
+    const c = state.claude || {};
+    if (!c.installed) { const r = await request('connect', { provider: 'claude', action: 'install' }); status.textContent = r.message + ' Waiting for you to sign in…'; pollPlan(c); return; }
+    status.textContent = 'starting the sign-in…';
+    const r = await request('claude_login', { action: 'start' });
+    if (r.error) {                  // no pseudo-terminal here (Windows): the Terminal window flow
+      const t = await request('connect', { provider: 'claude', action: 'login' });
+      status.textContent = t.message + ' Waiting for you to sign in…'; pollPlan(c); return;
+    }
+    status.textContent = '';
+    showLogin(r);
+    if (r.done) { await loginDone(); return; }
+    if (!remote && r.browser_url) openExternal(r.browser_url);
+    pollLogin();
+  };
+  render(await refreshClaude());
+  if (opts.login) startLogin();
+  d.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'cl-code') { e.preventDefault(); const b = $('[data-cl="code"]', d); if (b) b.click(); } });
   d.addEventListener('click', async (e) => {
     if (e.target.closest('[data-x]')) { stopPoll(); closeDialog(); return; }
+    const a = e.target.closest('a.cl-link'); if (a) { e.preventDefault(); openExternal(a.href); return; }
     const rm = e.target.closest('[data-rm]');
     if (rm) { stopPoll(); if (!(await confirmDialog(`Remove ${rm.dataset.rm}?`, 'New sessions will not have it; a running one keeps it until it ends.'))) { claudeDialog(); return; } try { const r = await request('connectors', { action: 'remove', name: rm.dataset.rm }); if (r.error) throw new Error(r.error); toast('removed', 'ok'); } catch (err) { toast(err.message, 'err'); } claudeDialog(); return; }
     const b = e.target.closest('[data-cl]'); if (!b) return;
@@ -2590,16 +2653,16 @@ async function claudeDialog() {
         if (r.error) throw new Error(r.error); toast(`added ${name.trim()}; new sessions can use it`, 'ok'); claudeDialog();
       }
       else if (b.dataset.cl === 'clear') { render(await refreshClaude(true)); toast('limit cleared; the next turn checks it again', 'ok'); }
-      else if (b.dataset.cl === 'login') {
-        const c = state.claude || {};
-        const r = await request('connect', { provider: 'claude', action: c.installed ? 'login' : 'install' });
-        status.textContent = r.message + ' Waiting for you to sign in…';
-        const was = c.email; let n = 0; stopPoll();
-        poll = setInterval(async () => {
-          if (state.dialog !== 'claude' || ++n > 90) { stopPoll(); return; }
-          const now = await refreshClaude();
-          if (now.on_plan && (n > 3 || now.email !== was || !c.on_plan)) { stopPoll(); render(now); status.textContent = ''; toast(`Claude plan connected${now.email ? ' as ' + now.email : ''}`, 'ok'); }
-        }, 2000);
+      else if (b.dataset.cl === 'login') await startLogin();
+      else if (b.dataset.cl === 'open') { if (panel.dataset.url) openExternal(panel.dataset.url); }
+      else if (b.dataset.cl === 'copy') { try { await navigator.clipboard.writeText(panel.dataset.url || ''); toast('link copied', 'ok'); } catch { toast('could not copy; select the link and copy it', 'warn'); } }
+      else if (b.dataset.cl === 'cancel') { stopPoll(); await request('claude_login', { action: 'cancel' }); panel.hidden = true; panel.dataset.url = ''; panel.innerHTML = ''; }
+      else if (b.dataset.cl === 'code') {
+        const inp = $('#cl-code', d); const code = (inp && inp.value || '').trim();
+        if (!code) { status.textContent = 'paste the code from the sign-in page first'; return; }
+        status.textContent = 'signing in…'; b.disabled = true;
+        try { const r = await request('claude_login', { action: 'code', code }); if (r.error) throw new Error(r.error); status.textContent = ''; showLogin(r); if (r.done) await loginDone(); else b.disabled = false; }
+        catch (err) { b.disabled = false; throw err; }
       }
     } catch (err) { status.textContent = err.message; }
   });
@@ -2667,7 +2730,8 @@ async function setupDialog(pid) {
       switch (b.dataset.su) {
         case 'connect': { status.textContent = 'checking the key…'; const r = await request('connect', { provider: id, api_key: $('#su-key', d).value }); state.providers = r.providers || state.providers; toast(r.message, 'ok'); closeDialog(); return; }
         case 'default': { const r = await request('connect', { provider: id, action: 'default' }); state.providers = r.providers || state.providers; provs = state.providers; toast(r.message, 'ok'); render(); return; }
-        case 'install': case 'login': { const r = await request('connect', { provider: 'claude', action: b.dataset.su }); status.textContent = r.message; return; }
+        case 'login': { closeDialog(); claudeDialog({ login: true }); return; }     // the in-app sign-in: the link and the code, no Terminal
+        case 'install': { const r = await request('connect', { provider: 'claude', action: 'install' }); status.textContent = r.message; return; }
         case 'check': { status.textContent = 'checking…'; provs = await refreshProviders(); render(); status.textContent = ''; return; }
         case 'use-claude': { const r = await request('connect', { provider: 'claude' }); state.providers = r.providers || state.providers; toast(r.message, 'ok'); closeDialog(); return; }
       }
@@ -3127,7 +3191,7 @@ $('#statusbar').addEventListener('click', (e) => {
 });
 $('#btn-version').addEventListener('click', () => settingsDialog());
 $('#btn-claude').addEventListener('click', () => claudeDialog());
-document.addEventListener('click', (e) => { if (e.target.closest('[data-fix="claude"]')) claudeDialog(); });
+document.addEventListener('click', (e) => { if (e.target.closest('[data-fix="claude"]')) claudeDialog({ login: true }); });
 // a session pinned to a model that is out (weekly Fable limit, a model the plan lacks): back to the provider's default, and the last prompt goes again
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-fix="default"]'); if (!b) return;

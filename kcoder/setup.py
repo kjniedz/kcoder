@@ -202,3 +202,186 @@ def claude_login_command() -> str:
     return (f"clear; echo 'Connecting your Claude plan: a browser window will open. Sign in with your Claude account.'; "
             f"env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN {shlex.quote(path)} auth login --claudeai; "
             f"echo; echo 'Done. You can close this window; kcoder picks it up by itself.'")
+
+
+# ----------------------------------------------------------------------
+# signing in to the Claude plan from inside the app: kcoderd runs
+# `claude auth login --claudeai` itself, under a pseudo-terminal, and hands the
+# page the sign-in link and a place to paste the code, so no Terminal window
+# is needed (and the phone can do it too)
+# ----------------------------------------------------------------------
+
+import re as _re
+import threading as _threading
+import time as _time
+
+_ANSI = _re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]|\r")
+LOGIN_TIMEOUT = 600
+
+
+class _ClaudeLogin:
+    def __init__(self):
+        self.proc = None
+        self.fd = None
+        self.text = ""
+        self.url = ""              # the link Claude Code prints: sign in there, paste the code it shows
+        self.browser_url = ""      # the link it would hand the browser: finishes by itself on this Mac
+        self.started = 0.0
+        self.code = None           # exit code when done
+        self.lock = _threading.RLock()     # start() and cancel() call status() while holding it
+        self.browser_file = os.path.join(_data_dir(), "claude-login-browser.txt")
+
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self) -> dict:
+        import pty
+        with self.lock:
+            if self.running():
+                return self.status()
+            path = claude_path()
+            if not path:
+                return {"error": "Claude Code is not installed"}
+            env = _prov._claude_env()
+            for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+                env.pop(k, None)
+            env["TERM"] = "xterm-256color"
+            env.setdefault("HOME", os.path.expanduser("~"))
+            # the browser Claude Code opens is a script that notes the link for us instead
+            try:
+                os.remove(self.browser_file)
+            except OSError:
+                pass
+            hook = os.path.join(_data_dir(), "claude-login-browser.sh")
+            with open(hook, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nprintf '%s\\n' \"$1\" >> " + shlex.quote(self.browser_file) + "\n")
+            os.chmod(hook, 0o755)
+            env["BROWSER"] = hook
+            master, slave = pty.openpty()
+            try:
+                self.proc = subprocess.Popen([path, "auth", "login", "--claudeai"], stdin=slave, stdout=slave, stderr=slave,
+                                             env=env, close_fds=True, start_new_session=True)
+            except OSError as exc:
+                os.close(master); os.close(slave)
+                return {"error": f"could not start claude auth login: {exc}"}
+            os.close(slave)
+            self.fd, self.text, self.url, self.browser_url, self.code = master, "", "", "", None
+            self.started = _time.time()
+            _threading.Thread(target=self._read, daemon=True, name="claude-login").start()
+        # the link shows up within a second or two
+        for _ in range(100):
+            if self.url or not self.running():
+                break
+            _time.sleep(0.1)
+        return self.status()
+
+    def _read(self):
+        fd, proc = self.fd, self.proc
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            with self.lock:
+                self.text = (self.text + chunk.decode("utf-8", "replace"))[-20000:]
+                self._parse()
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        proc.wait()
+        with self.lock:
+            self.code = proc.returncode
+        _prov.forget_claude_auth()
+
+    def _parse(self):
+        plain = _ANSI.sub("", self.text)
+        if not self.url:
+            m = _re.search(r"https://\S+", plain)
+            if m:
+                self.url = m.group(0).rstrip(".,)")
+        if not self.browser_url:
+            try:
+                with open(self.browser_file, encoding="utf-8") as f:
+                    first = f.readline().strip()
+                if first.startswith("http"):
+                    self.browser_url = first
+            except OSError:
+                pass
+
+    def status(self) -> dict:
+        with self.lock:
+            running = self.running()
+            if running and _time.time() - self.started > LOGIN_TIMEOUT:
+                self._kill(); running = False
+            plain = _ANSI.sub("", self.text)
+            tail = [ln.strip() for ln in plain.split("\n")
+                    if ln.strip() and "https://" not in ln and not ln.strip().startswith("Paste code")][-3:]
+            self._parse()
+            done = self.proc is not None and not running
+            return {"running": running, "done": done, "signed_in": done and self.code == 0, "url": self.url,
+                    "browser_url": self.browser_url, "waiting_code": running and "paste code" in plain.lower(),
+                    "text": " · ".join(tail)[-400:]}
+
+    def send_code(self, code: str) -> dict:
+        code = (code or "").strip()
+        with self.lock:
+            if not self.running():
+                return {"error": "the sign-in is not running; start it again"}
+            if not code:
+                return {"error": "paste the code first"}
+            try:
+                os.write(self.fd, (code + "\n").encode())
+            except OSError as exc:
+                return {"error": f"could not hand the code to Claude Code: {exc}"}
+        for _ in range(150):          # claude exchanges the code and exits within a few seconds
+            if not self.running():
+                break
+            _time.sleep(0.1)
+        return self.status()
+
+    def _kill(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+
+    def cancel(self) -> dict:
+        with self.lock:
+            self._kill()
+            if self.proc is not None:
+                try:
+                    self.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+        return self.status()
+
+
+def _data_dir() -> str:
+    from . import paths
+    os.makedirs(paths.DATA_DIR, exist_ok=True)
+    return paths.DATA_DIR
+
+
+_login = None
+
+
+def claude_login(action: str = "status", code: str = "") -> dict:
+    """The in-app sign-in: start it (returns the link), ask how it is going,
+    hand it the code the page showed, or cancel it. Not on Windows (no pty):
+    the app falls back to a PowerShell window there."""
+    global _login
+    if compat.WINDOWS:
+        return {"error": "the in-app sign-in needs a terminal on Windows"}
+    if _login is None:
+        _login = _ClaudeLogin()
+    if action == "start":
+        return _login.start()
+    if action == "code":
+        return _login.send_code(code)
+    if action == "cancel":
+        return _login.cancel()
+    return _login.status()

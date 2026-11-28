@@ -499,7 +499,7 @@ class Engine:
             result = "error"
             del self.messages[min(turn_start, len(self.messages)):]
             self.emit("error", text=f"{exc} kcoder only runs Claude on your Claude plan, so nothing ran and nothing was billed. "
-                                    "Reconnect your Claude account (`kcoder login`, or the Claude button in the app) and send again.",
+                                    "Type /login in the chat (or click Reconnect Claude), sign in with your Claude account, and send again.",
                       fix="claude-login")
         except ModelUnavailable as exc:
             result = "error"

@@ -143,7 +143,9 @@ The first time the app opens it asks you to **connect your AI**:
   Claude Code and sign in". A Terminal (PowerShell on Windows) window installs
   Claude Code, then your browser opens so you can sign in to your Claude
   account. Come back to the app; it notices by itself. No API key, no
-  per-token billing.
+  per-token billing. Signing in again later never needs the Terminal: type
+  `/login` in any chat (or click **Reconnect Claude**) and the sign-in link
+  appears in the app, with a field for the code the page shows.
 - **An API key instead** (Anthropic API, DeepSeek, Qwen, Kimi, GLM, MiniMax,
   Xiaomi MiMo). Click the "Get a key" link, paste the key, click Connect. The
   key is checked against the provider and saved on your computer only
@@ -894,7 +896,7 @@ to the model; drag a folder to work there, or use `/cd`. Leaving with `/exit`
 detaches; the session keeps running and `kcoder attach` brings it back.
 `/close` ends it. Slash commands: `/model`, `/provider`, `/trust`, `/auto`,
 `/queue`, `/fork`, `/compact`, `/export`, `/archive`, `/name`, `/title`,
-`/grid`, `/panes N`, `/terminal`, `/shell`, `/help`.
+`/grid`, `/panes N`, `/terminal`, `/shell`, `/login`, `/help`.
 
 While it works, a spinner shows the elapsed time and a live token estimate;
 when the turn finishes kcoder prints the exact counts (`✓ 4.2s · 12,043 in →
@@ -963,9 +965,14 @@ Logs: `~/.local/share/kcoder/daemon.log` and
 **"Claude Code's sign-in was refused (401 …)"** or any `authentication_error`
 from a turn: Claude Code's login to your Claude account is no longer accepted
 (it expired, was revoked, or an API key got into Claude Code's own settings).
-Click **Reconnect Claude** on the red note (or run `kcoder login`), sign in
-with the Claude account that holds the plan, and send again. Nothing was
-billed. If the session is pinned to **fable** (from before the picker went,
+Claude Code's own wording for this ("Login expired · Run /login to sign in
+again") is caught too. Click **Reconnect Claude** on the red note, or type
+`/login` in any chat: the Claude dialog opens with the sign-in link. On the
+Mac the browser opens on it and hands the sign-in back by itself; from the
+phone, open the link, sign in with the Claude account that holds the plan,
+and paste the code the page shows into the dialog. kcoderd runs `claude auth
+login` for you, so no Terminal window is involved (`kcoder login` in a
+terminal still works). Then send again. Nothing was billed. If the session is pinned to **fable** (from before the picker went,
 or from the terminal's `/model`), the error says so instead: Fable is not on
 every plan and has its own weekly limit, and the error carries a **use the
 plan's default model** button that unpins the session and sends the last

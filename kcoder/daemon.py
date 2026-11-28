@@ -1291,7 +1291,8 @@ class Manager:
             self._log_usage(session, event)
             self._quota_warn()
         elif t == "plan":
-            share = session.meta.setdefault("plan_share", {})
+            share = session.meta.get("plan_share") or {}     # a saved None is a missing one
+            session.meta["plan_share"] = share
             if event.get("delta"):
                 share[event["limit"]] = round(float(share.get(event["limit"]) or 0.0) + float(event["delta"]), 4)
             share["seen"] = time.time()
@@ -1761,6 +1762,18 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         except ValueError as exc:
             raise RequestError(str(exc))
         return {"message": msg, "providers": await loop.run_in_executor(None, setup.providers_info)}
+
+    if t == "claude_login":
+        # sign in to the Claude plan from the page: kcoderd runs `claude auth login` under a pty and the
+        # page shows the link and takes the code (start | status | code | cancel)
+        from .providers import forget_claude_auth
+        action = str(req.get("action") or "status")
+        if action == "start":
+            forget_claude_auth()
+        r = await asyncio.get_running_loop().run_in_executor(None, setup.claude_login, action, str(req.get("code") or ""))
+        if r.get("done"):
+            r["claude"] = await asyncio.get_running_loop().run_in_executor(None, setup.claude_status)
+        return r
 
     if t == "claude_plan":
         # the Claude account kcoder runs on: status, and clearing limits the user reset themselves
