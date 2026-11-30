@@ -423,6 +423,12 @@ select:hover { border-color: var(--accent); }
 .cpane.focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 .split[data-n="1"] .cpane.focused { box-shadow: none; border-color: var(--line-2); }
 .cpane.drop { outline: 2px dashed var(--accent); outline-offset: -5px; }
+.split[data-n="2"] .cpane-bar, .split[data-n="3"] .cpane-bar, .split[data-n="4"] .cpane-bar { cursor: grab; }
+.split:not(.zoomed) .cpane-bar:active { cursor: grabbing; }
+.cpane.dragging { opacity: .45; }
+.cpane.drop-before::before, .cpane.drop-after::after { content: ''; position: absolute; top: 0; bottom: 0; width: 3px; background: var(--accent); z-index: 5; pointer-events: none; }
+.cpane.drop-before::before { left: 0; }
+.cpane.drop-after::after { right: 0; }
 .cpane-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); background: var(--bg-3); font-size: 12px; white-space: nowrap; overflow: hidden; flex: 0 0 auto; min-height: 30px; }
 .cpane.focused .cpane-bar { background: var(--accent-soft); }
 .cpane-bar .picker { background: none; border: none; font-weight: 700; color: var(--fg); padding: 0 4px; overflow: hidden; text-overflow: ellipsis; max-width: 45%; flex: 0 1 auto; }

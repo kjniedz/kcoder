@@ -182,8 +182,9 @@ place.
 The sessions tab shows every live session as a **grid** of panes, or **1, 2, 3
 or 4 sessions side by side** with the project sidebar. The `grid / 1 / 2 / 3 / 4`
 picker above the sessions switches layouts (the palette does too). Drag a chat from
-the sidebar onto a pane, or click the pane's name to pick one. The layout is
-remembered.
+the sidebar onto a pane, or click the pane's name to pick one. Drag a pane by its
+bar onto another to move it there (its menu has move left / right too); the moved
+pane stays the selected one. The layout is remembered.
 
 Every pane has its own input and trust picker, and a **chat /
 terminal** toggle that renders the same session as a plain transcript.

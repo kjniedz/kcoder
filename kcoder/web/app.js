@@ -64,6 +64,7 @@ const state = {
   layout: JSON.parse(localStorage.getItem('kcoder.layout') || 'null') || { panes: [localStorage.getItem('kcoder.sid') || null], focus: 0, zoom: null },
   broadcast: localStorage.getItem('kcoder.broadcast') === 'on',
   dragChat: null,          // chat being dragged from the sidebar onto a pane
+  dragPane: null,          // index of the side-by-side pane being dragged by its bar to another spot
   statsDays: Number(localStorage.getItem('kcoder.statsDays') || 30),   // 1 = today, 0 = all time
   statsDate: null,            // a single day picked in the stats view (YYYY-MM-DD)
   statsMetric: null,
@@ -1572,8 +1573,8 @@ function mountComposer(slot, sid, termStyle) {
   // the $ button docks this session's shell under the chat (voice input is the mic button and the palette)
   $('.sh', form).addEventListener('click', (e) => { e.preventDefault(); toggleShellDrawer(form); });
   ta.addEventListener('paste', (e) => onPaste(e, comp));
-  form.addEventListener('drop', (e) => { if (state.dragChat) return; const files = Array.from(e.dataTransfer.files || []); if (files.length) { e.preventDefault(); e.stopPropagation(); addFiles(comp, files); } });
-  form.addEventListener('dragover', (e) => { if (!state.dragChat) e.preventDefault(); });
+  form.addEventListener('drop', (e) => { if (state.dragChat || state.dragPane != null) return; const files = Array.from(e.dataTransfer.files || []); if (files.length) { e.preventDefault(); e.stopPropagation(); addFiles(comp, files); } });
+  form.addEventListener('dragover', (e) => { if (!state.dragChat && state.dragPane == null) e.preventDefault(); });
   form.addEventListener('submit', (e) => { e.preventDefault(); submitComposer(comp); });
   $('.stop', form).addEventListener('click', () => request('interrupt', { sid }).catch(() => {}));
   menu.addEventListener('mousedown', (e) => { const it = e.target.closest('.item'); if (it) { e.preventDefault(); comp.menuSel = Number(it.dataset.i); applyMenu(comp); } });
@@ -3248,6 +3249,23 @@ function splitClose(i) {
   renderSplit(); renderSidebar(); focusComposer();
 }
 function splitFocus(i) { if (i < 0 || i >= state.layout.panes.length) return; state.layout.focus = i; if (state.layout.zoom != null) state.layout.zoom = i; saveLayout(); syncSid(); renderSplit(); renderSidebar(); renderTitlebars(); focusComposer(); }
+// Drag a pane by its bar onto another pane (or pick move left / right from its menu) and it takes
+// that spot: the pane elements travel with their sessions so no log is rebuilt, and the moved pane
+// stays the selected one.
+function moveSplitPane(from, to, before) {
+  const L = state.layout; const n = L.panes.length;
+  if (from === to || from < 0 || to < 0 || from >= n || to >= n) return;
+  const split = $('#split'); const els = Array.from(split.children);
+  const order = els.map((_, i) => i); order.splice(from, 1);
+  order.splice(order.indexOf(to) + (before ? 0 : 1), 0, from);
+  if (order.every((i, j) => i === j)) return;
+  L.panes = order.map((i) => L.panes[i]); L.focus = order.indexOf(from);
+  if (L.zoom != null) L.zoom = order.indexOf(L.zoom);
+  saveLayout();
+  for (const i of order) split.appendChild(els[i]);
+  renderSplit(); renderSidebar(); renderTitlebars(); focusComposer();
+}
+function clearPaneMarks() { for (const p of $$('#split .cpane')) p.classList.remove('drop-before', 'drop-after'); }
 function toggleZoom(i) { const idx = i == null ? state.layout.focus : i; state.layout.zoom = state.layout.zoom === idx ? null : idx; state.layout.focus = idx; saveLayout(); renderSplit(); focusComposer(); }
 async function pickSession(i) {
   const items = []; const seen = new Set();
@@ -3474,6 +3492,15 @@ function wireCpane(pane) {
     const b = e.target.closest('[data-act]'); if (b && sid) handleAction(b, sid);
   });
   bar.addEventListener('change', (e) => { const s = e.target.closest('select[data-act]'); if (s && pane.dataset.sid) handleAction(s, pane.dataset.sid); });
+  // the bar is the handle: drag it onto another pane to move this one there (not from its buttons)
+  bar.draggable = true;
+  bar.addEventListener('pointerdown', (e) => { bar._grab = !e.target.closest('button, select, a, input'); });
+  bar.addEventListener('dragstart', (e) => {
+    if (!bar._grab || state.layout.panes.length < 2 || state.layout.zoom != null) { e.preventDefault(); return; }
+    state.dragPane = idx(); pane.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', pane.dataset.sid || '');
+  });
+  bar.addEventListener('dragend', () => { state.dragPane = null; pane.classList.remove('dragging'); clearPaneMarks(); });
   const log = $('.chat-log', pane);
   log.addEventListener('click', (e) => {
     const sid = pane.dataset.sid;
@@ -3492,10 +3519,20 @@ function wireCpane(pane) {
   fin.addEventListener('input', () => runFind(pane, true));
   fin.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); stepFind(pane, e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') { e.preventDefault(); closeFind(pane); } });
   fb.addEventListener('click', (e) => { const b = e.target.closest('[data-find]'); if (!b) return; if (b.dataset.find === 'close') closeFind(pane); else stepFind(pane, b.dataset.find === 'next' ? 1 : -1); });
-  pane.addEventListener('dragover', (e) => { const files = e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'); if (state.dragChat || files) { e.preventDefault(); e.dataTransfer.dropEffect = state.dragChat ? 'move' : 'copy'; pane.classList.add('drop'); } });
-  pane.addEventListener('dragleave', (e) => { if (!pane.contains(e.relatedTarget)) pane.classList.remove('drop'); });
+  pane.addEventListener('dragover', (e) => {
+    if (state.dragPane != null) {
+      if (state.dragPane === idx()) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      const r = pane.getBoundingClientRect(); const before = (e.clientX - r.left) < r.width / 2;
+      pane.classList.toggle('drop-before', before); pane.classList.toggle('drop-after', !before);
+      return;
+    }
+    const files = e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'); if (state.dragChat || files) { e.preventDefault(); e.dataTransfer.dropEffect = state.dragChat ? 'move' : 'copy'; pane.classList.add('drop'); }
+  });
+  pane.addEventListener('dragleave', (e) => { if (!pane.contains(e.relatedTarget)) pane.classList.remove('drop', 'drop-before', 'drop-after'); });
   pane.addEventListener('drop', (e) => {
     pane.classList.remove('drop');
+    if (state.dragPane != null) { e.preventDefault(); const from = state.dragPane; state.dragPane = null; const before = pane.classList.contains('drop-before'); clearPaneMarks(); moveSplitPane(from, idx(), before); return; }
     if (state.dragChat) { e.preventDefault(); const sid = state.dragChat; state.dragChat = null; assignPane(idx(), sid); return; }
     const files = Array.from(e.dataTransfer.files || []);
     if (files.length) { e.preventDefault(); const form = $('.composer', pane); if (form && form._comp) addFiles(form._comp, files); else toast('pick a session for this pane first', 'warn'); }
@@ -3506,6 +3543,8 @@ async function paneMenu(pane) {
   const sid = pane.dataset.sid; const s = sid && state.sessions.get(sid);
   const i = Number(pane.dataset.pane);
   const items = [['pick', 'Switch session…'], ['find', 'Find in session', keyHint('find')], ['zoom', state.layout.zoom != null ? 'Back to the grid' : 'Pop out this pane', keyHint('zoom')], ['split', 'Add a pane', keyHint('split')], ['close', 'Close this pane', keyHint('close')], ['fullscreen', 'Full screen', keyHint('fullscreen')]];
+  if (i > 0) items.push(['left', '◀ Move this pane left']);
+  if (i < state.layout.panes.length - 1) items.push(['right', 'Move this pane right ▶']);
   if (s) {
     items.push(['trust', `Trust: ${s.trust}`, '/trust']);
     if (s.status === 'working' || s.status === 'waiting') items.push(['interrupt', 'Interrupt', keyHint('interrupt')]);
@@ -3521,6 +3560,8 @@ async function paneMenu(pane) {
       case 'zoom': toggleZoom(i); break;
       case 'split': splitAdd(null); break;
       case 'close': splitClose(i); break;
+      case 'left': moveSplitPane(i, i - 1, true); break;
+      case 'right': moveSplitPane(i, i + 1, false); break;
       case 'fullscreen': toggleFullscreen(); break;
       case 'trust': { const t = await chooseDialog('Trust', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything'], ['dry', 'dry run - plan and diff only, changes nothing']]); if (t) await request('set', { sid, trust: t }); break; }
       case 'rename': { const t = await promptDialog('Chat title', '', s.title || ''); if (t) await request('title', { sid, title: t }); break; }
