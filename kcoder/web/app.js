@@ -12,6 +12,7 @@ const BANNER = [
 
 const SLASH = [
   ['/help', 'show commands'], ['/clear', 'reset conversation history'], ['/cd', 'change working directory'],
+  ['/model', 'switch this session\'s model (opus, sonnet, haiku, default, other providers)'], ['/provider', 'same picker as /model'],
   ['/trust', 'auto | write | read | none | dry'], ['/auto', 'toggle auto-approve'],
   ['/title', 'set the chat title'], ['/name', 'rename the session'], ['/queue', 'add a follow-up task'],
   ['/fork', 'fork this chat'], ['/compact', 'summarise history to free context'], ['/export', 'download as markdown'], ['/recap', 'where we left off (/recap new rewrites it)'],
@@ -1810,6 +1811,13 @@ async function slashCommand(sid, line) {
       case '/skills': skillsDialog(); return true;
       case '/clear': await request('clear', { sid }); return true;
       case '/cd': if (arg) await request('set', { sid, cwd: arg }); return true;
+      case '/model': {
+        if (!arg) { modelPicker(sid); return true; }
+        const [p, ...m] = arg.split('/'); const prov = (state.providers || []).find((x) => x.id === p);
+        if (prov && m.length) await switchModel(sid, p, m.join('/')); else await switchModel(sid, s.provider, arg);
+        return true;
+      }
+      case '/provider': modelPicker(sid); return true;
       case '/trust': if (arg) await request('set', { sid, trust: arg }); else toast('trust: ' + s.trust); return true;
       case '/auto': await request('set', { sid, trust: s.trust === 'auto' ? 'read' : 'auto' }); return true;
       case '/title': if (arg) await request('title', { sid, title: arg }); return true;
@@ -2868,6 +2876,56 @@ async function changesDialog(sid) {
   load();
 }
 
+// ---- /model: every provider and its models in one list ----
+// a pinned model stays pinned (across kcoderd restarts too) until /model default; a model whose
+// plan limit is hit is marked, and its error still offers "use the plan's default model"
+const claudeModelNote = (pid, m) => {
+  if (pid !== 'claude' || !m || m === 'auto' || m === 'default') return '';
+  const fam = /fable/i.test(m) ? 'fable' : /sonnet/i.test(m) ? 'sonnet' : /haiku/i.test(m) ? 'haiku' : 'opus';
+  if (((state.claude || {}).limits || []).some((l) => l.scope === 'all' || l.scope === fam)) return 'limit reached';
+  return fam === 'fable' ? 'weekly Fable limit' : '';
+};
+async function switchModel(sid, pid, model) {
+  const s = state.sessions.get(sid) || {};
+  if (pid === s.provider) { await request('set', { sid, model }); toast(`model → ${model === 'default' && pid === 'claude' ? 'default (the plan\'s choice)' : model}`, 'ok'); return; }
+  const prov = (state.providers || []).find((x) => x.id === pid) || {};
+  if (!prov.configured) { setupDialog(pid); return; }
+  if (s.messages && !(await confirmDialog(`Switch to ${prov.label}?`, 'Message formats differ between providers, so this conversation\'s history is cleared. Files in the worktree are not touched.'))) return;
+  await request('set', { sid, provider: pid, model });
+  toast(`${prov.label} · ${model}`, 'ok');
+}
+async function modelPicker(sid) {
+  if (!sid) { toast('open a session first', 'err'); return; }
+  await refreshProviders();
+  const s = state.sessions.get(sid) || {};
+  const rows = [];
+  for (const p of state.providers || []) {
+    const models = (p.auto ? ['auto'] : []).concat(p.models || []);
+    if (!p.configured) { rows.push({ pid: p.id, model: p.default_model, label: p.label, meta: 'not set up · connect', off: true }); continue; }
+    for (const m of models) rows.push({ pid: p.id, model: m, label: p.label, meta: m === 'auto' ? `auto (${(p.tiers || {}).small || ''} / ${(p.tiers || {}).large || ''})` : m === 'default' && p.id === 'claude' ? 'default · the plan\'s own choice, as in the terminal' : claudeModelNote(p.id, m) ? `${m} · ${claudeModelNote(p.id, m)}` : m, cur: p.id === s.provider && m === s.model });
+  }
+  let sel = Math.max(0, rows.findIndex((r) => r.cur)), shown = rows;
+  const d = openDialog(`<div class="palette"><input id="mp-in" placeholder="model or provider… (provider/model to type any model)"><div class="list" id="mp-list"></div></div>`, 'palette');
+  const inp = $('#mp-in', d), list = $('#mp-list', d);
+  const render = () => {
+    let last = null;
+    list.innerHTML = shown.map((r, i) => { const head = r.pid !== last ? `<div class="group-h">${esc(r.label)}</div>` : ''; last = r.pid; return head + `<div class="item${i === sel ? ' sel' : ''}${r.off ? ' off' : ''}" data-i="${i}"><span>${esc(r.meta)}</span>${r.cur ? '<span class="meta">current</span>' : ''}</div>`; }).join('') || '<div class="empty-row">no match · press enter to use what you typed</div>';
+    const el = $('.item.sel', list); if (el) el.scrollIntoView({ block: 'nearest' });
+  };
+  const filter = () => { const q = inp.value.toLowerCase().trim(); shown = q ? rows.filter((r) => fuzzy((r.label + ' ' + r.pid + ' ' + r.meta).toLowerCase(), q)) : rows; const rank = (r) => { const m = (r.model || '').toLowerCase(); return m === q ? 0 : m.startsWith(q) ? 1 : m.includes(q) ? 2 : 3; }; sel = 0; shown.forEach((r, i) => { if (rank(r) < rank(shown[sel])) sel = i; }); render(); };
+  const run = async (i) => {
+    const r = shown[i]; const typed = inp.value.trim(); closeDialog();
+    try {
+      if (r) await switchModel(sid, r.pid, r.model);
+      else if (typed) { const [p, ...m] = typed.split('/'); if (m.length && (state.providers || []).some((x) => x.id === p)) await switchModel(sid, p, m.join('/')); else await switchModel(sid, s.provider, typed); }
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  inp.addEventListener('input', filter);
+  inp.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { sel = Math.min(shown.length - 1, sel + 1); render(); e.preventDefault(); } else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); render(); e.preventDefault(); } else if (e.key === 'Enter') { e.preventDefault(); run(sel); } });
+  list.addEventListener('click', (e) => { const it = e.target.closest('[data-i]'); if (it) run(Number(it.dataset.i)); });
+  render(); inp.focus();
+}
+
 // ---- per-repo instructions ----
 async function instructionsDialog(sid) {
   const s = state.sessions.get(sid) || state.chats.find((c) => c.id === sid) || {};
@@ -3138,6 +3196,7 @@ const SHORTCUTS = [
   { id: 'dialog-submit', keys: '⌘↩', label: 'submit a multi-line dialog', scope: 'composer' },
   // palette only
   { id: 'v-stats', palette: 'stats', run: () => setView('stats') },
+  { id: 'model', palette: 'switch model (/model)', run: () => modelPicker(state.sid) },
   { id: 'v-fun', palette: 'just for fun', run: () => setView('fun') },
   { id: 'v-mine', palette: 'just for fun: the token mine', run: () => funSelect('mine') },
   { id: 'v-2048', palette: 'just for fun: 2048', run: () => funSelect('2048') },
@@ -3573,7 +3632,7 @@ async function paneMenu(pane) {
   if (i > 0) items.push(['left', '◀ Move this pane left']);
   if (i < state.layout.panes.length - 1) items.push(['right', 'Move this pane right ▶']);
   if (s) {
-    items.push(['trust', `Trust: ${s.trust}`, '/trust']);
+    items.push(['model', `Model: ${s.provider}/${s.model}`, '/model'], ['trust', `Trust: ${s.trust}`, '/trust']);
     if (s.status === 'working' || s.status === 'waiting') items.push(['interrupt', 'Interrupt', keyHint('interrupt')]);
     if (s.project && s.project.git) items.push(['git', 'Git status'], ['pull', 'Pull from remote']);
     if (s.worktree) items.push(['merge', 'Merge into project'], ['pr', 'Open PR'], ['discard', 'Discard worktree']);
@@ -3590,6 +3649,7 @@ async function paneMenu(pane) {
       case 'left': moveSplitPane(i, i - 1, true); break;
       case 'right': moveSplitPane(i, i + 1, false); break;
       case 'fullscreen': toggleFullscreen(); break;
+      case 'model': modelPicker(sid); break;
       case 'trust': { const t = await chooseDialog('Trust', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything'], ['dry', 'dry run - plan and diff only, changes nothing']]); if (t) await request('set', { sid, trust: t }); break; }
       case 'rename': { const t = await promptDialog('Chat title', '', s.title || ''); if (t) await request('title', { sid, title: t }); break; }
       default: handleAction({ dataset: { act: v } }, sid);

@@ -728,17 +728,21 @@ seen during its turns, approximate when sessions run in parallel), and to
 reconnect or clear a limit you reset yourself. Each session's pane and
 sidebar row show its own share.
 
-**The plan's own model, always.** A Claude session in the app is on
+**The plan's own model by default.** A Claude session in the app starts on
 **default**: kcoder sends Claude Code no model flag, so it picks the model
 exactly as it does in the terminal (the plan's default, or the `model` in
 your own Claude Code settings) and keeps its own plan management, such as
 moving to Sonnet partway through a Max window. The pane shows which model it
-picked ("default → opus-4-8") and the usage log records that name. The app
-has no model picker, on the Mac or the phone: pinning `opus`, `sonnet` or
-`fable` never steps down, which is what made kcoder use far more of a plan
-than the terminal. The terminal client's `/model` and `kcoder --model NAME`
-still pin one for that session, until kcoderd restarts or the pinned model
-runs out, when the error offers **use the plan's default model**.
+picked ("default → opus-4-8") and the usage log records that name. To
+switch, type **/model** in a chat (or pick "Model" in the pane's ⋯ menu, or
+"switch model" in the palette): a list of every provider's models, with the
+current one marked, a filter as you type and Enter to pick; `/model sonnet`
+or `/model deepseek/deepseek-chat` switch without the list, and
+`/model default` goes back to the plan's choice. A pinned model (`opus`,
+`sonnet`, `haiku`, `fable`) never steps down, so it uses more of a plan than
+default does; it stays pinned, across kcoderd restarts too, until you switch
+again or it runs out, when the error offers **use the plan's default model**.
+The terminal client's `/model` and `kcoder --model NAME` do the same.
 **Effort** (Settings, `medium` by default) is passed to every Claude turn as
 Claude Code's `--effort`: `low` for the quickest answers, `high` for hard
 tasks, `default` to leave it to Claude Code. In a terminal: `kcoder login` and `kcoder
@@ -1012,12 +1016,11 @@ Mac the browser opens on it and hands the sign-in back by itself; from the
 phone, open the link, sign in with the Claude account that holds the plan,
 and paste the code the page shows into the dialog. kcoderd runs `claude auth
 login` for you, so no Terminal window is involved (`kcoder login` in a
-terminal still works). Then send again. Nothing was billed. If the session is pinned to **fable** (from before the picker went,
-or from the terminal's `/model`), the error says so instead: Fable is not on
+terminal still works). Then send again. Nothing was billed. If the session is pinned to **fable** (with `/model`), the error says so instead: Fable is not on
 every plan and has its own weekly limit, and the error carries a **use the
 plan's default model** button that unpins the session and sends the last
 prompt again. The same button is on a weekly limit error for a pinned
-model; kcoderd also unpins every Claude session when it starts.
+model, or type `/model` and pick another one (`opus`, `sonnet`).
 
 **"Claude Code was stopped from outside this turn (SIGTERM)"** means something
 ended the `claude` process while it worked: a kill command, the system, or
