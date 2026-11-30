@@ -1182,3 +1182,36 @@ html[data-phone] .cond-days .d { grid-template-columns: max-content 1fr auto aut
 .cl-login .cl-link { display: block; font-size: 11px; line-height: 1.4; color: var(--accent-text); word-break: break-all; text-decoration: underline; max-height: 4.2em; overflow: hidden; }
 .cl-login .row.cl-code { flex-wrap: nowrap; }
 .cl-login .row.cl-code input { flex: 1 1 auto; min-width: 0; }
+
+/* the background tab: agents at work and background jobs, per session */
+.bgview { flex-direction: column; }
+.bg-card .empty-line { color: var(--fg-dim); font-size: 12px; padding: 4px 0 2px; }
+.bg-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.bg-table th { text-align: left; font-weight: 600; color: var(--fg-dim); font-size: 10px; text-transform: uppercase; letter-spacing: .05em; padding: 2px 8px 6px 0; border-bottom: 1px solid var(--line); }
+.bg-table td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.bg-table tr:last-child td { border-bottom: none; }
+.bg-table th.num, .bg-table td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bg-table td.act { text-align: right; white-space: nowrap; padding-right: 0; }
+.bg-table td.act button { padding: 1px 7px; font-size: 11px; margin-left: 4px; }
+.bg-table td.what { width: 55%; word-break: break-word; }
+.bg-table td.what code { font-size: 11px; background: var(--bg-3); padding: 1px 5px; border-radius: 3px; }
+.bg-table .sub { color: var(--accent-text); font-size: 11px; margin-top: 3px; }
+.bg-table tr.live td.st { color: var(--accent-text); }
+.bg-table tr.failed td.st, .bg-table tr.lost td.st { color: var(--red); }
+.bg-table .link { background: none; border: none; padding: 0; color: var(--fg); font-weight: 700; text-align: left; cursor: pointer; }
+.bg-table .link:hover { color: var(--accent-text); }
+html[data-phone] .bg-table th:first-child, html[data-phone] .bg-table td:first-child { max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+/* skills dialog */
+.sk-body { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow: auto; }
+.sk-row { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
+.sk-row.off { opacity: .6; }
+.sk-head { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.sk-head code { font-size: 11px; color: var(--accent-text); }
+.sk-emoji { font-size: 15px; }
+.sk-desc { grid-column: 1; font-size: 12px; color: var(--fg-dim); line-height: 1.4; }
+.sk-act { grid-column: 2; grid-row: 1 / span 2; }
+.sk-act button { white-space: nowrap; font-size: 11px; }
+.sk-dirs { justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+html[data-phone] .sk-row { grid-template-columns: 1fr; } html[data-phone] .sk-act { grid-column: 1; grid-row: auto; }
+.dialog .sk-head { flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); width: auto; margin: 0; }
+.dialog .sk-head input { width: auto; margin: 0; }

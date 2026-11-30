@@ -25,6 +25,7 @@
   <button id="brand" class="brand" title="About kcoder"><pre id="banner" class="banner compact" aria-label="KCODER"></pre><span class="wordmark">kcoder</span></button>
   <nav class="views" role="tablist">
     <button data-view="wall" title="Sessions: the grid, or 1 to 4 panes">sessions</button>
+    <button data-view="background" title="Background: what every session is doing, its agents, and the background jobs">background</button>
     <button data-view="stats" title="Stats">stats</button>
     <button data-view="fun" title="Just for fun: the token mine and the arcade">fun</button>
   </nav>
@@ -68,6 +69,10 @@
       <div class="sidebar-foot"><button id="btn-archive-idle" class="link" hidden></button><button id="btn-archived" class="link" title="Projects with no live session, and archived chats, are hidden until you show them" hidden></button><span class="help">drag a chat onto a pane</span></div>
     </aside>
     <div id="split" class="split" data-n="1"></div>
+  </section>
+
+  <section id="view-background" class="view bgview" hidden>
+    <div id="bg-body" class="stats-body bg-body"></div>
   </section>
 
   <section id="view-stats" class="view statsview" hidden>

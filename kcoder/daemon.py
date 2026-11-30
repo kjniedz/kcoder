@@ -131,6 +131,8 @@ class Session:
         m["pending_review"] = {k: self.pending_review[k] for k in ("rid", "kind", "description")} if self.pending_review else None
         m["jobs"] = jobsmod.jobs_info(self) if self.jobs else [j for j in (self.meta.get("jobs") or []) if j.get("status") in ("running", "stopping", "lost")][-5:]
         m["model"] = self.engine.model
+        m["doing"] = list(dict(self.engine.open_tools).values()) if self.engine.busy else []   # copied: the turn thread writes it
+        m["turn_started_at"] = self.engine.turn_started_at if self.engine.busy else None
         m["cwd"] = self.engine.cwd
         m["trust"] = self.engine.trust
         m["auto_approve"] = self.engine.auto_approve
@@ -542,6 +544,7 @@ class Manager:
         """Runs on the event loop when a job's process exits."""
         session.meta["jobs"] = jobsmod.jobs_info(session)
         session.save_meta()
+        self.broadcast_sessions()      # the background tab lists every job by its snapshot
         secs = round((job.ended or time.time()) - job.started)
         tail = job.tail_text(40)
         self._record(session, {"t": "job", "ts": time.time(), "id": job.id, "name": job.name, "cmd": job.cmd, "status": job.status,
@@ -1328,6 +1331,8 @@ class Manager:
             if not session.meta.get("title"):
                 session.meta["title"] = chatlog.auto_title(session.engine.messages, session.meta["name"])
         self._record(session, event)
+        if t in ("tool_call", "tool_result"):
+            self._doing_changed()
         if t in ("status", "turn_start", "turn_model", "turn_end", "usage", "compaction", "fallback"):
             session.save_meta()
             self.broadcast_sessions()
@@ -1441,6 +1446,17 @@ class Manager:
 
     def chats_frame(self) -> str:
         return json.dumps({"type": "chats", "chats": self.history(), "projects": self.project_list()})
+
+    def _doing_changed(self) -> None:
+        """A tool call started or returned somewhere: the background tab shows what every
+        session is doing, so send a sessions frame, at most one every 1.5 s across all sessions."""
+        if getattr(self, "_doing_timer", None) is not None:
+            return
+
+        def fire():
+            self._doing_timer = None
+            self.broadcast_sessions()
+        self._doing_timer = self.loop.call_later(1.5, fire)
 
     def broadcast_sessions(self) -> None:
         if threading.current_thread() is not threading.main_thread():
@@ -1774,6 +1790,23 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if r.get("done"):
             r["claude"] = await asyncio.get_running_loop().run_in_executor(None, setup.claude_status)
         return r
+
+    if t == "skills":
+        # the custom agents kcoder hands to Claude Code: list, turn one on or off, add a folder of them
+        from . import skills as skillsmod
+        action = req.get("action") or "list"
+        try:
+            if action in ("enable", "disable"):
+                items = skillsmod.set_enabled(str(req.get("skill") or ""), action == "enable")
+            elif action == "add_dir":
+                items = skillsmod.add_dir(str(req.get("path") or ""))
+            else:
+                items = skillsmod.list_skills()
+        except KeyError:
+            raise RequestError("no such skill")
+        except FileNotFoundError as exc:
+            raise RequestError(f"no such folder: {exc}")
+        return {"skills": items, "dirs": skillsmod.dirs()}
 
     if t == "claude_plan":
         # the Claude account kcoder runs on: status, and clearing limits the user reset themselves
@@ -2712,7 +2745,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         running = [j for j in session.jobs.values() if j.status == "running"]
         if len(running) >= 8:
             raise RequestError("8 jobs are already running in this session; wait for or stop one")
-        return {"job": manager.start_job(session, cmd, str(req.get("name") or ""))}
+        job = manager.start_job(session, cmd, str(req.get("name") or ""))
+        manager.broadcast_sessions()
+        return {"job": job}
     if t == "job_list":
         return {"jobs": jobsmod.jobs_info(session)}
     if t in ("job_tail", "job_wait", "job_stop"):

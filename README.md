@@ -169,7 +169,7 @@ want built, and watch it work.
 `kcoder ui` opens it in a browser tab instead.
 
 **Header**, left to right: the KCODER banner (click it for About), the
-**sessions / stats / fun** tabs, a **search or run a command**
+**sessions / background / stats / fun** tabs, a **search or run a command**
 field (the command palette, ⌘K) and **+ new**. That is all the header ever
 holds. Everything
 informational sits in the one-line **status bar** at the bottom: daemon
@@ -403,6 +403,44 @@ the next one; yes / no on a pane answers it and the next comes up by itself.
 In the inbox: <kbd>↑</kbd>/<kbd>↓</kbd> move, yes / no answer and the
 selection moves on, <kbd>↩</kbd> opens a question, the changes view or the
 error details, and an "approve all" button answers every approval at once.
+
+### Background
+
+The **background** tab is the one place to see what is running: every
+session that is working right now with the tool call it is on (`Bash: npm
+test`, `Edit: app.js`), the **subagents** it has sent out (a Claude Code
+`Task` that is still open, with how long it has been at it) and the turn's
+elapsed time, with an interrupt button; every **background job** (`kcoder job
+run -- <command>`, see Automation) with its session, status, time, an output
+button (the same log and stop button the pane shows) and a stop; and any dev
+server a session has up. Click a session's name to open it. The page only
+changes when something does, so a click never lands on a rebuilt button, and
+the times tick by themselves. The status bar shows `▶ 2 jobs · 1 agent` while
+anything runs and clicks through; `/background` and the palette open it too.
+
+### Skills
+
+**Skills** are custom agents kcoder hands to Claude Code with every turn
+(`claude --agents`). kcoder bundles a marketing set from the MIT-licensed
+[agency-agents](https://github.com/msitarzewski/agency-agents) collection,
+adapted for kcoder (`kcoder/agents/`, see its ATTRIBUTION.md): the **Reddit
+Community Builder** (`/reddit`), **App Store Optimizer** (`/aso`), **TikTok
+Strategist** (`/tiktok`), **Instagram Curator** (`/instagram`), **YouTube
+Video Optimizer** (`/youtube`), **SEO Specialist** (`/seo`), **Growth
+Hacker** (`/growth`) and **Community Builder** (`/community`). In a chat,
+type the command with what you want (`/reddit plan a month on r/NewSkaters
+for this app`) and the turn asks Claude Code for that agent; with nothing
+after it the agent reads the project's CLAUDE.md and README and proposes
+where to start. You can also just ask for an agent by name. Each one is told
+to ground its advice in the project it is opened on, to answer in the chat
+unless asked to write files, and never to post, buy ads or create accounts:
+you publish. `/skills` (also in the palette: *skills*) lists them with an on /
+off switch each, an **ask in this session** button that puts the command in
+the prompt, and **add a folder of agents** for your own `.md` agents in the
+same format (frontmatter with `name` and `description`, then the prompt; an
+`alias` line gives it a slash command). Skills that are off are listed in
+config.json under `skills.off`, folders under `skills.dirs`. A change applies
+from the session's next turn.
 
 ### Inbox, stats, settings
 
@@ -897,7 +935,8 @@ to the model; drag a folder to work there, or use `/cd`. Leaving with `/exit`
 detaches; the session keeps running and `kcoder attach` brings it back.
 `/close` ends it. Slash commands: `/model`, `/provider`, `/trust`, `/auto`,
 `/queue`, `/fork`, `/compact`, `/export`, `/archive`, `/name`, `/title`,
-`/grid`, `/panes N`, `/terminal`, `/shell`, `/login`, `/help`.
+`/grid`, `/panes N`, `/terminal`, `/shell`, `/login`, `/background`, `/skills`
+and a skill's own command (`/reddit …`), `/help`.
 
 While it works, a spinner shows the elapsed time and a live token estimate;
 when the turn finishes kcoder prints the exact counts (`✓ 4.2s · 12,043 in →

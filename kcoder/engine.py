@@ -248,6 +248,8 @@ class Engine:
         self._interrupt = threading.Event()
         self._pending: _Approval | None = None
         self._turn_started = 0.0
+        self.turn_started_at = 0.0     # wall clock of the running turn's start (the background tab's elapsed)
+        self.open_tools: dict = {}     # tool calls in flight, id -> {name, description, since}: what the session is doing right now
         self.turn_in = 0               # tokens so far in the current turn (for the live status line)
         self.turn_out = 0
         self._turn_progress = False    # a backend reports cumulative progress itself (Claude Code)
@@ -434,6 +436,7 @@ class Engine:
 
     def _run_turn(self, content) -> None:
         self._turn_started = time.monotonic()
+        self.turn_started_at = time.time()
         self.turn_in = self.turn_out = 0
         self._turn_progress = False
         try:
@@ -870,4 +873,19 @@ class Engine:
     def emit(self, t: str, **fields) -> None:
         event = {"t": t, "ts": round(time.time(), 3)}
         event.update(fields)
+        self._track_doing(event)
         self._emit(event)
+
+    def _track_doing(self, event: dict) -> None:
+        """Keep `open_tools` current: the tool calls that have started and not
+        returned (a Claude Code subagent is a `Task` call that stays open for as
+        long as the agent works). The background tab lists them per session."""
+        t = event["t"]
+        if t == "tool_call":
+            self.open_tools[event.get("id")] = {"id": event.get("id"), "name": event.get("name"), "description": (event.get("description") or "")[:200], "since": event["ts"]}
+            if len(self.open_tools) > 20:
+                self.open_tools.pop(next(iter(self.open_tools)), None)
+        elif t == "tool_result":
+            self.open_tools.pop(event.get("id"), None)
+        elif t in ("turn_start", "turn_end", "history_reset"):
+            self.open_tools.clear()

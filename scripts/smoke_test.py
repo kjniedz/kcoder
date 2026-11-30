@@ -54,6 +54,11 @@ FAKE_CLAUDE = textwrap.dedent('''
     def out(d):
         print(json.dumps(d)); sys.stdout.flush()
     def turn(n):
+        if mode.get("tool"):      # a tool call in flight for a while (the background tab shows it)
+            tl = mode["tool"]
+            out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tool-%d" % n, "name": tl.get("name", "Bash"), "input": tl.get("input", {})}]}})
+            time.sleep(float(tl.get("sleep", 0)))
+            out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-%d" % n, "content": "done"}]}})
         text = "hello from the fake claude"
         out({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}})
         out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
@@ -66,6 +71,8 @@ FAKE_CLAUDE = textwrap.dedent('''
         time.sleep(1)
     with open(os.path.join(D, "turns.log"), "a") as tl:
         tl.write("start %d\\n" % os.getpid())
+    with open(os.path.join(D, "args.log"), "a") as al:
+        al.write(" ".join(sys.argv) + "\\n")
     if "--input-format" in sys.argv:        # one process, a turn per stream-json user line, until EOF
         n = 0
         for line in sys.stdin:
@@ -235,6 +242,43 @@ def main() -> int:
                     r = req("archive", sid=sid)
                     time.sleep(1.5)
                     check("archive ends the claude process", r.get("ok", True) and "error" not in r and not compat.pid_alive(pid3), json.dumps(r)[:200])
+                # skills: the bundled marketing agents, on / off, handed to claude as --agents
+                r = req("skills")
+                ids = [k.get("id") for k in r.get("skills", [])]
+                reddit = next((k for k in r.get("skills", []) if k.get("id") == "reddit-community-builder"), {})
+                check("skills list has the bundled agents", len(ids) >= 8 and reddit.get("alias") == "reddit" and reddit.get("enabled") is True
+                      and all(k.get("name") and k.get("description") for k in r.get("skills", [])), json.dumps(ids)[:300])
+                r = req("skills", action="disable", skill="seo-specialist")
+                off_ok = next((k for k in r.get("skills", []) if k.get("id") == "seo-specialist"), {}).get("enabled") is False
+                r = req("skills", action="enable", skill="seo-specialist")
+                on_ok = next((k for k in r.get("skills", []) if k.get("id") == "seo-specialist"), {}).get("enabled") is True
+                check("skills toggle off and on", off_ok and on_ok, json.dumps(r)[:200])
+                try:
+                    args_log = open(os.path.join(fake, "args.log"), encoding="utf-8").read()
+                except OSError:
+                    args_log = ""
+                agents_path = next((a for a in args_log.split() if a.endswith(".json") and "agents-" in a), "")
+                try:
+                    agents = json.load(open(agents_path, encoding="utf-8")) if agents_path else {}
+                except (OSError, ValueError):
+                    agents = {}
+                check("claude ran with --agents holding the skills", "--agents" in args_log and "reddit-community-builder" in agents
+                      and "prompt" in agents.get("reddit-community-builder", {}), args_log[-300:])
+                # the background tab's data: a tool call in flight shows in the session snapshot as `doing`
+                mode(tool={"name": "Task", "input": {"description": "look around"}, "sleep": 4})
+                sid4 = req("create", cwd=work, title="doing")["session"]["id"]
+                req("send", sid=sid4, text="go")
+                doing = []
+                for _ in range(40):
+                    time.sleep(0.25)
+                    snap = next((s for s in req("attach", sid="*").get("sessions", []) if s.get("id") == sid4), {})
+                    if snap.get("doing"):
+                        doing = snap["doing"]
+                        break
+                check("snapshot shows the tool call in flight", bool(doing) and doing[0].get("name") == "Task" and "look around" in doing[0].get("description", "")
+                      and snap.get("turn_started_at"), json.dumps(doing)[:200])
+                req("interrupt", sid=sid4)
+                mode()
                 if not WINDOWS:
                     # the in-app Claude sign-in: kcoderd runs `claude auth login` under a pty, hands back the link, takes the code
                     r = req("claude_login", action="start")

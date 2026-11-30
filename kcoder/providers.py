@@ -22,6 +22,7 @@ provider's native format so it can be persisted and resumed.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import re
@@ -741,8 +742,8 @@ def describe_claude_tool(name: str, inp: dict) -> str:
         return f"{name}: {inp.get('pattern', '')}" + (f" in {inp['path']}" if inp.get("path") else "")
     if name in ("WebFetch", "WebSearch"):
         return f"{name}: {inp.get('url') or inp.get('query') or ''}"
-    if name == "Task":
-        return f"Task: {inp.get('description') or ''}"
+    if name in ("Task", "Agent"):     # a subagent: the description names what it was sent to do
+        return f"Task: {inp.get('description') or inp.get('subagent_type') or ''}"
     if name == "TodoWrite":
         return "TodoWrite"
     short = json.dumps(inp)
@@ -913,6 +914,15 @@ class ClaudeCodeBackend:
         settings = _claude_settings(getattr(hooks, "sid", None))
         if settings:
             args += ["--settings", settings]
+        if not one_off:
+            from . import skills
+            try:
+                agents = skills.agents_file()     # the enabled skills, as Claude Code custom agents
+            except Exception as exc:  # noqa: BLE001 - a bad skill file must not stop a turn
+                logging.getLogger("kcoderd").warning("skills: %s", exc)
+                agents = None
+            if agents:
+                args += ["--agents", agents]
         args += list(getattr(hooks, "claude_args", None) or [])
         cwd = getattr(hooks, "cwd", None) or os.getcwd()
         env = _claude_env()

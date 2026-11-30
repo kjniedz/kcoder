@@ -18,7 +18,15 @@ const SLASH = [
   ['/archive', 'archive this chat'], ['/shell', 'toggle the shell pane'], ['/grid', 'sessions: the grid'],
   ['/panes', 'sessions: 1 to 4 panes (/panes 2)'], ['/terminal', 'toggle this pane between chat and terminal view'],
   ['/login', 'sign in to your Claude plan again (the link and the code, right here)'],
+  ['/background', 'what every session is doing, its agents and the background jobs'],
+  ['/skills', 'the custom agents Claude Code can use (on / off, /reddit, /aso …)'],
 ];
+// skills with a slash alias (/reddit, /aso …) join SLASH when the list arrives; entries carry a third field so they can be replaced
+function syncSkillSlash() {
+  for (let i = SLASH.length - 1; i >= 0; i--) if (SLASH[i][2] === 'skill') SLASH.splice(i, 1);
+  for (const k of (state.skills || [])) if (k.enabled && k.alias) SLASH.push(['/' + k.alias, `${k.name}: ${(k.description || '').split(/[.;]/)[0].slice(0, 70)}`, 'skill']);
+}
+async function loadSkills() { try { const r = await request('skills'); state.skills = r.skills || []; state.skillDirs = r.dirs || []; } catch { state.skills = state.skills || []; } syncSkillSlash(); }
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -65,6 +73,7 @@ const state = {
   broadcast: localStorage.getItem('kcoder.broadcast') === 'on',
   dragChat: null,          // chat being dragged from the sidebar onto a pane
   dragPane: null,          // index of the side-by-side pane being dragged by its bar to another spot
+  skills: [],              // custom agents kcoder hands to Claude Code (request 'skills'); /alias commands come from them
   statsDays: Number(localStorage.getItem('kcoder.statsDays') || 30),   // 1 = today, 0 = all time
   statsDate: null,            // a single day picked in the stats view (YYYY-MM-DD)
   statsMetric: null,
@@ -294,6 +303,7 @@ async function onConnected() {
   await request('attach', { sid: '*' });
   await refreshProviders();
   try { state.config = (await request('config')).config; } catch {}
+  loadSkills();
   if (!state._updOffered) { state._updOffered = true; request('update', { action: 'check' }).then((r) => { if (r.update && r.update.available && !r.update.failed) updateNow(); }).catch(() => {}); }
   {
     const fresh = !localStorage.getItem('kcoder.layout') && !localStorage.getItem('kcoder.order');
@@ -366,6 +376,7 @@ function onSessions(list, stats) {
   state.stats = stats || state.stats;
   for (const s of list) if (!state.events.has(s.id)) loadEvents(s.id, 80);
   renderHeader(); renderWall(); renderTitlebars(); renderSplitBars(); renderSidebar();
+  if (state.view === 'background') renderBackgroundView();
 }
 
 function statusChanged(s, prev) {
@@ -425,7 +436,7 @@ function renderSession(sid) {
   if (state.sid === sid && state.view === 'terminal') renderTermLog();
 }
 
-function renderAll() { renderHeader(); renderViews(); renderWall(); renderSidebar(); renderTitlebars(); renderSplit(); renderTermLog(); if (state.view === 'stats') renderStatsView(); if (state.view === 'fun') renderFunView(); tickStatusLines(); }
+function renderAll() { renderHeader(); renderViews(); renderWall(); renderSidebar(); renderTitlebars(); renderSplit(); renderTermLog(); if (state.view === 'stats') renderStatsView(); if (state.view === 'fun') renderFunView(); if (state.view === 'background') renderBackgroundView(); tickStatusLines(); }
 
 // ----------------------------------------------------------------------
 // markdown, diffs, sanitising
@@ -743,6 +754,7 @@ function renderStatusBar() {
     `<button class="status-item" data-go="stats:commits" title="commits today · open stats"><b>${st.commits_today || 0}</b> commit${st.commits_today === 1 ? '' : 's'}<span class="ph-x"> today</span></button>`,
   ];
   const qm = quotaItemHtml(st.quota); if (qm) items.push(qm);
+  const bg = bgCounts(); if (bg.jobs || bg.agents) items.push(`<button class="status-item" data-go="background" title="${bg.jobs} background job${bg.jobs === 1 ? '' : 's'} running · ${bg.agents} agent${bg.agents === 1 ? '' : 's'} at work · open the background tab">▶ ${bg.jobs ? `<b>${bg.jobs}</b> job${bg.jobs === 1 ? '' : 's'}` : ''}${bg.jobs && bg.agents ? ' · ' : ''}${bg.agents ? `<b>${bg.agents}</b> agent${bg.agents === 1 ? '' : 's'}` : ''}</button>`);
   const ph = st.phone || {};
   if (ph.enabled && !RELAY) items.push(`<button class="status-item${ph.connected ? '' : ' warn'}" data-phone="1" title="${ph.connected ? `the relay is connected · ${ph.phones || 0} phone${ph.phones === 1 ? '' : 's'} on now · click to pair or manage` : 'the relay is not connected · click for details'}">📱 ${ph.connected ? (ph.phones ? `${ph.phones} on` : 'ready') : 'off'}</button>`);
   const up = st.update || {};
@@ -1794,6 +1806,8 @@ async function slashCommand(sid, line) {
     switch (cmd) {
       case '/help': settingsDialog(); return true;
       case '/login': claudeDialog({ login: true }); return true;
+      case '/background': case '/jobs': setView('background'); return true;
+      case '/skills': skillsDialog(); return true;
       case '/clear': await request('clear', { sid }); return true;
       case '/cd': if (arg) await request('set', { sid, cwd: arg }); return true;
       case '/trust': if (arg) await request('set', { sid, trust: arg }); else toast('trust: ' + s.trust); return true;
@@ -1810,9 +1824,20 @@ async function slashCommand(sid, line) {
       case '/wall': case '/grid': setLayout('grid'); return true;
       case '/chat': case '/panes': setLayout(arg && /^[1234]$/.test(arg) ? arg : (state.view === 'chat' ? String(state.layout.panes.length) : '1')); return true;
       case '/terminal': { const p = state.view === 'chat' ? $$('#split .cpane').find((x) => x.dataset.sid === sid) : null; if (p) toggleCpaneView(p); else { setPaneView(sid, paneViewOf(sid) === 'term' ? 'chat' : 'term'); if (state.view !== 'wall') setView('wall'); focusPane(sid); } return true; }
-      default: return false;
+      default: {
+        // a skill's alias (/reddit plan a month on r/NewSkaters): the turn asks Claude Code for that custom agent
+        const k = (state.skills || []).find((x) => x.enabled && x.alias && '/' + x.alias === cmd);
+        if (!k) return false;
+        await request('send', { sid, text: skillUseText(k, arg), images: [], queue_if_busy: true });
+        toast(`${k.name}: asked`, 'ok');
+        return true;
+      }
     }
   } catch (e) { toast(e.message, 'err'); return true; }
+}
+function skillUseText(k, ask) {
+  return ask ? `Use the "${k.name}" agent (one of your custom agents) for this: ${ask}`
+    : `Use the "${k.name}" agent (one of your custom agents): read this project's CLAUDE.md and README, then propose what you would do first for it and ask me what to go deeper on.`;
 }
 
 // ----------------------------------------------------------------------
@@ -2194,6 +2219,8 @@ function paletteItems() {
   const items = SHORTCUTS.filter((sc) => sc.palette).map((sc) => [sc.palette, () => sc.run({ key: '' }), shortcutKeys(sc)]);
   items.push(
     ['brief: what every session did, what is in review', () => briefDialog()],
+    ['background: what every session is doing, its agents and the background jobs', () => setView('background')],
+    ['skills: the custom agents Claude Code can use (/reddit, /aso, /tiktok …)', () => skillsDialog()],
     ['search transcripts with filters (repo, date, who)', () => searchDialog($('#search').value.trim())],
     ['settings', () => settingsDialog()], ['customize (theme, style, colours, conditions)', () => customizeDialog()], ['about kcoder', () => aboutDialog()], ['your Claude plan (connect, limits)', () => claudeDialog()],
     ['connect your AI (sign in to a provider)', () => setupDialog()], ['connect GitHub (commit identity)', () => setupDialog()], 
@@ -3188,7 +3215,7 @@ $('#statusbar').addEventListener('click', (e) => {
   if (e.target.closest('[data-upd]')) { updateNow(); return; }
   const b = e.target.closest('[data-go]'); if (!b) return;
   const [where, metric] = b.dataset.go.split(':');
-  if (where === 'sessions') setLayout('grid'); else if (where === 'stats') openStats(metric);
+  if (where === 'sessions') setLayout('grid'); else if (where === 'stats') openStats(metric); else if (where === 'background') setView('background');
 });
 $('#btn-version').addEventListener('click', () => settingsDialog());
 $('#btn-claude').addEventListener('click', () => claudeDialog());
@@ -3663,6 +3690,99 @@ function paintFind(pane) {
 // ----------------------------------------------------------------------
 let statsData = null;
 function openStats(metric) { state.statsMetric = metric || null; statsData = null; setView('stats'); }
+
+// ---- the background tab: what every live session is doing right now (the tool call in flight, the
+// subagents it sent out), and every background job (`kcoder job run`) with its session. The page is
+// keyed on its own markup, so a sessions frame that changes nothing leaves the DOM (and a click in
+// progress) alone; only the elapsed times tick.
+const liveJob = (j) => j.status === 'running' || j.status === 'stopping';
+const isAgentCall = (d) => d && (d.name === 'Task' || d.name === 'Agent');
+function bgCounts() {
+  let jobs = 0, agents = 0;
+  for (const s of state.sessions.values()) { if (s.archived) continue; for (const j of (s.jobs || [])) if (liveJob(j)) jobs++; if (s.status === 'working' || s.status === 'waiting') { agents++; for (const d of (s.doing || [])) if (isAgentCall(d)) agents++; } }
+  return { jobs, agents };
+}
+function renderBackgroundView() {
+  if (state.view !== 'background') return;
+  const box = $('#bg-body'); if (!box) return;
+  const live = Array.from(state.sessions.values()).filter((s) => !s.archived);
+  const working = live.filter((s) => s.status === 'working' || s.status === 'waiting').sort((a, b) => (a.turn_started_at || 0) - (b.turn_started_at || 0));
+  const label = (s) => `<button class="link" data-open-session="${s.id}" title="open this session">${esc(s.name)}${s.title && s.title !== s.name ? ' · ' + esc(s.title) : ''}</button>`;
+  const proj = (s) => esc((s.project || {}).name || shortHome(s.cwd || ''));
+  const el = (ts) => `<span class="el" data-since="${Number(ts) || 0}"></span>`;
+  let subs = 0;
+  const arows = working.map((s) => {
+    const doing = s.doing || []; const tasks = doing.filter(isAgentCall); subs += tasks.length;
+    const cur = doing.length ? doing[doing.length - 1] : null;
+    const what = s.status === 'waiting' ? '<i>waiting for your answer</i>' : cur ? `<code>${esc(cur.description || cur.name)}</code>` : '<i>thinking</i>';
+    return `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}${s.active_model ? ' · ' + esc(s.active_model) : ''}</div></td><td class="what">${what}${tasks.length ? '<div class="subs">' + tasks.map((t) => `<div class="sub">⤷ agent: ${esc((t.description || 'Task').replace(/^Task: /, '') || 'subagent')} · ${el(t.since)}</div>`).join('') + '</div>' : ''}</td><td class="num">${el(s.turn_started_at)}</td><td class="act"><button data-interrupt="${s.id}" title="interrupt this turn (esc)">■</button></td></tr>`;
+  });
+  const jobs = [];
+  for (const s of live) for (const j of (s.jobs || [])) jobs.push({ s, j });
+  jobs.sort((a, b) => (Number(liveJob(b.j)) - Number(liveJob(a.j))) || ((b.j.started || 0) - (a.j.started || 0)));
+  const running = jobs.filter((x) => liveJob(x.j)).length;
+  const jrows = jobs.slice(0, 40).map(({ s, j }) => `<tr data-sid="${s.id}" class="${liveJob(j) ? 'live' : esc(j.status || '')}"><td>${label(s)}<div class="dim">${proj(s)}</div></td><td class="what"><code title="${esc(j.cmd || '')}">${esc(j.name || j.cmd || '')}</code></td><td class="st">${liveJob(j) ? '▶ ' + esc(j.status) : j.status === 'done' ? '✓ done' : '✗ ' + esc(j.status || 'failed') + (j.exit != null && j.status !== 'lost' ? ' · exit ' + j.exit : '')}</td><td class="num">${liveJob(j) ? el(j.started) : esc(fmtElapsed((j.seconds || 0) * 1000))}</td><td class="act"><button data-job="${j.id}" title="output${liveJob(j) ? ', stop' : ''}">output</button>${liveJob(j) ? `<button class="danger" data-stop-job="${j.id}" title="stop this job">■</button>` : ''}</td></tr>`);
+  const previews = live.filter((s) => s.preview && s.preview.running);
+  const prows = previews.map((s) => `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}</div></td><td class="what"><a href="${esc(s.preview.url)}" target="_blank" rel="noopener">${esc(s.preview.url)}</a> <span class="dim">${esc(s.preview.label || s.preview.kind || '')}</span></td><td class="num">${el(s.preview.started)}</td><td class="act"></td></tr>`);
+  const html = `<div class="card bg-card"><h3>agents at work <span class="dim">· ${working.length} session${working.length === 1 ? '' : 's'}${subs ? ` · ${subs} subagent${subs === 1 ? '' : 's'}` : ''}</span></h3>
+    ${arows.length ? `<table class="bg-table"><thead><tr><th>session</th><th>doing now</th><th class="num">for</th><th></th></tr></thead><tbody>${arows.join('')}</tbody></table>` : '<div class="empty-line">nothing is working right now: every session is idle.</div>'}</div>
+  <div class="card bg-card"><h3>background jobs <span class="dim">· ${running} running${jobs.length > running ? ` · ${jobs.length - running} finished` : ''}</span></h3>
+    ${jrows.length ? `<table class="bg-table"><thead><tr><th>session</th><th>job</th><th>status</th><th class="num">time</th><th></th></tr></thead><tbody>${jrows.join('')}</tbody></table>` : '<div class="empty-line">no background jobs. A session starts one with <code>kcoder job run -- &lt;command&gt;</code> for builds, test suites, installs and deploys that outlive a shell call.</div>'}</div>
+  ${prows.length ? `<div class="card bg-card"><h3>dev servers <span class="dim">· ${prows.length}</span></h3><table class="bg-table"><thead><tr><th>session</th><th>preview</th><th class="num">up for</th><th></th></tr></thead><tbody>${prows.join('')}</tbody></table></div>` : ''}`;
+  if (box._sig !== html) { box._sig = html; box.innerHTML = html; }
+  tickBackground();
+}
+function tickBackground() {
+  if (state.view !== 'background') return;
+  const now = Date.now() / 1000;
+  for (const el of $$('#bg-body .el')) { const t = Number(el.dataset.since); el.textContent = t ? fmtElapsed(Math.max(0, now - t) * 1000) : ''; }
+}
+setInterval(tickBackground, 1000);
+$('#bg-body').addEventListener('click', async (e) => {
+  const o = e.target.closest('[data-open-session]'); if (o) { assignPane(state.layout.focus, o.dataset.openSession); setView('chat'); return; }
+  const it = e.target.closest('[data-interrupt]'); if (it) { try { await request('interrupt', { sid: it.dataset.interrupt }); toast('interrupting', 'warn'); } catch (err) { toast(err.message, 'err'); } return; }
+  const sj = e.target.closest('[data-stop-job]'); if (sj) { const sid = sj.closest('[data-sid]').dataset.sid; try { await request('job_stop', { sid, job: Number(sj.dataset.stopJob) }); toast('stopping job ' + sj.dataset.stopJob, 'warn'); } catch (err) { toast(err.message, 'err'); } }
+  // [data-job] (output) is handled by the global job button handler: the row carries data-sid
+});
+
+// ---- skills: the custom agents kcoder hands to Claude Code (kcoder/agents + folders from the settings)
+function focusedTextarea() {
+  if (state.view === 'chat') { const p = $$('#split .cpane')[state.layout.focus]; return p && !p.hidden ? $('.composer textarea', p) : null; }
+  const view = $('#view-' + state.view); return view && view.querySelector('.composer textarea:not([hidden])');
+}
+function insertIntoComposer(text) {
+  let ta = focusedTextarea();
+  if (!ta) { if (state.view !== 'chat' && state.view !== 'wall') setView(localStorage.getItem('kcoder.sessionsView') === 'chat' ? 'chat' : 'wall'); ta = focusedTextarea(); }
+  if (!ta) { toast('open a session first', 'warn'); return; }
+  ta.value = text + ta.value; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+async function skillsDialog() {
+  let r;
+  try { r = await request('skills'); } catch (e) { toast(e.message, 'err'); return; }
+  state.skills = r.skills || []; state.skillDirs = r.dirs || []; syncSkillSlash();
+  const rows = state.skills.map((k) => `<div class="sk-row${k.enabled ? '' : ' off'}" data-skill="${esc(k.id)}">
+      <label class="sk-head"><input type="checkbox" data-sk-toggle="${esc(k.id)}" ${k.enabled ? 'checked' : ''}><span class="sk-emoji">${esc(k.emoji || '✦')}</span><b>${esc(k.name)}</b>${k.alias ? ` <code>/${esc(k.alias)}</code>` : ''}${k.bundled ? '' : ' <span class="dim" title="' + esc(k.path) + '">(yours)</span>'}</label>
+      <div class="sk-desc">${esc(k.description || '')}</div>
+      <div class="sk-act"><button data-sk-ask="${esc(k.id)}" title="put /${esc(k.alias || k.id)} in the prompt of the current session">ask in this session</button></div>
+    </div>`).join('');
+  const d = openDialog(`<h2>skills <span class="help">custom agents Claude Code can use</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body sk-body">
+      <p class="help plain">Every skill that is on goes to Claude Code with each turn as a custom agent. In a chat, type its command with what you want (<code>/reddit plan a month on r/NewSkaters for this app</code>) or ask for the agent by name; it reads the project's CLAUDE.md and README first. A change here applies from the session's next turn. The agent plans and writes; you publish.</p>
+      ${rows || '<div class="empty-line">no skills found.</div>'}
+      <div class="row sk-dirs"><button data-x="adddir">+ add a folder of agents…</button><span class="help" title="${esc((state.skillDirs || []).join('\n'))}">${(state.skillDirs || []).length} folder${(state.skillDirs || []).length === 1 ? '' : 's'} · agency-agents format (.md with name and description)</span></div>
+    </div>`, 'skills');
+  d.addEventListener('change', async (e) => {
+    const t = e.target.closest('[data-sk-toggle]'); if (!t) return;
+    try { const rr = await request('skills', { action: t.checked ? 'enable' : 'disable', skill: t.dataset.skToggle }); state.skills = rr.skills || []; syncSkillSlash(); t.closest('.sk-row').classList.toggle('off', !t.checked); toast(`${t.dataset.skToggle}: ${t.checked ? 'on' : 'off'}`, 'ok'); }
+    catch (err) { toast(err.message, 'err'); t.checked = !t.checked; }
+  });
+  d.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-x], [data-sk-ask]'); if (!b) return;
+    if (b.dataset.skAsk) { const k = state.skills.find((x) => x.id === b.dataset.skAsk); closeDialog(); if (k) insertIntoComposer('/' + (k.alias || k.id) + ' '); return; }
+    if (b.dataset.x === 'adddir') { const p = await promptDialog('Folder of agents', 'A folder of .md agent files in the agency-agents format (frontmatter with name and description, then the prompt); each file becomes a skill.', ''); if (p) { try { await request('skills', { action: 'add_dir', path: p }); toast('added ' + p, 'ok'); } catch (err) { toast(err.message, 'err'); } } skillsDialog(); return; }
+    closeDialog();
+  });
+}
 const fmtDur = (sec) => { sec = Math.round(sec || 0); if (sec < 60) return sec + 's'; const m = Math.round(sec / 60); if (m < 60) return m + 'm'; const h = Math.floor(m / 60); return `${h}h ${m % 60}m`; };
 const fmtDate = (d) => { if (!d) return ''; const t = new Date(d + 'T00:00:00'); return isNaN(t) ? d : t.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + (t.getFullYear() !== new Date().getFullYear() ? ' ' + t.getFullYear() : ''); };
 const fmtPct = (x) => `${Math.round((x || 0) * 100)}%`;
