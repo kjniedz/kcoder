@@ -55,6 +55,7 @@ from . import app as appmod
 from . import pr as prmod
 from . import preview as previewmod
 from . import phone as phonemod
+from . import awake as awakemod
 from . import schedules as schedmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
@@ -254,6 +255,8 @@ class Manager:
         self.tasks = tasksmod.TaskQueue()
         self.schedules = schedmod.Schedules()
         self.phone: phonemod.Phone | None = None   # set in main once the token and the listener exist
+        self.awake: dict = {"supported": False, "mode": "off", "held": False}   # keep awake with the lid closed (awake.py), refreshed by _awake_loop
+        self._awake_wake = asyncio.Event()
 
     # -- lifecycle -----------------------------------------------------
 
@@ -400,6 +403,7 @@ class Manager:
             "error": by_status.get("error", 0),
             "pending_approvals": pending,
             "phone": {"enabled": bool(self.phone and self.phone.enabled()), "connected": bool(self.phone and self.phone.connected), "phones": self.phone.phones if self.phone else 0},
+            "awake": {k: self.awake.get(k) for k in ("supported", "mode", "held", "ac", "pct", "battery")},
             "today": dict(self.today),
             **self._header_stats(),
             "daily_cap_usd": self.daily_cap(),
@@ -726,6 +730,10 @@ class Manager:
                 session.preview.stop()
         if self.phone is not None:
             self.phone.stop()
+        try:
+            awakemod.release()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("keep awake: %s", exc)
         busy = [s for s in self.sessions.values() if s.engine.busy]
         for session in busy:
             # come back paused, with the turn's text ready to resend
@@ -2179,6 +2187,28 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             raise RequestError(f"unknown schedules action: {action}")
         return {"schedules": list(S.items)}
 
+    if t == "awake":
+        action = req.get("action") or "status"
+        loop = asyncio.get_running_loop()
+        try:
+            if action == "set":
+                mode = str(req.get("mode") or "off")
+                if mode not in awakemod.MODES:
+                    raise RequestError("mode must be off, plugged or always")
+                if mode != "off" and not awakemod.helper_installed():
+                    await loop.run_in_executor(None, awakemod.install_helper)
+                manager.cfg["keep_awake"] = mode
+                config.save({"keep_awake": mode})
+            elif action == "remove":
+                manager.cfg["keep_awake"] = "off"
+                config.save({"keep_awake": "off"})
+                await loop.run_in_executor(None, awakemod.remove_helper)
+            manager.awake = await loop.run_in_executor(None, awakemod.tick, manager.cfg.get("keep_awake") or "off")
+        except awakemod.AwakeError as exc:
+            raise RequestError(str(exc))
+        manager.broadcast_sessions()
+        return {"awake": manager.awake}
+
     if t in ("phone", "remote"):
         action = req.get("action") or "status"
         P = manager.phone
@@ -3190,9 +3220,10 @@ async def _serve(host: str, port: int) -> None:
         pv = asyncio.create_task(_preview_loop(manager))
         dp = asyncio.create_task(_deploy_loop(manager))
         cond = asyncio.create_task(_conditions_loop(manager))
+        awk = asyncio.create_task(_awake_loop(manager))
         await stop.wait()
         log.info("shutting down")
-        for task in (updates, prs, sched, pv, dp, cond):
+        for task in (updates, prs, sched, pv, dp, cond, awk):
             task.cancel()
         manager.shutdown()
         server.close()
@@ -3331,6 +3362,36 @@ async def _deploy_loop(manager: Manager) -> None:
             return
         except asyncio.TimeoutError:
             pass
+
+
+async def _awake_loop(manager: Manager) -> None:
+    """Every 30 seconds: hold the Mac awake with the lid closed, or let it sleep,
+    as config keep_awake and the power source say (awake.py). Tells the phones
+    before a low battery lets the Mac sleep."""
+    loop = asyncio.get_running_loop()
+    if not awakemod.supported():
+        return
+    while not manager.stop.is_set():
+        manager._awake_wake.clear()
+        try:
+            before = bool(manager.awake.get("held"))
+            st = await loop.run_in_executor(None, awakemod.tick, manager.cfg.get("keep_awake") or "off")
+            changed = {k: st.get(k) for k in ("held", "ac", "pct")} != {k: manager.awake.get(k) for k in ("held", "ac", "pct")}
+            manager.awake = st
+            if before and not st.get("held") and st.get("mode") != "off":
+                manager.phone_push("your Mac sleeps when its lid is closed now", str(st.get("why") or ""), "", "awake")
+            if changed:
+                manager.broadcast_sessions()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("keep awake: %s", exc)
+        stopper = asyncio.ensure_future(manager.stop.wait())
+        waker = asyncio.ensure_future(manager._awake_wake.wait())
+        done, _ = await asyncio.wait({stopper, waker}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+        for f in (stopper, waker):
+            if not f.done():
+                f.cancel()
+        if stopper in done:
+            return
 
 
 async def _conditions_loop(manager: Manager) -> None:

@@ -164,6 +164,7 @@ class Phone:
         self._ws = None
         self._channels: dict[str, object] = {}
         self._pumps: dict[str, asyncio.Task] = {}
+        self._woke = False
         self.on_phones = lambda n: None
 
     # -- setup -----------------------------------------------------------
@@ -317,44 +318,101 @@ class Phone:
         return _aesgcm(self._key()).decrypt(raw[:12], raw[12:], None).decode()
 
     async def _run(self) -> None:
+        # A restart (the dialog's retry, a status that finds the relay blind, the wake below) starts a
+        # new task while this one is still unwinding its connection, so only the task that is
+        # self._task touches the shared state: an old one finishing late used to mark the new,
+        # live tunnel "not connected" and drop its phones.
+        me = asyncio.current_task()
+        mine = lambda: self._task is me or self._task is None  # noqa: E731   (None: stopped, so this one cleans up)
         backoff = 2.0
-        while self.enabled():
+        while self.enabled() and self._task is me:
             url = self.relay.replace("https://", "wss://", 1).replace("http://", "ws://", 1) + f"/v1/installs/{self.state['install_id']}/tunnel"
             try:
                 try:
                     from websockets.asyncio.client import connect  # noqa: PLC0415
                 except ImportError as exc:
                     raise PhoneError("the websockets package is missing or older than 13: run the updater, or pip install -U websockets, then restart kcoderd") from exc
-                async with connect(url, additional_headers={"Authorization": f"Bearer {self.state['install_token']}", "User-Agent": USER_AGENT}, ssl=_ssl_context() if url.startswith("wss://") else None, max_size=8 * 1024 * 1024, ping_interval=20, ping_timeout=20) as ws:
+                async with connect(url, additional_headers={"Authorization": f"Bearer {self.state['install_token']}", "User-Agent": USER_AGENT}, ssl=_ssl_context() if url.startswith("wss://") else None, max_size=8 * 1024 * 1024, ping_interval=20, ping_timeout=20, open_timeout=15, close_timeout=2) as ws:
                     self._ws = ws
                     self.connected = True
                     self.last_error = None
                     backoff = 2.0
-                    await ws.send(json.dumps({"op": "hello", "version": self.version}))
-                    async for raw in ws:
-                        try:
-                            m = json.loads(raw)
-                        except json.JSONDecodeError:
-                            continue
-                        await self._dispatch(m)
+                    await ws.send(json.dumps({"op": "hello", "version": self.version, "beats": True}))
+                    watch = self.loop.create_task(self._watch_wake(ws))
+                    try:
+                        async for raw in ws:
+                            try:
+                                m = json.loads(raw)
+                            except json.JSONDecodeError:
+                                continue
+                            await self._dispatch(m)
+                    finally:
+                        watch.cancel()
+                if self._woke:
+                    raise PhoneError("the Mac woke from sleep")
             except asyncio.CancelledError:
                 break
             except Exception as exc:  # noqa: BLE001
                 self.last_error = (str(exc) or exc.__class__.__name__)[:300]
                 log.warning("phone: tunnel to %s closed (%s); reconnecting in %.0fs", self.relay, self.last_error, backoff)
             finally:
-                self.connected = False
-                self._ws = None
-                try:
-                    await self._close_all()
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("phone: closing channels: %s", exc)
+                if mine():
+                    self.connected = False
+                    self._ws = None
+                    try:
+                        await self._close_all()
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("phone: closing channels: %s", exc)
+            if self._woke:   # the old connection died in the sleep: the network is back, so go now
+                self._woke = False
+                backoff = 2.0
+                continue
             try:
-                await asyncio.sleep(backoff)
+                await self._nap(backoff)
             except asyncio.CancelledError:
                 break
-            backoff = min(60.0, backoff * 2)
-        self.connected = False
+            backoff = 2.0 if self._woke else min(60.0, backoff * 2)
+            self._woke = False
+        if mine():
+            self.connected = False
+
+    # A Mac that slept stops every clock asyncio waits on, so a retry 60 s away when the lid
+    # closed is still 60 s away after it opens, and a tunnel that died in the sleep looks alive
+    # until two pings go unanswered. The wall clock does jump: a gap of WAKE_GAP between two
+    # looks one second apart means the Mac slept, and the tunnel is reopened right away.
+    WAKE_GAP = 8.0
+
+    async def _nap(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        last = time.time()
+        while time.monotonic() < end:
+            await asyncio.sleep(min(1.0, max(0.05, end - time.monotonic())))
+            now = time.time()
+            if now - last > self.WAKE_GAP:
+                self._woke = True
+                return
+            last = now
+
+    BEAT = 20.0   # an app-level ping the relay answers without waking: how it tells a live Mac from one that slept
+
+    async def _watch_wake(self, ws) -> None:
+        last = time.time()
+        beat = 0.0
+        while True:
+            await asyncio.sleep(1.0)
+            now = time.time()
+            if time.monotonic() - beat >= self.BEAT:
+                beat = time.monotonic()
+                try:
+                    await ws.send('{"op":"ping"}')   # byte for byte what the relay's auto-response matches
+                except Exception:  # noqa: BLE001
+                    return
+            if now - last > self.WAKE_GAP:
+                log.info("phone: the Mac slept for %.0fs; reopening the tunnel", now - last)
+                self._woke = True
+                await ws.close(1001, "the Mac woke from sleep")
+                return
+            last = now
 
     async def _send(self, obj: dict) -> None:
         ws = self._ws

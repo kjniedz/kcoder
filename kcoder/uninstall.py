@@ -67,6 +67,9 @@ def script(delete_history: bool, delete_keys: bool, wait_pid: int | None = None,
         lines.append(f"rm -rf {q(appmod.BUNDLE_PATH)}")
     if not isolated:
         lines.append("pkill -f 'python.*-m kcoder.daemon' 2>/dev/null")
+        if sys.platform == "darwin":   # keep awake (awake.py): sleep back on; the sudoers rule needs the admin password to go
+            lines += ["if [ -e /etc/sudoers.d/kcoder-awake ]; then sleep 1; /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0 2>/dev/null;"
+                      " echo 'the keep awake rule /etc/sudoers.d/kcoder-awake is left; remove it with: sudo rm /etc/sudoers.d/kcoder-awake'; fi"]
     for p in CACHES:
         lines.append(f"rm -rf {q(p)}")
     if delete_history:

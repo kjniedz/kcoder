@@ -64,6 +64,7 @@ DEFAULTS = {
     # forecast says the limit runs out before the reset (off by default; always shown when active).
     "quota": {"limit_tokens": 0, "reset_weekday": 0, "reset_hour": 0, "shift": True},
     "skills": {"off": [], "dirs": []},   # custom agents handed to Claude Code (kcoder/agents + these folders); ids turned off
+    "keep_awake": "off",       # hold the Mac awake with the lid closed (awake.py): off | plugged (on AC only) | always (on battery too, down to 20%)
     "effort": "medium",        # Claude Code --effort on every turn: default (its own) | low | medium | high | xhigh | max
     # the header's conditions accent: fresh snow at a fixed place (Alta), bitcoin's day, the full moon;
     # one master switch and one per condition (see conditions.py)

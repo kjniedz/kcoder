@@ -237,7 +237,7 @@ function setConn(s) {
   const native = !!(window.pywebview && window.pywebview.api);
   const downFor = state.downSince ? Date.now() - state.downSince : 0;
   el.title = s === 'on' ? (RELAY ? 'connected to your Mac through the relay' : 'connected to kcoderd') : s === 'wait' && downFor < 4000 ? (RELAY ? 'connecting to your Mac…' : 'connecting to kcoderd…') : RELAY ? 'your Mac is offline, or kcoderd is not running there' : native ? 'kcoderd is not running - starting it…' : 'kcoderd is not running - run `kcoder app` (or `kcoder`) in a terminal';
-  const note = $('#status-down'); if (note) { note.hidden = s === 'on' || downFor < 4000; note.textContent = RELAY ? 'your Mac is offline · kcoderd keeps the relay connection while it runs' : native ? 'kcoderd not running · starting it…' : 'kcoderd not running · run `kcoder app` in a terminal'; }
+  const note = $('#status-down'); if (note) { note.hidden = s === 'on' || downFor < 4000; note.textContent = RELAY ? 'your Mac is offline: asleep (a closed lid sleeps unless kcoder keeps it awake) or kcoderd is not running' : native ? 'kcoderd not running · starting it…' : 'kcoderd not running · run `kcoder app` in a terminal'; }
   if (s === 'on') state.downSince = 0;
 }
 // The native window can start kcoderd itself (a browser tab cannot): after
@@ -758,6 +758,9 @@ function renderStatusBar() {
   const bg = bgCounts(); if (bg.jobs || bg.agents) items.push(`<button class="status-item" data-go="background" title="${bg.jobs} background job${bg.jobs === 1 ? '' : 's'} running · ${bg.agents} agent${bg.agents === 1 ? '' : 's'} at work · open the background tab">▶ ${bg.jobs ? `<b>${bg.jobs}</b> job${bg.jobs === 1 ? '' : 's'}` : ''}${bg.jobs && bg.agents ? ' · ' : ''}${bg.agents ? `<b>${bg.agents}</b> agent${bg.agents === 1 ? '' : 's'}` : ''}</button>`);
   const ph = st.phone || {};
   if (ph.enabled && !RELAY) items.push(`<button class="status-item${ph.connected ? '' : ' warn'}" data-phone="1" title="${ph.connected ? `the relay is connected · ${ph.phones || 0} phone${ph.phones === 1 ? '' : 's'} on now · click to pair or manage` : 'the relay is not connected · click for details'}">📱 ${ph.connected ? (ph.phones ? `${ph.phones} on` : 'ready') : 'off'}</button>`);
+  const aw = st.awake || {};
+  if (aw.held && !RELAY) items.push(`<button class="status-item" data-phone="1" title="kcoder keeps this Mac awake with the lid closed${aw.mode === 'always' ? ', on battery too' : ', while it is plugged in'} · click to change">☼ awake</button>`);
+  if (RELAY && aw.battery && !aw.ac) items.push(`<span class="status-item${aw.pct <= 20 ? ' warn' : ''}" title="the Mac is on battery${aw.held ? ' and kept awake with the lid closed' : ''}">Mac ${aw.pct}%</span>`);
   const up = st.update || {};
   if (st.restarting) items.push(`<span class="status-item warn">restarting kcoderd…</span>`);
   else if (up.available) items.push(`<button class="status-item warn" data-upd="1" title="${esc((up.commits || []).join('\n'))}">${up.behind} new commit${up.behind === 1 ? '' : 's'}${up.failed ? ' · failed, rolled back' : ' · click to update'}</button>`);
@@ -2241,6 +2244,7 @@ function paletteItems() {
     ['text font and size (settings)', () => settingsDialog()],
     ['density: comfortable / compact', async () => { const v = await chooseDialog('Density', [['comfortable', 'comfortable (default)'], ['compact', 'compact - tighter spacing, more on screen']]); if (v) { setDensity(v); toast('density: ' + v, 'ok'); } }],
     ['phone (pair a phone, notifications, the relay)', phoneDialog],
+    ['keep awake with the lid closed (so the phone reaches the Mac)', phoneDialog],
     ['toggle model routing (auto = cheap for small tasks, strong for large)', async () => { const on = !(state.config && state.config.routing && state.config.routing.enabled !== false); const r = await request('config', { routing_enabled: !on }); state.config = r.config; toast('model routing: ' + (!on ? 'on' : 'off'), 'ok'); }],
     ['set review policy (when the changes view must approve)', async () => { const v = await chooseDialog('Review required before…', [['push', 'push - PRs, pushes and merges need an approved review (default)'], ['commit', 'commit - every commit needs an approved review'], ['none', 'none - review is optional']]); if (v) { const r = await request('config', { review_required: v }); state.config = r.config; toast('review required before: ' + v, 'ok'); } }],
     ['toggle connector approvals (sends and changes through Gmail, Calendar, Drive, Linear… wait for a yes)', async () => { const on = !(state.config && state.config.connector_approvals === false); const r = await request('config', { connector_approvals: !on }); state.config = r.config; toast('connector approvals: ' + (!on ? 'on' : 'off'), 'ok'); }],
@@ -2986,7 +2990,10 @@ function renderPreviewPane(body, sid) {
 async function phoneDialog() {
   if (RELAY) return phoneHereDialog();
   let r; try { r = await request('phone', { action: 'status' }); } catch (e) { toast(e.message, 'err'); return; }
-  const d = openDialog(`<h2>phone<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body" id="ph-body"></div>`, 'phone');
+  const d = openDialog(`<h2>phone<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body"><div id="ph-body"></div><div id="ph-awake"></div></div>`, 'phone');
+  let aw = null;
+  const renderAwake = () => { const box = $('#ph-awake', d); if (box) box.innerHTML = awakeSectionHtml(aw); };
+  request('awake', { action: 'status' }).then((x) => { aw = x.awake; renderAwake(); }).catch(() => {});
   const render = (res) => {
     const st = res.phone || {}; const url = res.pair_url;
     $('#ph-body', d).innerHTML = `
@@ -3012,8 +3019,28 @@ async function phoneDialog() {
       else if (b.dataset.x === 'retry') { r = await request('phone', { action: 'retry' }); toast(r.phone.connected ? 'connected to the relay' : (r.phone.error || 'still not connected'), r.phone.connected ? 'ok' : 'warn'); render(r); }
       else if (b.dataset.x === 'revoke') { r = await request('phone', { action: 'revoke', device: b.dataset.dev }); toast('phone forgotten', 'warn'); render(r); }
       else if (b.dataset.x === 'test') { const t = await request('phone', { action: 'test' }); toast(t.pushed ? `sent to ${t.pushed} phone${t.pushed === 1 ? '' : 's'}` : 'no phone has notifications on yet', t.pushed ? 'ok' : 'warn'); }
-    } catch (err) { toast(err.message, 'err'); }
+      else if (b.dataset.x === 'awake') {
+        const mode = b.dataset.mode; if (aw && aw.mode === mode) return;
+        if (mode !== 'off' && aw && !aw.helper) toast('the Mac asks for its password once, to let kcoder switch sleep off and on', 'warn');
+        b.disabled = true; aw = (await request('awake', { action: 'set', mode })).awake; renderAwake();
+        toast(mode === 'off' ? 'the Mac sleeps with the lid closed again' : aw.held ? 'the Mac stays awake with the lid closed' : (aw.why || 'keep awake is on'), 'ok');
+      } else if (b.dataset.x === 'awake-remove') {
+        if (await confirmDialog('Remove the keep awake rule?', 'kcoder lets the Mac sleep and removes its sudoers rule (the Mac asks for its password). Turning keep awake on later adds it back.')) { aw = (await request('awake', { action: 'remove' })).awake; renderAwake(); toast('the rule is gone', 'ok'); }
+      }
+    } catch (err) { toast(err.message, 'err'); renderAwake(); }
   });
+}
+// keep the Mac awake with the lid closed (kcoder/awake.py): a closed MacBook sleeps, and an asleep Mac is offline for the phone
+function awakeSectionHtml(aw) {
+  if (!aw || !aw.supported) return '';
+  const modes = [['off', 'off'], ['plugged', 'while plugged in'], ['always', `on battery too (down to ${aw.floor || 20}%)`]];
+  const batt = aw.battery ? (aw.ac ? ` · plugged in, battery ${aw.pct}%` : ` · on battery, ${aw.pct}%`) : '';
+  const now = aw.held ? '<b style="color:var(--green)">awake with the lid closed</b>' : aw.mode === 'off' ? 'sleeps when the lid closes' : `<b style="color:var(--yellow)">sleeps when the lid closes</b>: ${esc(aw.why || '')}`;
+  return `<div class="label-h">keep this Mac awake with the lid closed</div>
+    <p class="help plain">A MacBook goes to sleep when its lid closes, and an asleep Mac runs nothing: the sessions stop and the phone says the Mac is offline. With this on, kcoder keeps the Mac awake with the lid closed (the screen still goes dark), so the phone can reach it and the sessions keep working. The first time, the Mac asks for its password to add one rule that lets kcoder switch sleep off and on (pmset disablesleep) and nothing else. kcoder lets the Mac sleep again when the setting says so and when kcoderd stops, even if it crashes. A closed Mac in a bag gets warm: on battery, put it on a desk.</p>
+    <div class="seg" id="ph-awake-mode">${modes.map(([m, l]) => `<button data-x="awake" data-mode="${m}" class="${aw.mode === m ? 'active' : ''}">${l}</button>`).join('')}</div>
+    <p class="help plain">now: ${now}${batt}${aw.sleep_disabled && !aw.held ? ' · sleep was switched off outside kcoder (pmset disablesleep), and kcoder leaves that alone' : ''}</p>
+    ${aw.helper ? '<div class="row"><span class="spacer" style="flex:1"></span><button data-x="awake-remove" class="danger" title="kcoder lets the Mac sleep and deletes /etc/sudoers.d/kcoder-awake">remove the rule</button></div>' : ''}`;
 }
 // on the phone itself: notifications on or off, and forgetting the Mac
 async function phoneHereDialog() {

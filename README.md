@@ -900,6 +900,26 @@ every rule it understood and what it does; the pane chip shows the count.
   a push arrives when a session asks for an approval or finishes while the
   app on the Mac is closed, and tapping it opens the inbox or the session.
   The status bar on the Mac shows 📱 with how many phones are on.
+- **Keep awake with the lid closed**: a MacBook sleeps when its lid
+  closes, and an asleep Mac runs nothing, so the sessions stop and the
+  phone says the Mac is offline. The phone dialog's "keep this Mac awake
+  with the lid closed" picks off, while plugged in, or on battery too (down
+  to 20%). The first time, the Mac asks for its password to add one rule,
+  `/etc/sudoers.d/kcoder-awake`, that lets kcoder run `pmset -a
+  disablesleep 0` and `1` and nothing else; kcoderd then holds sleep off
+  while the setting asks for it, checks the power source every 30 seconds,
+  lets go when it is unplugged (while plugged in) or the battery reaches
+  20% (on battery too, with a push to the phone), and puts sleep back when
+  kcoderd stops, and a small guard process does it if kcoderd crashes. The
+  screen still turns off with the lid closed. A closed Mac on battery gets
+  warm in a bag: leave it on a desk. The status bar says ☼ awake while it
+  holds, the phone's status bar shows the Mac's battery when it is
+  unplugged, and "remove the rule" in the dialog takes the rule out again
+  (the Mac asks for its password). A `disablesleep` set by hand is left
+  alone. When the Mac does sleep, the relay notices within a minute (the
+  daemon beats every 20 seconds) and the phone's page says how long the
+  Mac has been offline; on waking, kcoderd reopens the tunnel within a
+  few seconds instead of waiting out its retry timer.
 - **Daily spend cap**: sessions on paid API keys pause when today's spend
   reaches it. **Automatic handoff**: when a prompt reaches `compact_at`
   tokens (150k) the session writes a handoff summary (goal, what changed

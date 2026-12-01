@@ -54,7 +54,11 @@ subscription; "turn off" deletes the install.
 - `GET /v1/installs/:id/tunnel` (Bearer, websocket) → the daemon's tunnel.
   Frames: `{op:"open"|"msg"|"close", ch}` for the phones' channels and
   `{op:"http", id, path}` for the web app's files, answered in base64
-  chunks.
+  chunks. A daemon whose hello says `beats: true` sends `{"op":"ping"}`
+  every 20 s; the Durable Object answers it with an auto-response (no
+  wake-up) and counts a daemon silent for 60 s as gone, since a Mac that
+  sleeps drops its socket without a close frame. The offline page then
+  says how long ago the Mac was last seen.
 - `POST /v1/installs/:id/key` (Bearer) `{rt, version}`, `GET status`,
   `GET devices`, `DELETE devices/:id`, `POST push` `{title, body, url, tag}`,
   `DELETE /v1/installs/:id`.

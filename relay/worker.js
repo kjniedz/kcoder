@@ -11,11 +11,13 @@ const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(dat
 const err = (msg, status) => json({ error: msg }, status);
 const rnd = (n) => b64u.enc(crypto.getRandomValues(new Uint8Array(n)));
 const HTTP_TIMEOUT = 25000;
+const BEAT = '{"op":"ping"}', BEAT_DEAD = 60000;   // the daemon sends BEAT every 20 s
 const PAGE_HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0C0E12"><title>kcoder</title><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><style>
 body{margin:0;background:#0C0E12;color:#D9E2EC;font:16px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;min-height:100vh;align-items:center;justify-content:center}main{max-width:420px;padding:24px;text-align:center}h1{color:#7FC5FF;font-size:18px;margin:0 0 12px}.dim{color:#8597AB;font-size:13px}button{font:inherit;padding:10px 18px;border-radius:8px;border:1px solid #2E4559;background:#151D25;color:#D9E2EC;margin-top:14px}
 </style></head><body><main>`;
 const page = (body, status = 200) => new Response(PAGE_HEAD + body + "</main></body></html>", { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY" } });
-const offline = (name) => page(`<h1>${name ? esc(name) : "your Mac"} is offline</h1><p class="dim">kcoderd keeps the connection to this relay while it runs. Start kcoder on the Mac (or wake it up) and this page reconnects on its own.</p><button onclick="location.reload()">try again</button><script>setTimeout(() => location.reload(), 8000)</script>`, 503);
+const ago = (ms) => { const m = Math.round(ms / 60000); return m < 2 ? "a minute" : m < 90 ? `${m} minutes` : m < 36 * 60 ? `${Math.round(m / 60)} hours` : `${Math.round(m / 1440)} days`; };
+const offline = (name, since) => page(`<h1>${name ? esc(name) : "your Mac"} is offline</h1>${since ? `<p>since ${ago(Date.now() - since)} ago</p>` : ""}<p class="dim">kcoderd keeps the connection to this relay while it runs. A MacBook with its lid closed is asleep unless kcoder keeps it awake (on the Mac: ⌘K, phone, keep awake with the lid closed). Open the lid or start kcoder and this page reconnects on its own.</p><button onclick="location.reload()">try again</button><script>setTimeout(() => location.reload(), 8000)</script>`, 503);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 export default {
@@ -47,9 +49,19 @@ export default {
 };
 
 export class Install {
-  constructor(ctx, env) { this.ctx = ctx; this.env = env; this.pending = new Map(); this.parts = new Map(); }
+  constructor(ctx, env) {
+    this.ctx = ctx; this.env = env; this.pending = new Map(); this.parts = new Map();
+    // the daemon's heartbeat is answered here without waking the object; its timestamp says whether the Mac is still there
+    try { ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(BEAT, '{"op":"pong"}')); } catch {}
+  }
 
-  daemon() { const l = this.ctx.getWebSockets("daemon"); return l.length ? l[l.length - 1] : null; }
+  // A Mac that sleeps with the lid closed drops its tunnel without a close frame, and the socket here
+  // looks open for minutes: a daemon that beats (it says so in its hello) and has not beaten for
+  // BEAT_DEAD ms counts as gone, so the phone hears "offline" at once instead of waiting on a dead Mac.
+  lastBeat(w) { const a = w.deserializeAttachment() || {}; let t = null; try { t = this.ctx.getWebSocketAutoResponseTimestamp(w); } catch {} return Math.max(t ? t.getTime() : 0, a.beat || 0, a.since || 0); }
+  alive(w) { const a = w.deserializeAttachment() || {}; return !a.beats || Date.now() - this.lastBeat(w) < BEAT_DEAD; }
+  daemon() { const l = this.ctx.getWebSockets("daemon").filter((w) => this.alive(w)); return l.length ? l[l.length - 1] : null; }
+  async lastSeen() { const stale = this.ctx.getWebSockets("daemon").map((w) => this.lastBeat(w)); return Math.max(0, ...stale) || (await this.ctx.storage.get("last_seen")) || null; }
   phones() { return this.ctx.getWebSockets("phone"); }
   phoneByCh(ch) { for (const ws of this.phones()) { const a = ws.deserializeAttachment(); if (a && a.ch === ch) return ws; } return null; }
   toDaemon(obj) { const d = this.daemon(); if (!d) return false; try { d.send(JSON.stringify(obj)); return true; } catch { return false; } }
@@ -80,7 +92,7 @@ export class Install {
         return new Response(null, { status: 101, webSocket: client });
       }
       if (req.method !== "GET") return err("not found", 404);
-      if (!this.daemon()) return offline(meta.name);
+      if (!this.daemon()) return offline(meta.name, await this.lastSeen());
       const path = rest + (url.search || "");
       const version = (await this.ctx.storage.get("version")) || "0";
       const cacheable = !rest.startsWith("/uploads/") && rest !== "/" && !rest.endsWith(".html") && !rest.endsWith("sw.js");
@@ -89,7 +101,7 @@ export class Install {
       try { cache = caches.default; } catch { cache = null; }
       if (cacheable && cache) { const hit = await cache.match(cacheKey); if (hit) return hit; }
       const r = await this.tunnelHttp(path);
-      if (!r) return offline(meta.name);
+      if (!r) return offline(meta.name, this.daemon() ? null : await this.lastSeen());
       const headers = { "Content-Type": r.ctype || "application/octet-stream", "Cache-Control": cacheable ? "public, max-age=3600" : "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" };
       if (rest === "/" || rest.endsWith(".html")) headers["Content-Security-Policy"] = "frame-ancestors 'none'";
       const resp = new Response(r.body, { status: r.status || 200, headers });
@@ -140,7 +152,7 @@ export class Install {
     if (rest[0] === "devices" && rest[1] && req.method === "DELETE") { await this.ctx.storage.delete(`device:${rest[1]}`); return json({ ok: true }); }
     if (rest[0] === "status" && req.method === "GET") {
       const all = await this.ctx.storage.list({ prefix: "device:" });
-      return json({ tunnel: !!this.daemon(), phones: this.phones().length, devices: [...all.values()].map((d) => ({ id: d.id, name: d.name, created: d.created / 1000, push: !!d.subscription, last_seen: (d.last_seen || 0) / 1000 })), paired: !!rt, version: (await this.ctx.storage.get("version")) || null });
+      return json({ tunnel: !!this.daemon(), phones: this.phones().length, devices: [...all.values()].map((d) => ({ id: d.id, name: d.name, created: d.created / 1000, push: !!d.subscription, last_seen: (d.last_seen || 0) / 1000 })), paired: !!rt, version: (await this.ctx.storage.get("version")) || null, last_seen: this.daemon() ? null : ((await this.lastSeen()) || 0) / 1000 });
     }
     if (rest[0] === "push" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
@@ -164,7 +176,7 @@ export class Install {
     const a = ws.deserializeAttachment() || {};
     if (a.daemon) {
       let m; try { m = JSON.parse(typeof msg === "string" ? msg : new TextDecoder().decode(msg)); } catch { return; }
-      if (m.op === "hello") { if (m.version) await this.ctx.storage.put("version", String(m.version)); for (const p of this.phones()) { const pa = p.deserializeAttachment(); if (pa && pa.ch) this.toDaemon({ op: "open", ch: pa.ch }); } return; }   // phones that waited through a reconnect get their channels back
+      if (m.op === "hello") { if (m.beats) ws.serializeAttachment({ ...a, beats: true, beat: Date.now() }); if (m.version) await this.ctx.storage.put("version", String(m.version)); for (const p of this.phones()) { const pa = p.deserializeAttachment(); if (pa && pa.ch) this.toDaemon({ op: "open", ch: pa.ch }); } return; }   // phones that waited through a reconnect get their channels back
       if (m.op === "msg") { const p = this.phoneByCh(m.ch); if (p) { try { p.send(m.data); } catch {} } else this.toDaemon({ op: "close", ch: m.ch }); return; }
       if (m.op === "close") { const p = this.phoneByCh(m.ch); if (p) { try { p.close(m.code || 1000, m.reason || ""); } catch {} } return; }
       if (m.op === "http") {
@@ -185,7 +197,8 @@ export class Install {
 
   async webSocketClose(ws, code, reason) {
     const a = ws.deserializeAttachment() || {};
-    if (a.daemon) { for (const p of this.phones()) { try { p.close(4404, "your Mac went offline"); } catch {} } for (const [, pend] of this.pending) { clearTimeout(pend.timer); pend.resolve(null); } this.pending.clear(); this.parts.clear(); }
+    if (a.daemon) { if (!this.ctx.getWebSockets("daemon").some((w) => w !== ws && w.readyState === 1)) await this.ctx.storage.put("last_seen", Date.now());   // when the Mac went away, for the offline page
+      for (const p of this.phones()) { try { p.close(4404, "your Mac went offline"); } catch {} } for (const [, pend] of this.pending) { clearTimeout(pend.timer); pend.resolve(null); } this.pending.clear(); this.parts.clear(); }
     else if (a.ch) this.toDaemon({ op: "close", ch: a.ch });
   }
   async webSocketError(ws, e) { return this.webSocketClose(ws, 1011, String(e)); }

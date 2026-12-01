@@ -111,10 +111,32 @@ def main() -> int:
             json.dump(m, f)
     mode()
 
-    env = dict(os.environ, KCODER_DATA_DIR=data, KCODER_PORT="47998", KCODER_UPDATE_DELAY="3600", KCODER_CONDITIONS="off",
+    # a fake pmset for keep awake (kcoder/awake.py): the power source in batt.txt, disablesleep in sleep.txt
+    if not WINDOWS:
+        with open(os.path.join(fake, "pmset"), "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\nD="$(dirname "$0")"\n'
+                    'if [ "$1" = "-g" ] && [ "$2" = "batt" ]; then cat "$D/batt.txt"; exit 0; fi\n'
+                    'if [ "$1" = "-g" ]; then echo "System-wide power settings:"; [ "$(cat "$D/sleep.txt" 2>/dev/null)" = 1 ] && printf " SleepDisabled\\t\\t1\\n"; echo " sleep 1"; exit 0; fi\n'
+                    'if [ "$1" = "-a" ] && [ "$2" = "disablesleep" ]; then echo "$3" > "$D/sleep.txt"; exit 0; fi\nexit 1\n')
+        os.chmod(os.path.join(fake, "pmset"), 0o755)
+
+    def batt(ac: bool, pct: int):
+        with open(os.path.join(fake, "batt.txt"), "w", encoding="utf-8") as f:
+            f.write(f"Now drawing from '{'AC Power' if ac else 'Battery Power'}'\n -InternalBattery-0 (id=1)\t{pct}%; {'charging' if ac else 'discharging'};\n")
+
+    def slept() -> str:
+        try:
+            return open(os.path.join(fake, "sleep.txt"), encoding="utf-8").read().strip()
+        except OSError:
+            return ""
+    batt(True, 90)
+
+    env = dict(os.environ, KCODER_DATA_DIR=data, XDG_CONFIG_HOME=os.path.join(tmp, "config"), APPDATA=os.path.join(tmp, "config"), KCODER_PORT="47998", KCODER_UPDATE_DELAY="3600", KCODER_CONDITIONS="off",
                KCODER_AGENT_PLIST=os.path.join(data, "agent.plist"), KCODER_APP_BUNDLE=os.path.join(data, "kcoder.app"),
                KC_FAKE_DIR=fake, PATH=fake + os.pathsep + os.environ.get("PATH", ""),
                ANTHROPIC_API_KEY="sk-ant-api-must-not-reach-claude", PYTHONIOENCODING="utf-8")
+    if not WINDOWS:
+        env.update(KCODER_FAKE_PMSET=os.path.join(fake, "pmset"), KCODER_FAKE_SUDOERS=os.path.join(data, "sudoers-kcoder-awake"))
     for k in [k for k in env if k.startswith("CLAUDE_CODE") or k == "CLAUDECODE"]:
         env.pop(k)
 
@@ -150,6 +172,7 @@ def main() -> int:
         # kcoder's own bash tool: streaming output and kill
         sys.path.insert(0, ROOT)
         os.environ["KCODER_DATA_DIR"] = data
+        os.environ["XDG_CONFIG_HOME"] = env["XDG_CONFIG_HOME"]
         from kcoder import tools, compat
         streamed = []
         res = tools.run_bash("echo one && echo two", timeout=60, cwd=work, on_output=streamed.append, env=dict(os.environ))
@@ -280,6 +303,25 @@ def main() -> int:
                 req("interrupt", sid=sid4)
                 mode()
                 if not WINDOWS:
+                    # keep awake with the lid closed: the rule, holding on AC, letting go on battery and below the floor
+                    r = req("awake")
+                    a = r.get("awake") or {}
+                    check("keep awake status", a.get("supported") is True and a.get("mode") == "off" and not a.get("held") and a.get("helper") is False, json.dumps(r)[:300])
+                    r = req("awake", action="set", mode="plugged")
+                    a = r.get("awake") or {}
+                    guard = json.load(open(os.path.join(data, "awake.json"))).get("guard") if os.path.exists(os.path.join(data, "awake.json")) else 0
+                    check("keep awake holds on AC", a.get("held") is True and a.get("helper") is True and slept() == "1" and guard and compat.pid_alive(int(guard)), json.dumps(r)[:300])
+                    batt(False, 50)
+                    a = req("awake").get("awake") or {}
+                    check("keep awake plugged lets go on battery", a.get("held") is False and slept() == "0" and "battery" in str(a.get("why")), json.dumps(a)[:300])
+                    a = req("awake", action="set", mode="always").get("awake") or {}
+                    held_batt = a.get("held") is True and slept() == "1"
+                    batt(False, 15)
+                    a = req("awake").get("awake") or {}
+                    check("keep awake always holds on battery, not below 20%", held_batt and a.get("held") is False and slept() == "0", json.dumps(a)[:300])
+                    batt(True, 60)
+                    a = req("awake").get("awake") or {}
+                    check("keep awake holds again when plugged in", a.get("held") is True and slept() == "1", json.dumps(a)[:300])
                     # the in-app Claude sign-in: kcoderd runs `claude auth login` under a pty, hands back the link, takes the code
                     r = req("claude_login", action="start")
                     check("claude_login start gives the link", r.get("running") is True and "fake.example/oauth" in str(r.get("url")), json.dumps(r)[:300])
@@ -299,6 +341,8 @@ def main() -> int:
         code, out = kc("daemon", "stop")
         check("daemon stop", code == 0, out[-300:])
         time.sleep(1)
+        if not WINDOWS and slept():
+            check("keep awake lets the Mac sleep when kcoderd stops", slept() == "0", slept())
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{len(FAILS)} failure(s)" + (": " + ", ".join(FAILS) if FAILS else ""))
     return 1 if FAILS else 0
