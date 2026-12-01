@@ -264,6 +264,21 @@ function request(type, fields = {}) {
 function handleVersion(msg) {
   state.version = { running: msg.version, installed: msg.installed, dev: !!msg.dev };
   if (msg.installed && msg.version && msg.installed !== msg.version) restartForMismatch(`kcoder ${msg.installed} is installed but kcoderd ${msg.version} is running`);
+  // the daemon names the web files it serves; after an update (or any restart onto new files) this page is
+  // still the old app.js and app.css in memory, so load the new ones as soon as nothing typed would be lost
+  if (msg.web) { if (!state.webHash) state.webHash = msg.web; else if (msg.web !== state.webHash) reloadForUpdate(); }
+}
+function pageBusy() {
+  const a = document.activeElement;   // a dialog only holds the reload while something is being typed into it
+  if (state.dialog && a && a.closest('#overlay') && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value) return true;
+  return $$('.composer').some((f) => f._comp && (f._comp.ta.value.trim() || f._comp.pastes.size || f._comp.images.length));
+}
+function reloadForUpdate() {
+  if (state._reloadTimer) return;
+  const go = () => { if (pageBusy()) return false; const out = request('ui_state', { state: uiStateOut() }).catch(() => {}); Promise.race([out, new Promise((r) => setTimeout(r, 1500))]).then(() => location.reload()); return true; };
+  if (go()) { toast('kcoder updated · loading the new version', 'ok'); return; }
+  toast('kcoder updated · the new version loads once the prompt is sent or cleared', 'warn');
+  state._reloadTimer = setInterval(() => { if (go()) clearInterval(state._reloadTimer); }, 2000);
 }
 function restartForMismatch(why) {
   if (state._mismatchAt && Date.now() - state._mismatchAt < 60000) return;

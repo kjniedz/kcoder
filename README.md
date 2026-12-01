@@ -992,7 +992,9 @@ once a day) it fetches the upstream branch; the app offers new commits and
 the status bar shows "N new commits" until you take them. Accepting pulls,
 reinstalls or rebuilds what changed, checks that the new code imports, and
 restarts kcoderd; if the new daemon does not come up healthy the checkout is
-reset to the previous commit. `kcoder update` lists, `kcoder update --now`
+reset to the previous commit. Open windows (the app and a paired phone)
+reload themselves onto the new version when kcoderd comes back, waiting until
+nothing is typed in a prompt. `kcoder update` lists, `kcoder update --now`
 takes. Local changes block the pull; nothing is overwritten.
 
 **Keep the daemon alive.** `kcoder daemon install` registers kcoderd as a

@@ -3042,7 +3042,8 @@ async def _handle(ws, manager: Manager, token: str) -> None:
     manager.clients.add(client)
     sender = asyncio.create_task(_client_sender(client))
     await ws.send(json.dumps({"type": "reply", "id": hello.get("id"), "ok": True, "version": __version__,
-                              "installed": updater.installed_version(), "dev": updater.is_dev_install()}))
+                              "installed": updater.installed_version(), "dev": updater.is_dev_install(),
+                              "web": _web_hash()}))
     client.queue.put_nowait(manager.sessions_frame())
     client.queue.put_nowait(manager.chats_frame())
     client.queue.put_nowait(json.dumps({"type": "conditions", **conditions.payload(manager.cfg)}))
