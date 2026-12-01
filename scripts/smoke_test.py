@@ -33,7 +33,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 FAKE_CLAUDE = textwrap.dedent('''
-    import json, os, sys, time
+    import json, os, sys, threading, time
     D = os.environ["KC_FAKE_DIR"]
     mode = json.load(open(os.path.join(D, "mode.json")))
     if sys.argv[1:3] == ["auth", "status"]:
@@ -51,8 +51,18 @@ FAKE_CLAUDE = textwrap.dedent('''
         if code == "good-code":
             print("Login successful"); sys.exit(0)
         print("Invalid code"); sys.exit(1)
+    lock = threading.Lock()
     def out(d):
-        print(json.dumps(d)); sys.stdout.flush()
+        with lock:
+            print(json.dumps(d)); sys.stdout.flush()
+    def say(text):
+        out({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}})
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+        out({"type": "stream_event", "event": {"type": "content_block_stop"}})
+        out({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    def report():                # background work finished after the turn: Claude Code writes a turn of its own
+        say(mode["report"]["text"])
+        out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}})
     def turn(n):
         if mode.get("tool"):      # a tool call in flight for a while (the background tab shows it)
             tl = mode["tool"]
@@ -65,6 +75,8 @@ FAKE_CLAUDE = textwrap.dedent('''
         out({"type": "stream_event", "event": {"type": "content_block_stop"}})
         out({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
         out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}, "num_turns": n})
+        if mode.get("report") and n == 1:
+            threading.Timer(float(mode["report"].get("after", 2)), report).start()
     out({"type": "system", "subtype": "init", "session_id": "s1", "apiKeySource": "none", "model": mode.get("model", "claude-opus-4-8")})
     if mode.get("rle"):
         out({"type": "rate_limit_event", "rate_limit_info": mode["rle"]})
@@ -301,6 +313,27 @@ def main() -> int:
                 check("snapshot shows the tool call in flight", bool(doing) and doing[0].get("name") == "Task" and "look around" in doing[0].get("description", "")
                       and snap.get("turn_started_at"), json.dumps(doing)[:200])
                 req("interrupt", sid=sid4)
+                # background work that finishes after the turn: Claude Code reports on its own and the chat gets it
+                mode(report={"after": 2, "text": "the agent is back: 4 parks confirmed"})
+                sid5 = req("create", cwd=work, title="report")["session"]["id"]
+                req("send", sid=sid5, text="check the parks with an agent and report back")
+                ev_path = os.path.join(data, "sessions", sid5, "events.jsonl")
+                got = ""
+                for _ in range(60):
+                    time.sleep(0.25)
+                    try:
+                        got = open(ev_path, encoding="utf-8").read()
+                    except OSError:
+                        got = ""
+                    if "4 parks confirmed" in got and got.count('"turn_end"') >= 2:
+                        break
+                snap = next((s for s in req("attach", sid="*").get("sessions", []) if s.get("id") == sid5), {})
+                check("a report Claude Code writes after the turn reaches the chat", "4 parks confirmed" in got and got.count('"turn_end"') >= 2
+                      and snap.get("status") == "idle", got[-400:])
+                req("send", sid=sid5, text="thanks")
+                time.sleep(2)
+                got = open(ev_path, encoding="utf-8").read()
+                check("the next turn after a report gets its own answer", got.count('"turn_end"') >= 3 and got.count("hello from the fake claude") >= 2, got[-400:])
                 mode()
                 if not WINDOWS:
                     # keep awake with the lid closed: the rule, holding on AC, letting go on battery and below the floor

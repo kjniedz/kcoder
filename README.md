@@ -418,6 +418,14 @@ changes when something does, so a click never lands on a rebuilt button, and
 the times tick by themselves. The status bar shows `▶ 2 jobs · 1 agent` while
 anything runs and clicks through; `/background` and the palette open it too.
 
+When Claude Code sends an agent or a job off in the background and ends its
+turn ("I'll report back when they finish"), the report it writes once the
+work is done lands in the chat as a turn of its own, under "background work
+finished · Claude is reporting back", and the phone gets the finished push. A
+message sent while that report is being written waits for it and then gets
+its own answer. The session's Claude Code stays up for three hours after
+starting background work, so a long agent still has somewhere to report.
+
 ### Skills
 
 **Skills** are custom agents kcoder hands to Claude Code with every turn

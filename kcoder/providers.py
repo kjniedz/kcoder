@@ -753,6 +753,18 @@ def describe_claude_tool(name: str, inp: dict) -> str:
 # How long a session's Claude Code process stays alive between turns before
 # kcoder closes it (the next turn resumes the same Claude session cold).
 CLAUDE_IDLE_SECONDS = 30 * 60
+# A turn that started background work (run_in_background) keeps its process up at least this long,
+# so the report Claude Code writes when the work finishes has somewhere to go.
+CLAUDE_BACKGROUND_SECONDS = 3 * 3600
+
+
+def _starts_reply(line: str) -> bool:
+    """A stream-json line that means Claude Code is writing a turn (not a stray system line)."""
+    try:
+        d = json.loads(line)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    return isinstance(d, dict) and d.get("type") in ("stream_event", "assistant")
 
 _live_backends: "set[ClaudeCodeBackend]" = set()
 _live_lock = threading.Lock()
@@ -773,7 +785,7 @@ def _start_reaper() -> None:
                 backends = list(_live_backends)
             now = time.monotonic()
             for b in backends:
-                if b._proc is not None and not b._in_turn and now - b._proc_used > CLAUDE_IDLE_SECONDS:
+                if b._proc is not None and not b._in_turn and now - b._proc_used > CLAUDE_IDLE_SECONDS and now > b._bg_until:
                     b.close()
 
     threading.Thread(target=loop, daemon=True, name="kcoder-claude-reaper").start()
@@ -816,6 +828,16 @@ class ClaudeCodeBackend:
         self._proc_err: list | None = None   # bounded tail of its stderr
         self._proc_used = time.monotonic()
         self._in_turn = False
+        # Claude Code keeps working after a turn's result when the turn left background work running (an
+        # Agent or a Bash with run_in_background): when that work finishes it takes the notification and
+        # writes its report on its own. The reader notices that output between turns (under _turn_lock, so
+        # a turn starting at the same moment sees it too) and calls on_unprompted, which the engine answers
+        # with a turn that only reads (continue_turn); otherwise the report sat in the pipe and the next
+        # turn threw it away.
+        self._turn_lock = threading.Lock()
+        self._unprompted = False
+        self.on_unprompted = None
+        self._bg_until = 0.0                 # monotonic: background work may still report until then (the reaper waits)
 
     def validate(self) -> None:
         if not claude_available():
@@ -851,14 +873,24 @@ class ClaudeCodeBackend:
             except subprocess.TimeoutExpired:
                 pass
 
-    def _spawn(self, args: list, cwd: str, env: dict):
+    def _spawn(self, args: list, cwd: str, env: dict, watch: bool = False):
         proc = _spawn_claude(args, cwd, env=env)
         lines: queue.Queue = queue.Queue()
         err: list = []
 
         def reader():
             for line in proc.stdout:
-                lines.put(line)
+                start = False
+                with self._turn_lock:
+                    lines.put(line)
+                    if watch and not self._in_turn and not self._unprompted and proc is self._proc and _starts_reply(line):
+                        self._unprompted = start = True
+                cb = self.on_unprompted if start else None
+                if cb is not None:
+                    try:
+                        cb()
+                    except Exception:  # noqa: BLE001 - the reader must keep reading
+                        logging.getLogger("kcoderd").exception("claude: unprompted report")
             lines.put(None)
 
         def err_reader():      # a pipe nobody reads blocks the child once it fills
@@ -931,6 +963,7 @@ class ClaudeCodeBackend:
         key = (tuple(args), cwd, tuple(sorted(env.items())))
 
         reused = False
+        carry = False
         if one_off:
             spawn_args = list(args)
             if self.session_id:
@@ -940,17 +973,21 @@ class ClaudeCodeBackend:
             if self.process_alive and self._proc_key == key and self._proc_session and self._proc_session == self.session_id:
                 proc, lines, err = self._proc, self._proc_lines, self._proc_err
                 reused = True
-                while True:                 # nothing from the previous turn may count for this one
-                    try:
-                        lines.get_nowait()
-                    except queue.Empty:
-                        break
+                with self._turn_lock:
+                    self._in_turn = True
+                    carry = self._unprompted     # Claude Code is already reporting on background work: read that first
+                    self._unprompted = False
+                    while not carry:            # nothing from the previous turn may count for this one
+                        try:
+                            lines.get_nowait()
+                        except queue.Empty:
+                            break
             else:
                 self.close()
                 spawn_args = list(args)
                 if self.session_id:
                     spawn_args += ["--resume", self.session_id]
-                proc, lines, err = self._spawn(spawn_args, cwd, env)
+                proc, lines, err = self._spawn(spawn_args, cwd, env, watch=True)
                 self._proc, self._proc_lines, self._proc_err = proc, lines, err
                 self._proc_key = key
                 self._proc_session = self.session_id
@@ -959,22 +996,47 @@ class ClaudeCodeBackend:
                     _live_backends.add(self)
                 _start_reaper()
         self._in_turn = True
+        if reused and not pinned and self._proc_model and hasattr(hooks, "model_used"):
+            hooks.model_used(self._proc_model)    # the init message came with the first turn; name the model again
+
+        def write_prompt():
+            try:
+                if one_off and blocks is None:
+                    proc.stdin.write(prompt)
+                else:
+                    content = blocks if blocks is not None else prompt
+                    proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
+                proc.stdin.flush()
+                if one_off:
+                    proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+
+        self._read_turn(proc, lines, err, messages, model, pinned, hooks, None if carry else write_prompt, write_prompt if carry else None)
+
+    def continue_turn(self, messages: list, model: str, hooks) -> None:
+        """Claude Code started a turn of its own (background work it launched has finished and it is
+        reporting): stream that turn into the session like any other, sending nothing."""
+        from . import routing
+        with self._turn_lock:
+            self._unprompted = False
+            if not self.process_alive:
+                return
+            self._in_turn = True
+        pinned = bool(model) and model != routing.PLAN_DEFAULT
+        self._read_turn(self._proc, self._proc_lines, self._proc_err, messages, model, pinned, hooks, None, None)
+
+    def _read_turn(self, proc, lines, err, messages: list, model: str, pinned: bool, hooks, write, after_result) -> None:
+        """Read one turn's stream-json up to its result. `write` sends the prompt first; `after_result`
+        (a turn whose prompt waits for Claude Code to finish reporting) sends it after the first result."""
+        from .engine import Interrupted
+
+        self._in_turn = True
         self._proc_used = time.monotonic()
         if hasattr(hooks, "proc"):
             hooks.proc = proc
-        if reused and not pinned and self._proc_model and hasattr(hooks, "model_used"):
-            hooks.model_used(self._proc_model)    # the init message came with the first turn; name the model again
-        try:
-            if one_off and blocks is None:
-                proc.stdin.write(prompt)
-            else:
-                content = blocks if blocks is not None else prompt
-                proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
-            proc.stdin.flush()
-            if one_off:
-                proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
+        if write is not None:
+            write()
 
         emit = getattr(hooks, "emit", None)
         blocks: list = []          # content blocks of the current assistant message
@@ -1095,6 +1157,8 @@ class ClaudeCodeBackend:
                         elif bt == "tool_use":
                             blocks.append({"type": "tool_use", "id": b.get("id"), "name": b.get("name"), "input": b.get("input") or {}})
                             pending_tools[b.get("id")] = b.get("name")
+                            if (b.get("input") or {}).get("run_in_background"):
+                                self._bg_until = time.monotonic() + CLAUDE_BACKGROUND_SECONDS
                             desc = describe_claude_tool(b.get("name"), b.get("input") or {})
                             if hasattr(hooks, "on_external_tool_call"):
                                 hooks.on_external_tool_call(b.get("id"), b.get("name"), b.get("input") or {}, desc)
@@ -1149,6 +1213,11 @@ class ClaudeCodeBackend:
                                 forget_claude_auth()
                             raise failure
                         hooks.notice(f"Claude Code: {d.get('subtype')}: {str(d.get('result') or '')[:500]}")
+                    if after_result is not None:     # that was Claude Code's own report; now the message this turn carries
+                        after_result()
+                        after_result = None
+                        got_result = False
+                        continue
                     if proc is self._proc:
                         break        # the turn is over; the process stays up for the next one
         except Interrupted:

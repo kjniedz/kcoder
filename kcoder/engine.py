@@ -137,6 +137,11 @@ the work with no other memory. Do not use any tools. Include, in markdown:
 Be concrete. Prefer exact names, paths, commands, and error text over prose."""
 
 
+# the user side of a turn Claude Code started by itself (background work it launched finished): the
+# history keeps alternating user / assistant, and a handoff summary reads what happened
+REPORT_NOTE = "(background work from an earlier turn finished; Claude Code reported back on its own)"
+
+
 class Interrupted(Exception):
     """Raised inside a turn when the user interrupts it."""
 
@@ -270,6 +275,7 @@ class Engine:
         self.fallback_reason = None
         self.turn_model = None         # the concrete model of the current / last turn
         self._current = None           # (provider, backend, model) the running call is using
+        self._watch(backend)
 
     @property
     def proc(self):
@@ -371,6 +377,58 @@ class Engine:
             )
             self._thread.start()
 
+    def _watch(self, backend) -> None:
+        if hasattr(backend, "on_unprompted"):
+            backend.on_unprompted = self.report
+
+    def report(self) -> bool:
+        """Claude Code is reporting on background work it started in an earlier turn (an agent or a job
+        finished after the turn ended): run a turn that streams that report into the chat. Called from the
+        backend's reader thread. When a turn is already running it picks the report up itself."""
+        with self._lock:
+            if self.busy:
+                return False
+            self._interrupt.clear()
+            self._set_status(STATUS_WORKING)
+            self._thread = threading.Thread(target=self._run_report, daemon=True, name="kcoder-report")
+            self._thread.start()
+        return True
+
+    def _run_report(self) -> None:
+        self._turn_started = time.monotonic()
+        self.turn_started_at = time.time()
+        self.turn_in = self.turn_out = 0
+        self._turn_progress = False
+        turn_start = len(self.messages)
+        self.messages.append({"role": "user", "content": REPORT_NOTE})
+        model = self.turn_model or self.model
+        self._current = (self.provider, self.backend, model)
+        self.emit("turn_start", model=model, tier=None, report=True)
+        self.emit("info", text="background work finished · Claude is reporting back")
+        result = "ok"
+        try:
+            self.backend.continue_turn(self.messages, model, self)
+        except Interrupted:
+            result = "interrupted"
+            self.emit("info", text="interrupted")
+        except PlanLimitReached as exc:
+            result = "error"
+            self.emit("error", text=str(exc), fix="plan-limit", resets_at=exc.resets_at, scope=exc.scope)
+        except NotOnPlan as exc:
+            result = "error"
+            self.emit("error", text=f"{exc} Type /login in the chat (or click Reconnect Claude) and sign in again.", fix="claude-login")
+        except Exception as exc:  # noqa: BLE001 - never let a turn thread die silently
+            result = "error"
+            logging.getLogger("kcoderd").exception("report turn failed: %s: %s", type(exc).__name__, exc)
+            self.emit("error", text=f"{type(exc).__name__}: {exc}")
+        finally:
+            if len(self.messages) == turn_start + 1:      # nothing came of it: no empty exchange in the history
+                del self.messages[turn_start:]
+            self._current = None
+            with self._lock:
+                self._set_status(STATUS_ERROR if result == "error" else STATUS_IDLE)
+            self.emit("turn_end", result=result, elapsed=round(time.monotonic() - self._turn_started, 2))
+
     def approve(self, request_id: str, approved: bool) -> bool:
         """Answer a pending approval. Returns False if no such request is pending."""
         pending = self._pending
@@ -405,6 +463,7 @@ class Engine:
             close()                 # a Claude session's long-lived process goes with it
         self.provider = provider
         self.backend = backend
+        self._watch(backend)
         self.model = model or provider.default_model
         self.messages.clear()
 
