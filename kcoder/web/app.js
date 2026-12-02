@@ -174,26 +174,30 @@ applyPhone(false);
 // key from the QR code (the URL fragment, which the relay never sees), so the relay carries bytes it
 // cannot read. The relay token, a hash of the key, is what lets the socket through.
 const RELAY = (() => { const m = location.pathname.match(/^(\/m\/([^/]+))\//); return m ? { base: m[1], install: m[2] } : null; })();
+// the pairing is kept per Mac: every install shares the relay's origin, so one phone paired with two Macs (or
+// with a Mac that paired again under a new install) must not hand one Mac's key to the other
+const PKEY = RELAY ? `kcoder.key:${RELAY.install}` : 'kcoder.key', PTOK = RELAY ? `kcoder.token:${RELAY.install}` : 'kcoder.token';
+if (RELAY && !localStorage.getItem(PKEY) && localStorage.getItem('kcoder.key')) { localStorage.setItem(PKEY, localStorage.getItem('kcoder.key')); if (localStorage.getItem('kcoder.token')) localStorage.setItem(PTOK, localStorage.getItem('kcoder.token')); localStorage.removeItem('kcoder.key'); localStorage.removeItem('kcoder.token'); }   // paired before the keys were per Mac: they move to this one once
 const b64u = { enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), dec: (s) => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); } };
 let phoneKey = null;
-async function phoneKeyImport() { const k = localStorage.getItem('kcoder.key'); if (!k) return null; if (!phoneKey) phoneKey = await crypto.subtle.importKey('raw', b64u.dec(k), 'AES-GCM', false, ['encrypt', 'decrypt']); return phoneKey; }
-async function relayToken() { const k = localStorage.getItem('kcoder.key'); if (!k) return ''; const raw = b64u.dec(k); const pre = new TextEncoder().encode('kcoder-relay-token'); const buf = new Uint8Array(pre.length + raw.length); buf.set(pre); buf.set(raw, pre.length); return b64u.enc(await crypto.subtle.digest('SHA-256', buf)); }
+async function phoneKeyImport() { const k = localStorage.getItem(PKEY); if (!k) return null; if (!phoneKey) phoneKey = await crypto.subtle.importKey('raw', b64u.dec(k), 'AES-GCM', false, ['encrypt', 'decrypt']); return phoneKey; }
+async function relayToken() { const k = localStorage.getItem(PKEY); if (!k) return ''; const raw = b64u.dec(k); const pre = new TextEncoder().encode('kcoder-relay-token'); const buf = new Uint8Array(pre.length + raw.length); buf.set(pre); buf.set(raw, pre.length); return b64u.enc(await crypto.subtle.digest('SHA-256', buf)); }
 async function seal(text) { const key = await phoneKeyImport(); const nonce = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, new TextEncoder().encode(text))); const out = new Uint8Array(12 + ct.length); out.set(nonce); out.set(ct, 12); return b64u.enc(out); }
 async function unseal(data) { const key = await phoneKeyImport(); const raw = b64u.dec(data); return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, key, raw.slice(12))); }
 function readToken() {
   const m = location.hash.match(/token=([^&]+)/);
   const k = location.hash.match(/key=([^&]+)/);
-  if (k) { localStorage.setItem('kcoder.key', decodeURIComponent(k[1])); phoneKey = null; }
-  if (m) localStorage.setItem('kcoder.token', decodeURIComponent(m[1]));
+  if (k) { localStorage.setItem(PKEY, decodeURIComponent(k[1])); phoneKey = null; }
+  if (m) localStorage.setItem(PTOK, decodeURIComponent(m[1]));
   if (RELAY) phoneHomeScreen(); else if (m) history.replaceState(null, '', location.pathname + location.search);
-  return localStorage.getItem('kcoder.token');
+  return localStorage.getItem(PTOK);
 }
 // On a phone the token and the key stay in the URL fragment (put back from storage when missing): a Home
 // Screen install on the iPhone keeps its own storage, separate from Safari's, so the URL it was added from is
 // the only thing that reaches it. The page comes without a manifest so iOS saves that URL and not a start_url.
 function phoneHomeScreen() {
   const link = document.querySelector('link[rel="manifest"]'); if (link) link.remove();
-  const t = localStorage.getItem('kcoder.token'), k = localStorage.getItem('kcoder.key'); if (!t || !k) return;
+  const t = localStorage.getItem(PTOK), k = localStorage.getItem(PKEY); if (!t || !k) return;
   const hash = `#token=${encodeURIComponent(t)}&key=${encodeURIComponent(k)}`;
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
 }
@@ -207,7 +211,7 @@ function wsSend(text) {
 async function connect() {
   state.token = readToken();
   if (!state.token) { tokenGate(); return; }
-  if (RELAY && !localStorage.getItem('kcoder.key')) { tokenGate('This phone is not paired with a Mac yet.'); return; }
+  if (RELAY && !localStorage.getItem(PKEY)) { tokenGate('This phone is not paired with a Mac yet.'); return; }
   setConn('wait');
   let url = `ws://${location.host}/ws`;
   if (RELAY) { try { await phoneKeyImport(); } catch (e) { tokenGate('The pairing key is not usable here: ' + e.message); return; } url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${RELAY.base}/ws?rt=${await relayToken()}`; }
@@ -224,8 +228,9 @@ async function connect() {
     state.connected = false; if (!state.downSince) state.downSince = Date.now(); state.closeReason = e.code === 4404 ? 'offline' : e.code === 4401 ? 'key' : ''; setConn('off'); renderClaudeButton();
     for (const [, p] of state.pending) p.reject(new Error('disconnected'));
     state.pending.clear();
-    if (e.code === 4401 && RELAY) { localStorage.removeItem('kcoder.key'); tokenGate('The pairing changed on the Mac. Scan the QR code again (Settings › Phone on the Mac).'); return; }
-    if (e.code === 4401) { localStorage.removeItem('kcoder.token'); tokenGate('That token was rejected.'); return; }
+    if (e.code === 4410 && RELAY) { localStorage.removeItem(PKEY); localStorage.removeItem(PTOK); tokenGate('This Mac no longer shares with phones under this link (the phone was turned off or set up again on the Mac). Scan the new QR code.'); return; }
+    if (e.code === 4401 && RELAY) { localStorage.removeItem(PKEY); tokenGate('The pairing changed on the Mac. Scan the new QR code from kcoder on the Mac.'); return; }
+    if (e.code === 4401) { localStorage.removeItem(PTOK); tokenGate('That token was rejected.'); return; }
     maybeStartDaemon();
     setTimeout(connect, RELAY ? 3000 : 1500);
   };
@@ -296,7 +301,7 @@ function send(type, fields = {}) { if (state.ws && state.ws.readyState === 1) ws
 async function onFrame(msg) {
   if (msg.type === 'reply') {
     if (msg.id === 0) {
-      if (!msg.ok) { localStorage.removeItem('kcoder.token'); tokenGate('Unauthorized.'); return; }
+      if (!msg.ok) { localStorage.removeItem(PTOK); tokenGate('Unauthorized.'); return; }
       state.connected = true; setConn('on');
       handleVersion(msg);
       await onConnected();
@@ -3111,7 +3116,7 @@ async function phoneHereDialog() {
         toast('notifications on', 'ok'); await render();
       }
       else if (b.dataset.x === 'unsub') { const reg = await navigator.serviceWorker.getRegistration(RELAY.base + '/'); const sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); toast('notifications off', 'warn'); await render(); }
-      else if (b.dataset.x === 'forget') { if (await confirmDialog('Forget this Mac?', 'The key and the token leave this phone. Scan the QR code to pair again.')) { localStorage.removeItem('kcoder.key'); localStorage.removeItem('kcoder.token'); location.reload(); } }
+      else if (b.dataset.x === 'forget') { if (await confirmDialog('Forget this Mac?', 'The key and the token leave this phone. Scan the QR code to pair again.')) { localStorage.removeItem(PKEY); localStorage.removeItem(PTOK); location.reload(); } }
     } catch (err) { toast(err.message, 'err'); }
   });
 }
@@ -3157,9 +3162,9 @@ function uninstallDialog() {
 }
 
 function tokenGate(msg) {
-  if (RELAY) { $('#main').innerHTML = `<div class="token-gate"><p>${esc(msg || 'This phone is not paired with a Mac yet.')}</p><p>On the Mac, open kcoder, press ⌘K, pick <b>phone</b>, and scan the QR code with this phone. The code carries the key that seals everything between this phone and the Mac; the relay never sees it. Add kcoder to the Home Screen from the page the code opens, since a Home Screen app keeps its own storage.</p><p class="muted">${esc(`opened ${location.pathname}${location.hash ? ' with a fragment' : ' without a fragment'}, ${localStorage.getItem('kcoder.key') ? 'a key' : 'no key'} in this app's storage, ${navigator.standalone ? 'from the Home Screen' : 'in the browser'}`)}</p></div>`; return; }
+  if (RELAY) { $('#main').innerHTML = `<div class="token-gate"><p>${esc(msg || 'This phone is not paired with a Mac yet.')}</p><p>On the Mac, open kcoder, press ⌘K, pick <b>phone</b>, and scan the QR code with this phone. The code carries the key that seals everything between this phone and the Mac; the relay never sees it. Add kcoder to the Home Screen from the page the code opens, since a Home Screen app keeps its own storage.</p><p class="muted">${esc(`opened ${location.pathname}${location.hash ? ' with a fragment' : ' without a fragment'}, ${localStorage.getItem(PKEY) ? 'a key' : 'no key'} in this app's storage, ${navigator.standalone ? 'from the Home Screen' : 'in the browser'}`)}</p></div>`; return; }
   $('#main').innerHTML = `<div class="token-gate"><p>${esc(msg || 'This page needs the daemon token.')}</p><p>Run <code>kcoder ui</code> in a terminal - it opens this page with the token attached - or paste the contents of <code>~/.local/share/kcoder/token</code>:</p><input id="tok" placeholder="token"><button class="primary" id="tok-go">connect</button></div>`;
-  const go = () => { const v = $('#tok').value.trim(); if (v) { localStorage.setItem('kcoder.token', v); location.reload(); } };
+  const go = () => { const v = $('#tok').value.trim(); if (v) { localStorage.setItem(PTOK, v); location.reload(); } };
   $('#tok-go').onclick = go; $('#tok').onkeydown = (e) => { if (e.key === 'Enter') go(); };
 }
 

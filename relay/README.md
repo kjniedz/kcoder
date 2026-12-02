@@ -66,7 +66,12 @@ subscription; "turn off" deletes the install.
   `{id, name, subscription}`.
 - `GET /m/:id/` and `/m/:id/<file>`: the Mac's web app through the tunnel
   (a 503 page when the Mac is offline); `GET /m/:id/ws?rt=<relay token>`:
-  the phone's live connection.
+  the phone's live connection. A phone the relay turns away still gets a
+  websocket, closed at once with a code the page acts on: 4401 for a
+  relay token that is not this install's (a key the Mac has replaced) and
+  4410 for an install that no longer exists (the Mac turned the phone off),
+  so the page asks for a new scan instead of reading a bare 401 as "your Mac
+  is offline" and retrying forever.
 - `GET /vapid`: the push public key.
 
 ## Local test

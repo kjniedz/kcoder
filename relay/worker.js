@@ -75,6 +75,11 @@ export class Install {
       await this.ctx.storage.put("meta", { id: d.id, token: d.token, name: d.name, created: Date.now() });
       return json({ ok: true });
     }
+    // a refused phone socket is accepted and closed with a code: a plain 401/404 reaches the page only as a
+    // dropped connection (1006), which it reads as "your Mac is offline" and retries forever
+    const refuse = (code, reason) => { const pair = new WebSocketPair(); const [client, server] = Object.values(pair); server.accept(); server.close(code, reason); return new Response(null, { status: 101, webSocket: client }); };
+    const phoneWs = seg[0] === "m" && seg.slice(2).join("/") === "ws" && req.headers.get("Upgrade") === "websocket";
+    if (!meta && phoneWs) return refuse(4410, "this Mac no longer shares with phones: pair again from kcoder on the Mac");
     if (!meta) return seg[0] === "m" ? page("<h1>unknown install</h1><p class=dim>this link belongs to no Mac on this relay. Pair again from kcoder's phone dialog.</p>", 404) : err("unknown install", 404);
     const rt = await this.ctx.storage.get("rt");
 
@@ -83,7 +88,7 @@ export class Install {
       const rest = "/" + seg.slice(2).join("/");
       if (rest === "/ws") {
         if (req.headers.get("Upgrade") !== "websocket") return err("websocket only", 400);
-        if (!rt || url.searchParams.get("rt") !== rt) return err("this phone is not paired with this Mac (scan the QR code again)", 401);
+        if (!rt || url.searchParams.get("rt") !== rt) return refuse(4401, "this phone is not paired with this Mac: scan the QR code again");
         const pair = new WebSocketPair(); const [client, server] = Object.values(pair);
         const ch = rnd(6);
         this.ctx.acceptWebSocket(server, ["phone"]);
@@ -197,7 +202,11 @@ export class Install {
 
   async webSocketClose(ws, code, reason) {
     const a = ws.deserializeAttachment() || {};
-    if (a.daemon) { if (!this.ctx.getWebSockets("daemon").some((w) => w !== ws && w.readyState === 1)) await this.ctx.storage.put("last_seen", Date.now());   // when the Mac went away, for the offline page
+    if (a.daemon) {
+      // a tunnel replaced by a newer one (the Mac reconnecting after a sleep or a network change) closes after
+      // the new one is up and has reopened the phones' channels: only a Mac with no tunnel left drops them
+      if (this.ctx.getWebSockets("daemon").some((w) => w !== ws && w.readyState === 1)) return;
+      await this.ctx.storage.put("last_seen", Date.now());   // when the Mac went away, for the offline page
       for (const p of this.phones()) { try { p.close(4404, "your Mac went offline"); } catch {} } for (const [, pend] of this.pending) { clearTimeout(pend.timer); pend.resolve(null); } this.pending.clear(); this.parts.clear(); }
     else if (a.ch) this.toDaemon({ op: "close", ch: a.ch });
   }
