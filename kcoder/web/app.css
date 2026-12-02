@@ -1196,6 +1196,14 @@ html[data-phone] .cond-days .d { grid-template-columns: max-content 1fr auto aut
 .bg-table td.what { width: 55%; word-break: break-word; }
 .bg-table td.what code { font-size: 11px; background: var(--bg-3); padding: 1px 5px; border-radius: 3px; }
 .bg-table .sub { color: var(--accent-text); font-size: 11px; margin-top: 3px; }
+.bg-table button.sub.bgt { display: block; width: 100%; text-align: left; background: none; border: none; padding: 2px 0; cursor: pointer; font: inherit; font-size: 11px; color: var(--accent-text); }
+.bg-table button.sub.bgt:hover { text-decoration: underline; }
+.bg-table button.sub.bgt.done { color: var(--fg-dim); }
+.bg-table .sub .now { display: block; color: var(--fg-dim); padding-left: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bgsteps { max-height: 52vh; overflow: auto; font-size: 12px; }
+.bgsteps .bgs { padding: 3px 0; border-bottom: 1px solid var(--line); word-break: break-word; white-space: pre-wrap; }
+.bgsteps .bgs code { font-size: 11px; background: var(--bg-3); padding: 1px 5px; border-radius: 3px; }
+.bgsteps .bgs.text { color: var(--fg); }
 .bg-table tr.live td.st { color: var(--accent-text); }
 .bg-table tr.failed td.st, .bg-table tr.lost td.st { color: var(--red); }
 .bg-table .link { background: none; border: none; padding: 0; color: var(--fg); font-weight: 700; text-align: left; cursor: pointer; }

@@ -418,13 +418,22 @@ changes when something does, so a click never lands on a rebuilt button, and
 the times tick by themselves. The status bar shows `▶ 2 jobs · 1 agent` while
 anything runs and clicks through; `/background` and the palette open it too.
 
+Agents and commands Claude Code sends off in the background (run in the
+background, so its turn ends while they work) are listed too: under their
+session with how long they have run, how many steps they have taken and the
+one they are on, read from Claude Code's own transcripts; click one for its
+latest steps (or a command's output), live while it runs. The session stays
+yellow ("2 IN THE BACKGROUND") with a chip per agent until they finish, and a
+finished one shows as done for an hour.
+
 When Claude Code sends an agent or a job off in the background and ends its
 turn ("I'll report back when they finish"), the report it writes once the
 work is done lands in the chat as a turn of its own, under "background work
 finished · Claude is reporting back", and the phone gets the finished push. A
 message sent while that report is being written waits for it and then gets
-its own answer. The session's Claude Code stays up for three hours after
-starting background work, so a long agent still has somewhere to report.
+its own answer. The session's Claude Code stays up while its background
+work runs (and at least three hours after starting it), so a long agent still
+has somewhere to report.
 
 ### Skills
 

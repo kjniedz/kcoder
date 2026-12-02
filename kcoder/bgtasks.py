@@ -1,0 +1,282 @@
+"""Background work a Claude Code session started and left running: agents sent off with
+run_in_background, and Bash commands backgrounded the same way.
+
+Claude Code ends the turn as soon as they are launched ("I'll report back"), so kcoder's own
+turn bookkeeping (open tool calls) loses sight of them. Claude Code writes everything down,
+though, and this module reads it:
+
+- the session's transcript, ~/.claude/projects/<project>/<session>.jsonl: the launch (a tool_use
+  with run_in_background, then its toolUseResult naming an agentId or a backgroundTaskId) and the
+  end (a <task-notification> with the task's id and a status: completed, failed, stopped ...);
+- each agent's own transcript, <session>/subagents/agent-<id>.jsonl (with a .meta.json), for what
+  the agent is doing right now and its recent steps.
+
+The transcript is read incrementally (an offset per file); an agent's transcript only from its
+tail. Nothing here writes anything.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import time
+from datetime import datetime
+
+from .providers import describe_claude_tool
+
+TAIL_BYTES = 96 * 1024
+KEEP_FINISHED = 6            # finished tasks a session keeps showing
+FINISHED_FOR = 3600          # ... for this long after they ended
+_NOTE_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+_NOTE_STATUS = re.compile(r"<status>([^<]+)</status>")
+_NOTE_SUMMARY = re.compile(r"<summary>([^<]*)</summary>")
+_OUTPUT_FILE = re.compile(r"Output is being written to: (\S+)")
+
+
+def claude_home() -> str:
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def _ts(value) -> float:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return time.time()
+
+
+def _content(row: dict):
+    m = row.get("message")
+    if isinstance(m, dict):
+        return m.get("content")
+    return row.get("content")
+
+
+class Tracker:
+    """The background tasks of one Claude Code session (kcoder keeps one per kcoder session)."""
+
+    def __init__(self) -> None:
+        self.claude_session: str | None = None
+        self.path: str | None = None       # the session's transcript
+        self.offset = 0
+        self.size = -1
+        self.launches: dict = {}           # tool_use_id -> {kind, description, command}
+        self.tasks: dict = {}              # task id -> task (see _task)
+        self._missing_since = 0.0
+
+    # ---- reading ---------------------------------------------------------------
+
+    def _find(self, sid: str) -> str | None:
+        hits = glob.glob(os.path.join(claude_home(), "projects", "*", sid + ".jsonl"))
+        return max(hits, key=os.path.getmtime) if hits else None
+
+    def refresh(self, claude_session: str | None, process_alive: bool) -> bool:
+        """Read what is new. Returns True when something a client would see changed."""
+        if not claude_session:
+            return False
+        if claude_session != self.claude_session:
+            # a new Claude session (a reset, a handoff): what ran before is no longer this session's work
+            self.__init__()
+            self.claude_session = claude_session
+        if not self.path or not os.path.exists(self.path):
+            now = time.monotonic()
+            if now - self._missing_since < 10:      # the glob runs at most every 10 s while the file is missing
+                return False
+            self._missing_since = now
+            self.path = self._find(claude_session)
+            if not self.path:
+                return False
+        before = self.view()
+        try:
+            size = os.path.getsize(self.path)
+        except OSError:
+            return False
+        if size < self.offset:              # rewritten: start over
+            self.offset = 0
+        if size != self.size:
+            self.size = size
+            self._read_new()
+        for t in self.tasks.values():
+            if t["status"] == "running":
+                if not process_alive:       # the Claude Code process is gone, and its background work with it
+                    t["status"], t["ended"] = "stopped", time.time()
+                    t["summary"] = t.get("summary") or "Claude Code exited before it finished"
+                elif t["kind"] == "agent":
+                    self._agent_now(t)
+        return self.view() != before
+
+    def _read_new(self) -> None:
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.offset)
+                data = f.read()
+        except OSError:
+            return
+        end = data.rfind(b"\n")
+        if end < 0:
+            return
+        self.offset += end + 1
+        for raw in data[: end + 1].splitlines():
+            if b"run_in_background" not in raw and b"toolUseResult" not in raw and b"task-notification" not in raw:
+                continue
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            self._row(row)
+
+    def _row(self, row: dict) -> None:
+        content = _content(row)
+        text = content if isinstance(content, str) else ""
+        if isinstance(content, list):
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use" and (b.get("input") or {}).get("run_in_background"):
+                    inp = b.get("input") or {}
+                    kind = "agent" if b.get("name") in ("Agent", "Task") else "command"
+                    self.launches[b.get("id")] = {
+                        "kind": kind,
+                        "description": inp.get("description") or (inp.get("command") or "")[:120] or b.get("name"),
+                        "command": inp.get("command") or "",
+                        "agent_type": inp.get("subagent_type") or "",
+                    }
+                elif b.get("type") == "text" and "<task-notification>" in (b.get("text") or ""):
+                    text += b.get("text") or ""
+                elif b.get("type") == "tool_result":
+                    res = row.get("toolUseResult")
+                    launch = self.launches.get(b.get("tool_use_id"))
+                    if launch and isinstance(res, dict):
+                        tid = res.get("agentId") if res.get("isAsync") else res.get("backgroundTaskId")
+                        if tid and tid not in self.tasks:
+                            body = b.get("content")
+                            body = body if isinstance(body, str) else " ".join(x.get("text", "") for x in body or [] if isinstance(x, dict))
+                            m = _OUTPUT_FILE.search(body or "")
+                            self.tasks[tid] = {"id": tid, **launch, "status": "running", "since": _ts(row.get("timestamp")),
+                                               "ended": None, "summary": "", "doing": "", "steps": 0, "active": None,
+                                               "output_file": m.group(1).rstrip(".") if m else None}
+        if "<task-notification>" in text:
+            ids = _NOTE_ID.findall(text)
+            status = (_NOTE_STATUS.findall(text) or ["completed"])[0].strip()
+            summary = (_NOTE_SUMMARY.findall(text) or [""])[0].strip()
+            for tid in ids:
+                t = self.tasks.get(tid.strip())
+                if t is not None:
+                    t["status"] = status
+                    t["ended"] = _ts(row.get("timestamp"))
+                    t["summary"] = summary
+
+    # ---- an agent's own transcript -------------------------------------------
+
+    def agent_path(self, tid: str) -> str | None:
+        if not self.path:
+            return None
+        p = os.path.join(self.path[:-len(".jsonl")], "subagents", f"agent-{tid}.jsonl")
+        return p if os.path.exists(p) else None
+
+    def _agent_now(self, t: dict) -> None:
+        p = self.agent_path(t["id"])
+        if not p:
+            return
+        try:
+            mtime = os.path.getmtime(p)
+        except OSError:
+            return
+        if t.get("_mtime") == mtime:
+            return
+        t["_mtime"] = mtime
+        t["active"] = mtime
+        steps = agent_steps(p, limit=1)
+        if steps:
+            t["doing"] = steps[-1]["text"]
+        t["steps"] = _count_tools(p, t)
+
+    # ---- what clients get ------------------------------------------------------
+
+    def view(self) -> list:
+        now = time.time()
+        running = [t for t in self.tasks.values() if t["status"] == "running"]
+        done = [t for t in self.tasks.values() if t["status"] != "running" and (t.get("ended") or 0) > now - FINISHED_FOR]
+        done.sort(key=lambda t: t.get("ended") or 0, reverse=True)
+        out = []
+        for t in sorted(running, key=lambda t: t["since"]) + done[:KEEP_FINISHED]:
+            out.append({k: t.get(k) for k in ("id", "kind", "description", "command", "agent_type", "status", "since", "ended",
+                                                "summary", "doing", "steps", "active")})
+        return out
+
+    def running(self) -> int:
+        return sum(1 for t in self.tasks.values() if t["status"] == "running")
+
+
+def _count_tools(path: str, t: dict) -> int:
+    """Tool calls the agent has made so far (read on from where the last count stopped)."""
+    off = t.get("_off", 0)
+    n = t.get("steps") or 0
+    try:
+        with open(path, "rb") as f:
+            f.seek(off)
+            data = f.read()
+    except OSError:
+        return n
+    end = data.rfind(b"\n")
+    if end < 0:
+        return n
+    t["_off"] = off + end + 1
+    return n + data[: end + 1].count(b'"type":"tool_use"')
+
+
+def agent_steps(path: str, limit: int = 20) -> list:
+    """The agent's latest steps, oldest first: [{ts, kind: tool|text, text}] from the tail of its transcript."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - TAIL_BYTES))
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.splitlines()
+    if size > TAIL_BYTES:
+        lines = lines[1:]                   # the first line is cut
+    steps = []
+    for raw in lines:
+        if b'"assistant"' not in raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if row.get("type") != "assistant":
+            continue
+        for b in _content(row) or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use":
+                steps.append({"ts": _ts(row.get("timestamp")), "kind": "tool", "text": describe_claude_tool(b.get("name"), b.get("input") or {})[:300]})
+            elif b.get("type") == "text" and (b.get("text") or "").strip():
+                steps.append({"ts": _ts(row.get("timestamp")), "kind": "text", "text": b["text"].strip()[:600]})
+    return steps[-limit:]
+
+
+def agent_meta(tracker: Tracker, tid: str) -> dict:
+    p = tracker.agent_path(tid)
+    if not p:
+        return {}
+    try:
+        with open(p[:-len(".jsonl")] + ".meta.json", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def command_output(path: str | None, limit: int = 16 * 1024) -> str:
+    """The end of a backgrounded command's output file."""
+    if not path:
+        return ""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - limit))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""

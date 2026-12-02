@@ -60,7 +60,19 @@ FAKE_CLAUDE = textwrap.dedent('''
         out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
         out({"type": "stream_event", "event": {"type": "content_block_stop"}})
         out({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    TR = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", D), "projects", "-fake", "s1")
+    def trans(row, path=None):   # Claude Code's transcript, which kcoder reads for the work left in the background
+        os.makedirs(os.path.dirname(path or TR + ".jsonl"), exist_ok=True)
+        with open(path or TR + ".jsonl", "a") as f:
+            f.write(json.dumps(dict(row, timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))) + "\\n")
+    def launch():                # an agent sent off with run_in_background: launched, working, its steps in its own transcript
+        trans({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu-bg", "name": "Agent", "input": {"description": "Research Nevada parks", "subagent_type": "general-purpose", "run_in_background": True, "prompt": "go"}}]}})
+        trans({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-bg", "content": [{"type": "text", "text": "Async agent launched successfully."}]}]},
+               "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "agent1", "description": "Research Nevada parks"}})
+        trans({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a1", "name": "WebSearch", "input": {"query": "Henderson skate parks"}}]}}, TR + "/subagents/agent-agent1.jsonl")
     def report():                # background work finished after the turn: Claude Code writes a turn of its own
+        if mode.get("bg"):
+            trans({"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\\n<task-id>agent1</task-id>\\n<status>completed</status>\\n<summary>Agent finished</summary>\\n</task-notification>"})
         say(mode["report"]["text"])
         out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}})
     def turn(n):
@@ -75,6 +87,8 @@ FAKE_CLAUDE = textwrap.dedent('''
         out({"type": "stream_event", "event": {"type": "content_block_stop"}})
         out({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
         out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}, "num_turns": n})
+        if mode.get("bg") and n == 1:
+            launch()
         if mode.get("report") and n == 1:
             threading.Timer(float(mode["report"].get("after", 2)), report).start()
     out({"type": "system", "subtype": "init", "session_id": "s1", "apiKeySource": "none", "model": mode.get("model", "claude-opus-4-8")})
@@ -145,7 +159,7 @@ def main() -> int:
 
     env = dict(os.environ, KCODER_DATA_DIR=data, XDG_CONFIG_HOME=os.path.join(tmp, "config"), APPDATA=os.path.join(tmp, "config"), KCODER_PORT="47998", KCODER_UPDATE_DELAY="3600", KCODER_CONDITIONS="off",
                KCODER_AGENT_PLIST=os.path.join(data, "agent.plist"), KCODER_APP_BUNDLE=os.path.join(data, "kcoder.app"),
-               KC_FAKE_DIR=fake, PATH=fake + os.pathsep + os.environ.get("PATH", ""),
+               KC_FAKE_DIR=fake, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CLAUDE_CONFIG_DIR=os.path.join(tmp, "claude"),
                ANTHROPIC_API_KEY="sk-ant-api-must-not-reach-claude", PYTHONIOENCODING="utf-8")
     if not WINDOWS:
         env.update(KCODER_FAKE_PMSET=os.path.join(fake, "pmset"), KCODER_FAKE_SUDOERS=os.path.join(data, "sudoers-kcoder-awake"))
@@ -330,6 +344,32 @@ def main() -> int:
                 snap = next((s for s in req("attach", sid="*").get("sessions", []) if s.get("id") == sid5), {})
                 check("a report Claude Code writes after the turn reaches the chat", "4 parks confirmed" in got and got.count('"turn_end"') >= 2
                       and snap.get("status") == "idle", got[-400:])
+                # the agent it sent off shows while it runs (the session in the background state), then as done
+                mode(bg=True, report={"after": 5, "text": "Nevada is back"})
+                sid6 = req("create", cwd=work, title="bg agent")["session"]["id"]
+                req("send", sid=sid6, text="research Nevada in the background")
+                seen = {}
+                for _ in range(40):
+                    time.sleep(0.25)
+                    snap = next((s for s in req("attach", sid="*").get("sessions", []) if s.get("id") == sid6), {})
+                    bg = snap.get("bg_tasks") or []
+                    if bg and bg[0].get("status") == "running" and snap.get("status") == "idle":
+                        seen = bg[0]
+                        break
+                check("an agent left running in the background shows with what it is doing", seen.get("description") == "Research Nevada parks"
+                      and "Henderson" in (seen.get("doing") or ""), json.dumps(snap.get("bg_tasks"))[:300])
+                steps = req("bg_task", sid=sid6, task="agent1").get("steps") or []
+                done = {}
+                for _ in range(60):
+                    time.sleep(0.25)
+                    snap = next((s for s in req("attach", sid="*").get("sessions", []) if s.get("id") == sid6), {})
+                    bg = snap.get("bg_tasks") or []
+                    if bg and bg[0].get("status") == "completed":
+                        done = bg[0]
+                        break
+                check("its steps can be read and it shows as done once Claude Code is notified", steps and "WebSearch" in steps[-1].get("text", "") and done.get("summary") == "Agent finished",
+                      json.dumps([steps, snap.get("bg_tasks")])[:300])
+                mode(report={"after": 2, "text": "the agent is back: 4 parks confirmed"})
                 req("send", sid=sid5, text="thanks")
                 time.sleep(2)
                 got = open(ev_path, encoding="utf-8").read()

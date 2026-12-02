@@ -839,7 +839,9 @@ function setLayout(which) {
 // wall
 // ----------------------------------------------------------------------
 // a session whose turn is over but whose background job (kcoder job run) is still going: not idle, not working
-function jobsRunning(s) { return (s.jobs || []).some((j) => j.status === 'running' || j.status === 'stopping'); }
+// (or an agent / command Claude Code left running in the background and will report on: bg_tasks)
+function bgRunning(s) { return (s.bg_tasks || []).filter((t) => t.status === 'running'); }
+function jobsRunning(s) { return (s.jobs || []).some((j) => j.status === 'running' || j.status === 'stopping') || bgRunning(s).length > 0; }
 function paneStatus(s) {
   if (s.status === 'paused') return 'paused';
   if (s.status === 'idle' && jobsRunning(s)) return 'job';
@@ -912,7 +914,7 @@ function renderPaneChrome(pane, s, num) {
     (s.queue && s.queue.length ? `<span title="queued tasks">▶ ${s.queue.length} queued</span>` : '') +
     (git ? `<span class="git-line" title="git">${esc(git.branch || '')}${git.dirty ? ` <span class="dirty">±${git.dirty}</span>` : ''}${git.ahead ? ` ↑${git.ahead}` : ''}</span>` : '') +
     `<span class="spacer"></span>` +
-    (st === 'waiting' ? `<span class="waiting">WAITING ON YOU</span>` : st === 'paused' ? `<span class="waiting">PAUSED</span>` : st === 'job' ? `<span class="jobl" title="a background job is still running; the agent gets its output when it ends">BACKGROUND JOB</span>` : st === 'capped' ? `<span>paused (cap)</span>` : st === 'error' ? `<span class="waiting errlabel">ERROR</span><button data-err="${esc(s.id)}" title="what happened, send again, copy a report">details</button>` : '') +
+    (st === 'waiting' ? `<span class="waiting">WAITING ON YOU</span>` : st === 'paused' ? `<span class="waiting">PAUSED</span>` : st === 'job' ? (bgRunning(s).length && !(s.jobs || []).some((j) => j.status === 'running' || j.status === 'stopping') ? `<span class="jobl" title="${esc(bgRunning(s).map((t) => (t.kind === 'agent' ? 'agent: ' : 'command: ') + t.description).join('\n'))}&#10;Claude reports back in this chat when they finish">${bgRunning(s).length} IN THE BACKGROUND</span>` : `<span class="jobl" title="a background job is still running; the agent gets its output when it ends">BACKGROUND JOB</span>`) : st === 'capped' ? `<span>paused (cap)</span>` : st === 'error' ? `<span class="waiting errlabel">ERROR</span><button data-err="${esc(s.id)}" title="what happened, send again, copy a report">details</button>` : '') +
     `<span>${age(s.last_activity)} ago</span>`;
   // approval bar
   const bar = $('.approval-bar', pane);
@@ -1392,7 +1394,7 @@ $('#btn-archived').addEventListener('click', () => { localStorage.setItem('kcode
 function chatItemHtml(c) {
   const live = state.sessions.get(c.id);
   const st = c.archived ? 'archived' : (live ? (live.status === 'idle' && jobsRunning(live) ? 'job' : live.status) : c.status);
-  const label = st === 'working' ? 'running' : st === 'waiting' ? (live && live.pending_approval ? 'needs approval' : 'needs you') : st === 'error' ? 'error' : st === 'job' ? 'job running' : st === 'idle' && live ? 'idle' : '';
+  const label = st === 'working' ? 'running' : st === 'waiting' ? (live && live.pending_approval ? 'needs approval' : 'needs you') : st === 'error' ? 'error' : st === 'job' ? 'in the background' : st === 'idle' && live ? 'idle' : '';
   const inPane = state.layout.panes.indexOf(c.id);
   return `<div class="chat-item${c.archived ? ' archived' : ''}${c.id === state.sid ? ' current' : ''}${inPane >= 0 ? ' in-pane' : ''}" data-sid="${c.id}" draggable="true" title="${esc(c.name)} · ${esc(c.model || '')} · drag onto a pane"><span class="dot ${st}"></span><span class="title">${c.pinned ? '<span class="pin">📌 </span>' : ''}${esc(c.title || c.name)}</span>${st === 'working' ? `<span class="badge working">${statusLineHtml(c.id, true)}</span>` : st === 'error' ? `<button class="badge error" data-err="${c.id}" title="what happened, send again, copy a report">error · details</button>` : label ? `<span class="badge ${st}">${label}</span>` : ''}${inPane >= 0 ? `<span class="pane-no" title="open in pane ${inPane + 1}">${inPane + 1}</span>` : ''}<span class="age">${age(c.last_activity)}</span>${c.archived ? '' : `<button class="arch" data-archive="${c.id}" title="archive this chat (undo on the toast; it stays searchable and comes back from show archived)">✕</button>`}</div>`;
 }
@@ -2473,6 +2475,25 @@ async function jobDialog(sid, id) {
 }
 function renderJobDialogTail() { const pre = $('#job-log'); if (!pre) return; const stick = nearBottom(pre); pre.textContent = state.jobTails.get(state.jobOpen) || '(no output yet)'; if (stick) pre.scrollTop = pre.scrollHeight; }
 document.addEventListener('click', (e) => { const o = e.target.closest('.chat-log [data-open], .note [data-open]'); if (o && o.dataset.open) { e.stopPropagation(); state.sid = o.dataset.open; if (state.view === 'chat') { const pane = o.closest('.pane[data-sid]'); const idx = pane ? state.layout.panes.indexOf(pane.dataset.sid) : -1; assignPane(idx >= 0 ? idx : state.layout.focus, o.dataset.open); } else { if (state.view !== 'wall') setView('wall'); focusPane(o.dataset.open); } } }, true);
+// an agent or command Claude Code left running: its latest steps (an agent) or output (a command), live while it runs
+async function bgTaskDialog(sid, tid) {
+  let r;
+  try { r = await request('bg_task', { sid, task: tid }); } catch (e) { toast(e.message, 'err'); return; }
+  const t = r.task || {}; const on = t.status === 'running';
+  const when = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  const steps = (r.steps || []).map((x) => `<div class="bgs ${x.kind}"><span class="dim">${esc(when(x.ts))}</span> ${x.kind === 'tool' ? `<code>${esc(x.text)}</code>` : esc(x.text)}</div>`).join('');
+  const body = `<p class="help plain">${t.kind === 'agent' ? 'An agent' : 'A command'} Claude sent off in the background${(r.meta || {}).agentType ? ' (' + esc(r.meta.agentType) + ')' : ''}. ${on ? `Running for <b>${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>${t.steps ? `, ${t.steps} steps so far` : ''}; Claude reports back in the chat when it finishes.` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>
+    ${t.kind === 'agent' ? `<div class="label-h">latest steps</div><div class="bgsteps" id="bg-steps">${steps || '<div class="empty-line">nothing written yet.</div>'}</div>` : `${t.command ? `<code class="dim">${esc(t.command)}</code>` : ''}<pre class="joblog" id="bg-steps">${esc(r.output || '(no output yet)')}</pre>`}`;
+  const first = state.dialog !== 'bgtask' || state.bgOpen !== sid + ':' + tid;
+  if (first) openDialog(`<h2>${esc(t.description || tid)} <span class="help">${on ? 'running' : esc(t.status || '')}</span><span class="spacer"></span><button data-x="close">✕</button></h2><div class="body" id="bg-body-d">${body}</div>`, 'bgtask');
+  else { const b = $('#bg-body-d'); if (b) { const box = $('#bg-steps'); const atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 8; b.innerHTML = body; if (!atEnd) return; } }
+  state.bgOpen = sid + ':' + tid;
+  const box = $('#bg-steps'); if (box) box.scrollTop = box.scrollHeight;
+  if (first) $('#overlay .dialog').addEventListener('click', (e) => { if (e.target.closest('[data-x="close"]')) closeDialog(); });
+  clearTimeout(state._bgTimer);
+  if (on) state._bgTimer = setTimeout(() => { if (state.dialog === 'bgtask' && state.bgOpen === sid + ':' + tid) bgTaskDialog(sid, tid); }, 3000);
+}
+document.addEventListener('click', (e) => { const c = e.target.closest('.chip[data-bgtask]'); if (!c) return; const pane = c.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); bgTaskDialog(sid, c.dataset.bgtask); } }, true);
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (!b) return; const pane = b.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); jobDialog(sid, Number(b.dataset.job)); } }, true);
 
 function aboutDialog() {
@@ -2799,6 +2820,7 @@ async function setupDialog(pid) {
 function paneChips(s) {
   let h = '';
   for (const j of (s.jobs || []).filter((j) => j.status === 'running' || j.status === 'stopping')) h += `<span class="chip job" data-job="${j.id}" title="background job: ${esc(j.cmd)} (click for output, stop)">▶ ${esc(j.name.slice(0, 28))} · ${fmtElapsed((Date.now() / 1000 - j.started) * 1000)}</span>`;
+  for (const t of bgRunning(s)) h += `<span class="chip job" data-bgtask="${esc(t.id)}" title="${t.kind === 'agent' ? 'agent' : 'command'} Claude left running: ${esc(t.description)}${t.doing ? '&#10;now: ' + esc(t.doing.slice(0, 200)) : ''}&#10;(click to see what it is doing)">⤷ ${esc((t.description || '').slice(0, 28))} · ${fmtElapsed((Date.now() / 1000 - t.since) * 1000)}</span>`;
   const ins = s.instructions || [];
   h += `<span class="chip" data-act="instructions" title="${ins.length ? 'instruction file(s) loaded for every turn: ' + esc(ins.join(', ')) + (s.rules ? ' · ' + s.rules + ' plain-English rule' + (s.rules === 1 ? '' : 's') + ' enforced as checks' : '') + ' (click to edit)' : 'no instruction file in this repo (click to create KCODER.md)'}">${ins.length ? '📄 ' + esc(ins[0]) + (ins.length > 1 ? ' +' + (ins.length - 1) : '') + (s.rules ? ' · ' + s.rules + ' rule' + (s.rules === 1 ? '' : 's') : '') : '📄 none'}</span>`;
   if (s.issue && s.issue.url) h += `<a class="chip" href="${esc(s.issue.url)}" target="_blank" rel="noopener" title="GitHub issue this session works on: ${esc(s.issue.title || '')}. The PR says Closes #${esc(s.issue.number)} and links back.">◉ #${esc(s.issue.number)}</a>`;
@@ -3801,14 +3823,16 @@ const liveJob = (j) => j.status === 'running' || j.status === 'stopping';
 const isAgentCall = (d) => d && (d.name === 'Task' || d.name === 'Agent');
 function bgCounts() {
   let jobs = 0, agents = 0;
-  for (const s of state.sessions.values()) { if (s.archived) continue; for (const j of (s.jobs || [])) if (liveJob(j)) jobs++; if (s.status === 'working' || s.status === 'waiting') { agents++; for (const d of (s.doing || [])) if (isAgentCall(d)) agents++; } }
+  for (const s of state.sessions.values()) { if (s.archived) continue; for (const j of (s.jobs || [])) if (liveJob(j)) jobs++; if (s.status === 'working' || s.status === 'waiting') { agents++; for (const d of (s.doing || [])) if (isAgentCall(d)) agents++; } for (const t of bgRunning(s)) { if (t.kind === 'agent') agents++; else jobs++; } }
   return { jobs, agents };
 }
 function renderBackgroundView() {
   if (state.view !== 'background') return;
   const box = $('#bg-body'); if (!box) return;
   const live = Array.from(state.sessions.values()).filter((s) => !s.archived);
-  const working = live.filter((s) => s.status === 'working' || s.status === 'waiting').sort((a, b) => (a.turn_started_at || 0) - (b.turn_started_at || 0));
+  const busy = (s) => s.status === 'working' || s.status === 'waiting';
+  const startOf = (s) => (busy(s) ? s.turn_started_at : Math.min(...bgRunning(s).map((t) => t.since))) || 0;
+  const working = live.filter((s) => busy(s) || bgRunning(s).length).sort((a, b) => startOf(a) - startOf(b));
   const label = (s) => `<button class="link" data-open-session="${s.id}" title="open this session">${esc(s.name)}${s.title && s.title !== s.name ? ' · ' + esc(s.title) : ''}</button>`;
   const proj = (s) => esc((s.project || {}).name || shortHome(s.cwd || ''));
   const el = (ts) => `<span class="el" data-since="${Number(ts) || 0}"></span>`;
@@ -3816,8 +3840,10 @@ function renderBackgroundView() {
   const arows = working.map((s) => {
     const doing = s.doing || []; const tasks = doing.filter(isAgentCall); subs += tasks.length;
     const cur = doing.length ? doing[doing.length - 1] : null;
-    const what = s.status === 'waiting' ? '<i>waiting for your answer</i>' : cur ? `<code>${esc(cur.description || cur.name)}</code>` : '<i>thinking</i>';
-    return `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}${s.active_model ? ' · ' + esc(s.active_model) : ''}</div></td><td class="what">${what}${tasks.length ? '<div class="subs">' + tasks.map((t) => `<div class="sub">⤷ agent: ${esc((t.description || 'Task').replace(/^Task: /, '') || 'subagent')} · ${el(t.since)}</div>`).join('') + '</div>' : ''}</td><td class="num">${el(s.turn_started_at)}</td><td class="act"><button data-interrupt="${s.id}" title="interrupt this turn (esc)">■</button></td></tr>`;
+    const bgs = s.bg_tasks || []; const bgr = bgRunning(s); subs += bgr.length;
+    const what = s.status === 'waiting' ? '<i>waiting for your answer</i>' : !busy(s) ? `<i>turn over · ${bgr.length} left running in the background; Claude reports back here when they finish</i>` : cur ? `<code>${esc(cur.description || cur.name)}</code>` : '<i>thinking</i>';
+    const bgLine = (t) => { const on = t.status === 'running'; return `<button class="sub bgt${on ? '' : ' done'}" data-bgtask="${esc(t.id)}" title="see what it is doing">⤷ ${t.kind === 'agent' ? 'agent' : 'command'}: ${esc(t.description || t.id)} · ${on ? el(t.since) : esc(t.status === 'completed' ? '✓ done' : '✗ ' + t.status)}${on && t.steps ? ` · ${t.steps} step${t.steps === 1 ? '' : 's'}` : ''}${on && t.doing ? `<span class="now">${esc(t.doing.split('\n')[0].slice(0, 140))}</span>` : ''}</button>`; };
+    return `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}${s.active_model ? ' · ' + esc(s.active_model) : ''}</div></td><td class="what">${what}${tasks.length || bgs.length ? '<div class="subs">' + tasks.map((t) => `<div class="sub">⤷ agent: ${esc((t.description || 'Task').replace(/^Task: /, '') || 'subagent')} · ${el(t.since)}</div>`).join('') + bgs.map(bgLine).join('') + '</div>' : ''}</td><td class="num">${el(startOf(s))}</td><td class="act">${busy(s) ? `<button data-interrupt="${s.id}" title="interrupt this turn (esc)">■</button>` : ''}</td></tr>`;
   });
   const jobs = [];
   for (const s of live) for (const j of (s.jobs || [])) jobs.push({ s, j });
@@ -3842,6 +3868,7 @@ function tickBackground() {
 setInterval(tickBackground, 1000);
 $('#bg-body').addEventListener('click', async (e) => {
   const o = e.target.closest('[data-open-session]'); if (o) { assignPane(state.layout.focus, o.dataset.openSession); setView('chat'); return; }
+  const bt = e.target.closest('[data-bgtask]'); if (bt) { bgTaskDialog(bt.closest('[data-sid]').dataset.sid, bt.dataset.bgtask); return; }
   const it = e.target.closest('[data-interrupt]'); if (it) { try { await request('interrupt', { sid: it.dataset.interrupt }); toast('interrupting', 'warn'); } catch (err) { toast(err.message, 'err'); } return; }
   const sj = e.target.closest('[data-stop-job]'); if (sj) { const sid = sj.closest('[data-sid]').dataset.sid; try { await request('job_stop', { sid, job: Number(sj.dataset.stopJob) }); toast('stopping job ' + sj.dataset.stopJob, 'warn'); } catch (err) { toast(err.message, 'err'); } }
   // [data-job] (output) is handled by the global job button handler: the row carries data-sid

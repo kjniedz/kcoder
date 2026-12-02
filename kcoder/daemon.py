@@ -56,6 +56,7 @@ from . import pr as prmod
 from . import preview as previewmod
 from . import phone as phonemod
 from . import awake as awakemod
+from . import bgtasks as bgmod
 from . import schedules as schedmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
@@ -118,6 +119,7 @@ class Session:
         self.pending_review = None
         self.jobs: dict = {}          # background jobs (kcoder.jobs.Job) by id   # a push/commit waiting for approval: {rid, kind, trees, description, ts, future}
         self.preview = None  # running dev server (kcoder.preview.Preview)
+        self.bg = bgmod.Tracker()   # agents and commands Claude Code left running in the background (_bgtasks_loop)
 
     @property
     def meta_path(self) -> str:
@@ -134,6 +136,7 @@ class Session:
         m["model"] = self.engine.model
         m["doing"] = list(dict(self.engine.open_tools).values()) if self.engine.busy else []   # copied: the turn thread writes it
         m["turn_started_at"] = self.engine.turn_started_at if self.engine.busy else None
+        m["bg_tasks"] = self.bg.view() if self.engine.provider.kind == "claude" else []
         m["cwd"] = self.engine.cwd
         m["trust"] = self.engine.trust
         m["auto_approve"] = self.engine.auto_approve
@@ -2775,6 +2778,21 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         return {"job": job}
     if t == "job_list":
         return {"jobs": jobsmod.jobs_info(session)}
+    if t == "bg_task":
+        # one agent (or backgrounded command) Claude Code left running: its latest steps, or its output
+        tid = str(req.get("task") or "")
+        task = session.bg.tasks.get(tid)
+        if task is None:
+            raise RequestError("no such background task in this session")
+        view = next((v for v in session.bg.view() if v["id"] == tid), None) or {k: task.get(k) for k in ("id", "kind", "description", "status", "since", "ended", "summary")}
+        out = {"task": view}
+        if task["kind"] == "agent":
+            path = session.bg.agent_path(tid)
+            out["steps"] = await asyncio.get_running_loop().run_in_executor(None, bgmod.agent_steps, path, 40) if path else []
+            out["meta"] = bgmod.agent_meta(session.bg, tid)
+        else:
+            out["output"] = bgmod.command_output(task.get("output_file"))
+        return out
     if t in ("job_tail", "job_wait", "job_stop"):
         job = session.jobs.get(int(req.get("job") or 0))     # "id" is the request id on the wire
         if job is None:
@@ -3222,9 +3240,10 @@ async def _serve(host: str, port: int) -> None:
         dp = asyncio.create_task(_deploy_loop(manager))
         cond = asyncio.create_task(_conditions_loop(manager))
         awk = asyncio.create_task(_awake_loop(manager))
+        bgt = asyncio.create_task(_bgtasks_loop(manager))
         await stop.wait()
         log.info("shutting down")
-        for task in (updates, prs, sched, pv, dp, cond, awk):
+        for task in (updates, prs, sched, pv, dp, cond, awk, bgt):
             task.cancel()
         manager.shutdown()
         server.close()
@@ -3360,6 +3379,42 @@ async def _deploy_loop(manager: Manager) -> None:
         wait = float(os.environ.get("KCODER_DEPLOY_POLL") or (60 if building else 300))
         try:
             await asyncio.wait_for(manager.stop.wait(), timeout=wait)
+            return
+        except asyncio.TimeoutError:
+            pass
+
+
+def _bgtasks_scan(manager: Manager) -> bool:
+    changed = False
+    for session in list(manager.sessions.values()):
+        engine = session.engine
+        if engine.provider.kind != "claude":
+            continue
+        backend = engine.backend
+        sid = getattr(backend, "session_id", None) or session.meta.get("claude_session")
+        try:
+            if session.bg.refresh(sid, bool(getattr(backend, "process_alive", False))):
+                changed = True
+            if session.bg.running() and hasattr(backend, "_bg_until"):
+                backend._bg_until = max(backend._bg_until, time.monotonic() + 300)   # the idle reaper leaves it up while they run
+        except Exception as exc:  # noqa: BLE001 - one odd transcript must not stop the others
+            log.debug("background tasks of %s: %s", session.id, exc)
+    return changed
+
+
+async def _bgtasks_loop(manager: Manager) -> None:
+    """Every 3 seconds: read what Claude Code wrote about the agents and commands it left running in
+    the background (bgtasks.py), so the background tab lists them and a session stays yellow while they
+    run; a change sends a sessions frame."""
+    loop = asyncio.get_running_loop()
+    while not manager.stop.is_set():
+        try:
+            if await loop.run_in_executor(None, _bgtasks_scan, manager):
+                manager.broadcast_sessions()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("background tasks: %s", exc)
+        try:
+            await asyncio.wait_for(manager.stop.wait(), timeout=3)
             return
         except asyncio.TimeoutError:
             pass
