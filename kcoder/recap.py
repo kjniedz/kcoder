@@ -21,21 +21,34 @@ import time
 
 from . import chatlog, routing, stats, worktree
 
-MAX_EXCERPT = 14_000
+MAX_EXCERPT = 20_000
 MAX_ITEM = 1_500
+MAX_LAST = 8_000          # the newest reply is read whole up to this: it is where the list of what is left usually sits
+RECAP_VERSION = 2         # part of the cache key: a recap written under older instructions is written again once
 
 RECAP_SYSTEM = (
-    "You write a very short 'where we left off' recap of a session for the person who ran it. "
+    "You write a short 'where we left off' recap of a session for the person who ran it. "
     "The session may be coding, but just as often it is research, writing, reading documents, "
     "searching the web or working through files: describe whatever was actually done. "
     "Use only what is in the transcript and the facts given; never invent. Do not use any tools. "
-    "Answer in markdown with exactly these two headings, each followed by 1 to 3 bullets of at most "
+    "Answer in markdown with exactly these two headings, each followed by bullets of at most "
     "fifteen words (plain sentences, no sub-bullets, no preamble, no closing line):\n"
     "### Done\n### Next\n"
-    "Under Next put what is still to do and any question the person still has to answer. "
-    "Name files, commands, branches, sources, people and findings exactly as they appear. "
-    "Keep the whole recap under 60 words."
+    "Under Done put 1 to 3 bullets. "
+    "Under Next put everything still to do and every question or decision still waiting on the person. "
+    "When the transcript names a set of things (decisions, questions, fixes, steps, items to review), "
+    "give each one its own bullet with its name exactly as written; never replace a list with a count "
+    "like 'nine decisions'. "
+    "Name files, commands, branches, sources, people and findings exactly as they appear."
 )
+
+
+def _clip(t: str, limit: int) -> str:
+    """Cut from the middle: a reply's opening and its closing list both survive."""
+    if len(t) <= limit:
+        return t
+    head = limit * 2 // 5
+    return t[:head] + " … " + t[-(limit - head):]
 
 
 class _Hooks:
@@ -92,7 +105,7 @@ def _save(sdir: str, data: dict) -> None:
 def fingerprint(session) -> str:
     """Changes only with new activity: another turn, or a message added or removed."""
     turns = int((session.meta.get("usage") or {}).get("turns") or 0)
-    return f"{turns}:{len(session.engine.messages)}"
+    return f"v{RECAP_VERSION}:{turns}:{len(session.engine.messages)}"
 
 
 def branch_state(session) -> dict:
@@ -132,8 +145,8 @@ def excerpt(messages: list, limit: int = MAX_EXCERPT) -> str:
     first = items[0]
     tail: list = []
     size = len(first[1][:MAX_ITEM])
-    for who, t in reversed(items[1:]):
-        t = t if len(t) <= MAX_ITEM else t[:MAX_ITEM] + " …"
+    for n, (who, t) in enumerate(reversed(items[1:])):
+        t = _clip(t, MAX_LAST if n == 0 else MAX_ITEM)
         if size + len(t) > limit:
             break
         tail.append((who, t))

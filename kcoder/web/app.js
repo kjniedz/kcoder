@@ -3529,12 +3529,17 @@ function renderRecap(pane, sid) {
   const fold = localStorage.getItem('kcoder.recapFold') === '1';
   const idle = r.idle_seconds != null ? r.idle_seconds : recapIdle(state.sessions.get(sid));
   slot.innerHTML = `<div class="recap-card${fold ? ' fold' : ''}"><div class="rh"><button class="t" data-recap="fold" title="${fold ? 'show' : 'fold'} the recap">${fold ? '▸' : '▾'} where we left off</button><span class="dim">· ${age(Date.now() / 1000 - idle)} ago</span>${branchBits(r.branch)}<span class="spacer"></span><button data-recap="refresh" title="rewrite the recap (${esc((r.model || '').split('/').pop())}, ${r.cached ? 'cached' : 'just written'}${r.at ? ' ' + age(r.at) + ' ago' : ''})">↻</button><button data-recap="close" title="dismiss (comes back after new activity)">✕</button></div><div class="md">${renderMarkdown(r.text || '')}</div></div>`;
+  // a long list of what is left scrolls in the card; "show all" opens it to its full height
+  const card = $('.recap-card', slot), md = $('.md', card), all = (state.recapAll ||= new Set()).has(sid);
+  if (all) card.classList.add('all');
+  if (!fold && (all || md.scrollHeight > md.clientHeight + 2)) $('.rh .spacer', card).insertAdjacentHTML('afterend', `<button data-recap="all" title="${all ? 'fit the recap back in the card' : 'show the whole recap'}">${all ? 'less' : 'show all'}</button>`);
 }
 function hideRecap(sid) { state.recaps.delete(sid); for (const p of $$('#split .cpane')) if (p.dataset.sid === sid) { const slot = $('.recap-slot', p); if (slot) { slot.hidden = true; slot.innerHTML = ''; } } }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-recap]'); if (!b) return;
   const pane = b.closest('.cpane'); const sid = pane && pane.dataset.sid; if (!sid) return;
   if (b.dataset.recap === 'refresh') showRecap(sid, true);
+  else if (b.dataset.recap === 'all') { const a = (state.recapAll ||= new Set()); if (a.has(sid)) a.delete(sid); else a.add(sid); for (const p of $$('#split .cpane')) if (p.dataset.sid === sid) renderRecap(p, sid); }
   else if (b.dataset.recap === 'fold') { localStorage.setItem('kcoder.recapFold', localStorage.getItem('kcoder.recapFold') === '1' ? '0' : '1'); for (const p of $$('#split .cpane')) if (p.dataset.sid === sid) renderRecap(p, sid); }
   else { hideRecap(sid); request('recap', { sid, action: 'dismiss' }).catch(() => {}); }
 });

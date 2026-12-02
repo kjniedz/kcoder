@@ -365,8 +365,10 @@ so every number can be compared.
 session after the app restarted, shows a small recap card at the top of its
 chat: a header line with how long ago the session was active and the branch
 state (uncommitted files, unpushed commits, the PR and its checks, for a
-session in a repo), then a few words on what was done and what is next,
-under sixty words; a research, writing or reading session gets the same
+session in a repo), then a few short lines on what was done and every item
+still next: when the session left a set of decisions, questions or steps
+waiting on you, each one is listed by name rather than counted ("show all"
+opens a long list to its full height); a research, writing or reading session gets the same
 recap of its sources and findings, not only code. Clicking the
 title folds the card to its header line, and it stays folded until clicked
 again. The recap is written by a cheap model (Haiku on your plan, no tools)
