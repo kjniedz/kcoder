@@ -1102,12 +1102,21 @@ class ClaudeCodeBackend:
                     resets = float(resets) / (1000.0 if resets and float(resets) > 1e11 else 1.0) if resets else None
                     credits = bool(info.get("isUsingOverage"))
                     util = info.get("utilization")
+                    # The top-level utilization comes only with a warning; unifiedWindows carries every
+                    # window (5-hour, weekly, weekly Fable) on each report, so a meter also falls after a reset.
+                    reports = {}
+                    for wk, w in (info.get("unifiedWindows") or {}).items():
+                        if isinstance(w, dict) and w.get("utilization") is not None:
+                            wr = w.get("resetsAt")
+                            reports[wk] = (w["utilization"], float(wr) / (1000.0 if float(wr) > 1e11 else 1.0) if wr else None, None)
                     if util is not None and limit:
+                        reports[limit] = (util, resets, info.get("status"))
+                    for wk, (wu, wr, ws) in reports.items():
                         try:
-                            prev_global = (_load_usage().get(limit) or {}).get("utilization")
-                            record_plan_usage(limit, float(util), resets, info.get("status"))
+                            prev = _load_usage().get(wk) or {}
+                            record_plan_usage(wk, float(wu), wr, ws if ws is not None else (prev.get("status") if prev.get("resets_at") == wr else ""))
                             if getattr(hooks, "plan_usage", None):
-                                hooks.plan_usage(limit, float(util), resets, info.get("status"), prev_global)
+                                hooks.plan_usage(wk, float(wu), wr, ws, prev.get("utilization"))
                         except Exception:  # noqa: BLE001 - bookkeeping never stops a turn
                             pass
                     if credits or info.get("status") == "rejected":

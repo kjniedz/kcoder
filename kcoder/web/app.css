@@ -1224,3 +1224,9 @@ html[data-phone] .bg-table th:first-child, html[data-phone] .bg-table td:first-c
 html[data-phone] .sk-row { grid-template-columns: 1fr; } html[data-phone] .sk-act { grid-column: 1; grid-row: auto; }
 .dialog .sk-head { flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); width: auto; margin: 0; }
 .dialog .sk-head input { width: auto; margin: 0; }
+/* the handoffs dialog: one summary per handoff, newest open */
+.handoffs { max-height: 72vh; overflow: auto; }
+.handoffs details.handoff { border-top: 1px solid var(--line); padding: 6px 0; }
+.handoffs details.handoff > summary { cursor: pointer; font-size: 12px; }
+.handoffs details.handoff .row { margin: 6px 0; gap: 6px; }
+.handoffs details.handoff .md { font-size: 12px; word-break: break-word; }

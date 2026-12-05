@@ -195,6 +195,28 @@ def main() -> int:
         code, out = kc("-y", "--no-worktree", "--model", "opus", "say hi")
         check("other models still run after a Fable limit", code == 0 and "hello" in out, out[-400:])
 
+        # a plain report (no warning, no top-level utilization) still moves every window: the weekly
+        # Fable meter falls back after a reset instead of keeping the last warning's 99%
+        wk_reset = int(time.time() + 3 * 86400)
+        with open(os.path.join(data, "plan-usage.json"), "w") as f:
+            json.dump({"seven_day_overage_included": {"utilization": 0.99, "resets_at": wk_reset, "status": "allowed_warning", "seen": time.time() - 86400}}, f)
+        mode(rle={"status": "allowed", "unifiedWindows": {"seven_day": {"utilization": 0.4, "resetsAt": wk_reset},
+                                                          "seven_day_overage_included": {"utilization": 0.05, "resetsAt": wk_reset}}})
+        code, out = kc("-y", "--no-worktree", "--model", "opus", "say hi")
+        mode()
+        pu = json.load(open(os.path.join(data, "plan-usage.json")))
+        check("per-window report updates the weekly Fable meter", code == 0 and abs(pu.get("seven_day_overage_included", {}).get("utilization", 1) - 0.05) < 1e-6
+              and abs(pu.get("seven_day", {}).get("utilization", 0) - 0.4) < 1e-6, json.dumps(pu)[:400])
+        qs = subprocess.run([sys.executable, "-c", "import json; from kcoder import quota; q = quota.compute({}); print(json.dumps({k: q.get(k) for k in ('limit', 'label', 'utilization', 'week')}))"],
+                            cwd=ROOT, env=env, capture_output=True, text=True)
+        try:
+            qv = json.loads(qs.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            qv = {}
+        check("the meter follows the weekly Fable limit with the all-models week alongside",
+              qv.get("limit") == "seven_day_overage_included" and qv.get("label") == "weekly Fable limit" and abs((qv.get("utilization") or 0) - 0.05) < 1e-6
+              and abs(((qv.get("week") or {}).get("utilization") or 0) - 0.4) < 1e-6, (qs.stdout + qs.stderr)[-400:])
+
         # kcoder's own bash tool: streaming output and kill
         sys.path.insert(0, ROOT)
         os.environ["KCODER_DATA_DIR"] = data

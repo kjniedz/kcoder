@@ -206,6 +206,54 @@ def session_dir(sid: str) -> str:
     return os.path.join(paths.SESSIONS_DIR, sid)
 
 
+_handoff_cache: dict = {}     # sid -> (mtime, size, [handoff events])
+
+
+def handoff_list(sid: str | None = None) -> list:
+    """The handoff events of every session (or of one, either end of its
+    handoff), newest first: {ts, from, from_name, to, name, tokens, summary}.
+    A session's events are scanned again only when its file changed."""
+    try:
+        sids = os.listdir(paths.SESSIONS_DIR)
+    except OSError:
+        return []
+    out = []
+    for s in sids:
+        path = os.path.join(paths.SESSIONS_DIR, s, "events.jsonl")
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        hit = _handoff_cache.get(s)
+        if not hit or hit[0] != st.st_mtime or hit[1] != st.st_size:
+            found = []
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if '"t": "handoff"' not in line:
+                            continue
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if e.get("t") == "handoff" and e.get("summary"):
+                            found.append(e)
+            except OSError:
+                continue
+            name = ""
+            try:
+                with open(os.path.join(paths.SESSIONS_DIR, s, "meta.json"), "r", encoding="utf-8") as f:
+                    name = json.load(f).get("name") or ""
+            except (OSError, ValueError):
+                pass
+            hit = (st.st_mtime, st.st_size, [{"ts": e.get("ts"), "from": s, "from_name": name, "to": e.get("to"), "name": e.get("name") or "",
+                                              "tokens": e.get("tokens"), "summary": e.get("summary")} for e in found])
+            _handoff_cache[s] = hit
+        out.extend(h for h in hit[2] if not sid or sid in (h["from"], h["to"]))
+    out.sort(key=lambda h: -float(h.get("ts") or 0))
+    return out
+
+
 def load_events(sdir: str, limit: int) -> list:
     path = os.path.join(sdir, "events.jsonl")
     try:
@@ -1875,6 +1923,12 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         loop = asyncio.get_running_loop()
         data = await loop.run_in_executor(None, quotamod.status, manager.cfg, None, True)
         return {"quota": data}
+
+    if t == "handoffs":
+        # every handoff summary written so far (archived sessions included), newest first
+        sid_ = str(req.get("sid") or "")
+        rows = await asyncio.get_running_loop().run_in_executor(None, handoff_list, sid_ or None)
+        return {"handoffs": rows}
 
     if t == "conditions":
         if req.get("refresh") and time.time() - getattr(manager, "_cond_at", 0) > 60 and not conditions.disabled():

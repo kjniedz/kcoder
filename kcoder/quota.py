@@ -104,8 +104,35 @@ def invalidate() -> None:
     _cache["status"] = None
 
 
+FABLE = "seven_day_overage_included"     # Claude Code's name for the weekly Fable window
+
+
+def _tokens(rows: list) -> int:
+    return sum(int(r.get("input") or 0) + int(r.get("output") or 0) for r in rows)
+
+
+def _forecast(start: float, end: float, util: float, now: float) -> dict:
+    """Pace and forecast of one window: elapsed fraction, level, when the limit is hit at this pace."""
+    total = max(1.0, end - start)
+    elapsed = max(60.0, min(total, now - start))
+    out = {"elapsed_fraction": elapsed / total,
+           "level": "full" if util >= 1 else "warn90" if util >= 0.9 else "warn75" if util >= 0.75 else "ok",
+           "forecast_reliable": elapsed >= 6 * 3600 or util >= 0.2}
+    if util > 0:
+        hit = start + elapsed / util
+        out.update(forecast_hit=hit, projected_at_reset=util * total / elapsed, on_track=hit >= end)
+    else:
+        out["on_track"] = True
+    return out
+
+
 def compute(cfg: dict | None = None, now: float | None = None) -> dict:
-    from .providers import plan_usage
+    """The meter follows the weekly Fable limit while Claude Code reports one, with
+    the all-models week alongside (`week`); otherwise the all-models week, or an
+    estimate. Quota shift always goes by the all-models week: a cheaper model
+    saves that limit, not Fable's."""
+    from .providers import plan_usage, _LIMIT_LABEL
+    from .stats import normalize_model
     now = now or time.time()
     q = _cfg(cfg)
     out: dict = {"source": "none", "limit": "seven_day", "label": "weekly limit", "shift_enabled": q["shift"], "shift_active": False,
@@ -114,47 +141,47 @@ def compute(cfg: dict | None = None, now: float | None = None) -> dict:
         usage = plan_usage()
     except Exception:  # noqa: BLE001
         usage = []
-    prov = next((u for u in usage if u.get("limit") == "seven_day" and not u.get("stale") and u.get("resets_at")), None)
+    live = {u.get("limit"): u for u in usage if not u.get("stale") and u.get("resets_at")}
+    week, fable = live.get("seven_day"), live.get(FABLE)
     short = next((u for u in usage if u.get("limit") == "five_hour" and not u.get("stale")), None)
     if short:
         out["five_hour"] = {"utilization": float(short.get("utilization") or 0.0), "resets_at": short.get("resets_at"), "seen": short.get("seen")}
     est_start, est_end = estimate_window(cfg, now)
+    prov = fable or week
     if prov:
         end = float(prov["resets_at"])
         start = end - WEEK
         util = max(0.0, min(1.0, float(prov.get("utilization") or 0.0)))
         rows = _plan_rows_since(start)
-        out.update(source="provider", utilization=util, window_start=start, resets_at=end, seen=prov.get("seen"),
-                   used_tokens=sum(int(r.get("input") or 0) + int(r.get("output") or 0) for r in rows),
+        if prov is fable:
+            rows = [r for r in rows if normalize_model(r.get("model")) == "fable"]
+            out.update(limit=FABLE, label=_LIMIT_LABEL.get(FABLE, "weekly Fable limit"))
+        out.update(source="provider", utilization=util, window_start=start, resets_at=end, seen=prov.get("seen"), used_tokens=_tokens(rows),
                    source_label="from Claude Code's rate-limit reports, updated on every turn")
     elif q["limit_tokens"] > 0:
         start, end = est_start, est_end
         rows = _plan_rows_since(start)
-        used = sum(int(r.get("input") or 0) + int(r.get("output") or 0) for r in rows)
+        used = _tokens(rows)
         out.update(source="estimate", utilization=used / q["limit_tokens"], window_start=start, resets_at=end, used_tokens=used,
                    source_label=f"estimated from token history against your limit of {q['limit_tokens']:,} tokens a week (Settings)")
     else:
         rows = _plan_rows_since(est_start)
-        out.update(window_start=est_start, resets_at=est_end, used_tokens=sum(int(r.get("input") or 0) + int(r.get("output") or 0) for r in rows),
+        out.update(window_start=est_start, resets_at=est_end, used_tokens=_tokens(rows),
                    source_label="no report from Claude Code yet; set a weekly token limit in Settings for an estimate")
         out["daily"] = _daily(rows, est_start, est_end, now)
         return out
     start, end, util = out["window_start"], out["resets_at"], out["utilization"]
-    total = max(1.0, end - start)
-    elapsed = max(60.0, min(total, now - start))
-    out["elapsed_fraction"] = elapsed / total
     out["daily"] = _daily(rows, start, end, now)
-    out["level"] = "full" if util >= 1 else "warn90" if util >= 0.9 else "warn75" if util >= 0.75 else "ok"
-    reliable = elapsed >= 6 * 3600 or util >= 0.2
-    out["forecast_reliable"] = reliable
-    if util > 0:
-        hit = start + elapsed / util
-        out["forecast_hit"] = hit
-        out["projected_at_reset"] = util * total / elapsed
-        out["on_track"] = hit >= end
-    else:
-        out["on_track"] = True
-    out["shift_active"] = bool(q["shift"] and reliable and util < 1 and not out["on_track"])
+    out.update(_forecast(start, end, util, now))
+    shift_by = out
+    if prov is fable and week:
+        wend = float(week["resets_at"])
+        wutil = max(0.0, min(1.0, float(week.get("utilization") or 0.0)))
+        shift_by = {"utilization": wutil, "resets_at": wend, "seen": week.get("seen"), **_forecast(wend - WEEK, wend, wutil, now)}
+        out["week"] = shift_by
+    if prov is fable and not week:
+        return out
+    out["shift_active"] = bool(q["shift"] and shift_by["forecast_reliable"] and shift_by["utilization"] < 1 and not shift_by["on_track"])
     return out
 
 
@@ -173,7 +200,7 @@ def check_warnings(st: dict | None = None) -> str | None:
     st = st or status()
     if st.get("source") == "none" or st.get("utilization") is None:
         return None
-    key = f"{st['source']}:{int(st['window_start'])}"
+    key = f"{st['source']}:{int(st['window_start'])}" + (":fable" if st.get("limit") == FABLE else "")
     data = _load_warned()
     done = set(float(x) for x in data.get(key) or [])
     util = float(st["utilization"])
@@ -193,7 +220,7 @@ def check_warnings(st: dict | None = None) -> str | None:
     except OSError:
         pass
     pct = int(round(util * 100))
-    msg = f"Weekly plan limit at {pct}% (resets {_when(st.get('resets_at'))})."
+    msg = f"{(st.get('label') or 'weekly plan limit').capitalize()} at {pct}% (resets {_when(st.get('resets_at'))})."
     if st.get("forecast_hit") and not st.get("on_track"):
         msg += f" At this pace you hit it {_when(st['forecast_hit'])}."
     elif st.get("projected_at_reset") is not None:

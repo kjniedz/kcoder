@@ -484,7 +484,12 @@ from the session's next turn.
   detected from local git, so it works offline and for private repos. At
   the top, the **weekly plan limit** meter: used, reset time, how much of
   the week has passed, the pace and forecast, plan tokens per day of the
-  window, the 5-hour window, and whether the quota shift is active. A
+  window, the 5-hour window, and whether the quota shift is active. When
+  Claude Code reports a weekly Fable limit, the meter (here and in the
+  status bar, `fable wk`) follows that one, with the all-models week as a
+  row under it; the quota shift still goes by the all-models week. Every
+  window is updated on each turn from Claude Code's per-window report, so
+  a meter falls back after its limit resets. A
   **just for fun** card lists the working verbs shown most this month, the
   period as something you can picture, the secret badges earned and a link
   to the latest Wrapped card and to the token mine.
@@ -946,7 +951,10 @@ every rule it understood and what it does; the pane chip shows the count.
   the same worktree and branch, with the pending message and the queue moved
   over; panes follow, and whatever you were typing (text, paste chips,
   images) stays in the box; the old session is archived with a link
-  forward. Turn it off in Settings to summarise in place instead; `/compact` does that on
+  forward. Every summary stays readable: the **summary** button on the
+  handoff notes in both sessions, or `/handoffs` (`/handoffs all` for every
+  session, archived ones included), lists them newest first with a copy
+  button. Turn it off in Settings to summarise in place instead; `/compact` does that on
   demand.
 - **Resilience**: sessions, queues and the window layout survive app crashes,
   daemon restarts and reboots. A session that was mid-turn comes back

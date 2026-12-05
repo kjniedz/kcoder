@@ -20,6 +20,7 @@ const SLASH = [
   ['/panes', 'sessions: 1 to 4 panes (/panes 2)'], ['/terminal', 'toggle this pane between chat and terminal view'],
   ['/login', 'sign in to your Claude plan again (the link and the code, right here)'],
   ['/background', 'what every session is doing, its agents and the background jobs'],
+  ['/handoffs', 'the handoff summaries written so far, to read or copy (/handoffs all for every session)'],
   ['/skills', 'the custom agents Claude Code can use (on / off, /reddit, /aso …)'],
 ];
 // skills with a slash alias (/reddit, /aso …) join SLASH when the list arrives; entries carry a third field so they can be replaced
@@ -585,11 +586,11 @@ function buildChatHtml(store, sid, opts = {}) {
       case 'notice': out.push(`<div class="note warn">${esc(e.text)}</div>`); break;
       case 'retry': out.push(`<div class="note warn">↻ ${esc(e.reason)} - retrying in ${e.delay}s (${e.attempt}/${e.max})</div>`); break;
       case 'info': out.push(`<div class="note${e.kind === 'quota_shift' ? ' shift' : ''}">${e.kind === 'quota_shift' ? '⇣ ' : ''}${esc(e.text)}</div>`); break;
-      case 'system': out.push(`<div class="note">${esc(e.text)}</div>`); break;
+      case 'system': out.push(`<div class="note">${esc(e.text)}${e.kind === 'handoff' ? ` <button data-handoffs="${esc(sid)}" title="the handoff summary this session started from, to read or copy">summary</button>` : ''}</div>`); break;
       case 'compaction': out.push(`<div class="note marker">✂ context compacted here (${e.messages_before} messages → summary)</div>`); break;
       case 'compaction_start': out.push(`<div class="note">✂ compacting context (${fmtInt(e.tokens)} tokens)…</div>`); break;
       case 'handoff_start': out.push(`<div class="note">⇢ context at ${fmtInt(e.tokens)} tokens - writing the handoff summary for a fresh session…</div>`); break;
-      case 'handoff': out.push(`<div class="note marker">⇢ ${esc(e.text || '')} <button data-open="${esc(e.to)}">open ${esc(e.name)}</button></div>`); break;
+      case 'handoff': out.push(`<div class="note marker">⇢ ${esc(e.text || '')} <button data-open="${esc(e.to)}">open ${esc(e.name)}</button>${e.summary ? ` <button data-handoffs="${esc(sid)}" title="the handoff summary written here, to read or copy">summary</button>` : ''}</div>`); break;
       case 'queue': out.push(`<div class="note">▶ queued task started (${e.remaining} left): ${esc(e.started)}</div>`); break;
       case 'git': out.push(`<div class="note${e.kind === 'deploy' ? ' deploy' : ''}">${e.kind === 'deploy' ? '☁ ' : ''}${esc(e.text || '')}</div>`); break;
       case 'job': out.push(`<div class="note job ${esc(e.status || '')}">${e.status === 'running' ? '▶' : e.status === 'done' ? '✓' : '✗'} ${esc(e.text || '')} <button data-job="${e.id}" title="output, stop">output</button></div>`); break;
@@ -807,8 +808,9 @@ function quotaItemHtml(q) {
   const bar = `<span class="qbar" aria-hidden="true"><i style="width:${Math.min(100, pct)}%"></i>${q.elapsed_fraction != null ? `<b style="left:${Math.round(q.elapsed_fraction * 100)}%" title="now"></b>` : ''}</span>`;
   const pace = quotaPace(q);
   const src = q.source === 'provider' ? 'from Claude Code' : 'estimate';
-  const title = `weekly plan limit · ${pct}% used (${src})${q.resets_at ? ' · resets ' + quotaWhen(q.resets_at) : ''}${pace ? '\n' + pace : ''}${q.shift_active ? '\nquota shift on: small turns run on the cheaper model' : ''}\nclick for the full meter`;
-  return `<button class="status-item quota ${quotaLevelClass(q)}" data-go="stats:quota" title="${esc(title)}"><span class="ph-x">wk </span>${bar} <b>${pct}%</b>${q.resets_at ? ` <span class="dim">· resets ${esc(quotaWhen(q.resets_at))}</span>` : ''}${q.forecast_reliable && !q.on_track && q.utilization < 1 ? ` <span class="hit">· hits limit ${esc(quotaWhen(q.forecast_hit))}</span>` : ''}${q.shift_active ? ' <span class="shift" title="quota shift: small turns go to the cheaper model while the forecast says the limit runs out early">⇣ cheaper models</span>' : ''}</button>`;
+  const fable = q.limit === 'seven_day_overage_included';
+  const title = `${q.label || 'weekly plan limit'} · ${pct}% used (${src})${q.resets_at ? ' · resets ' + quotaWhen(q.resets_at) : ''}${pace ? '\n' + pace : ''}${q.week ? `\nweekly limit, all models: ${Math.round(q.week.utilization * 100)}%` : ''}${q.shift_active ? '\nquota shift on: small turns run on the cheaper model' : ''}\nclick for the full meter`;
+  return `<button class="status-item quota ${quotaLevelClass(q)}" data-go="stats:quota" title="${esc(title)}"><span class="ph-x">${fable ? 'fable ' : ''}wk </span>${bar} <b>${pct}%</b>${q.resets_at ? ` <span class="dim">· resets ${esc(quotaWhen(q.resets_at))}</span>` : ''}${q.forecast_reliable && !q.on_track && q.utilization < 1 ? ` <span class="hit">· hits limit ${esc(quotaWhen(q.forecast_hit))}</span>` : ''}${q.shift_active ? ' <span class="shift" title="quota shift: small turns go to the cheaper model while the forecast says the limit runs out early">⇣ cheaper models</span>' : ''}</button>`;
 }
 
 function setView(v) {
@@ -1833,6 +1835,7 @@ async function slashCommand(sid, line) {
       case '/help': settingsDialog(); return true;
       case '/login': claudeDialog({ login: true }); return true;
       case '/background': case '/jobs': setView('background'); return true;
+      case '/handoffs': handoffsDialog(arg === 'all' ? '' : sid); return true;
       case '/skills': skillsDialog(); return true;
       case '/clear': await request('clear', { sid }); return true;
       case '/cd': if (arg) await request('set', { sid, cwd: arg }); return true;
@@ -2500,6 +2503,24 @@ async function bgTaskDialog(sid, tid) {
 }
 document.addEventListener('click', (e) => { const c = e.target.closest('.chip[data-bgtask]'); if (!c) return; const pane = c.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); bgTaskDialog(sid, c.dataset.bgtask); } }, true);
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (!b) return; const pane = b.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); jobDialog(sid, Number(b.dataset.job)); } }, true);
+
+// every handoff summary written so far (kcoderd scans the sessions, archived ones included): read, copy, open the session
+async function handoffsDialog(sid) {
+  let r;
+  try { r = await request('handoffs', sid ? { sid } : {}); } catch (e) { toast(e.message, 'err'); return; }
+  const rows = r.handoffs || [];
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const list = rows.map((h, i) => `<details class="handoff"${i === 0 ? ' open' : ''}><summary><span class="dim">${esc(when(h.ts))}</span> <b>${esc(h.from_name || h.from)}</b> → <b>${esc(h.name || h.to)}</b>${h.tokens ? ` <span class="dim">· ${fmtTokens(h.tokens)} tokens</span>` : ''}</summary>
+    <div class="row"><button data-hcopy="${i}">⧉ copy summary</button>${state.sessions.has(h.to) ? `<button data-hopen="${esc(h.to)}">open ${esc(h.name || h.to)}</button>` : ''}</div><div class="md">${renderMarkdown(h.summary || '')}</div></details>`).join('');
+  const d = openDialog(`<h2>handoffs <span class="help">${rows.length} ${sid ? 'for this session' : 'in all'}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body handoffs"><p class="help plain">Each summary a session wrote when its context filled up, before it continued as a fresh session. It is also the first message of the session it went to.${sid ? ' <button class="link" data-x="all">show every session\'s handoffs</button>' : ''}</p>${list || '<div class="empty-line">no handoffs yet.</div>'}</div>`, 'handoffs');
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (x) { if (x.dataset.x === 'all') handoffsDialog(''); else closeDialog(); return; }
+    const c = e.target.closest('[data-hcopy]'); if (c) { try { await navigator.clipboard.writeText(rows[Number(c.dataset.hcopy)].summary); toast('handoff summary copied', 'ok'); } catch { toast('copy failed; select the text instead', 'err'); } return; }
+    const o = e.target.closest('[data-hopen]'); if (o) { closeDialog(); if (state.view !== 'chat') setView('chat'); openChat(o.dataset.hopen); }
+  });
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-handoffs]'); if (!b) return; e.stopPropagation(); handoffsDialog(b.dataset.handoffs); }, true);
 
 function aboutDialog() {
   const v = state.version || {};
@@ -4256,18 +4277,19 @@ function quotaCardHtml(q, hl) {
   const days = (q.daily || []); const mx = Math.max(1, ...days.map((r) => r.tokens));
   const bars = days.length ? `<div class="qdays">${days.map((r) => `<span title="${esc(fmtDate(r.date))}: ${fmtInt(r.tokens)} plan tokens"><i style="height:${Math.max(2, Math.round(r.tokens / mx * 36))}px"></i><b>${esc(new Date(r.date + 'T00:00:00').toLocaleDateString([], { weekday: 'narrow' }))}</b></span>`).join('')}</div>` : '';
   const pace = quotaPace(q);
+  const week = q.week ? `<div class="row"><span>weekly limit, all models</span><b class="${quotaLevelClass(q.week)}">${Math.round(q.week.utilization * 100)}% <span class="dim">· resets ${esc(quotaWhen(q.week.resets_at))}${q.week.forecast_reliable && !q.week.on_track && q.week.utilization < 1 ? ' · hits it ' + esc(quotaWhen(q.week.forecast_hit)) : ''}</span></b></div>` : '';
   const five = q.five_hour ? `<div class="row"><span>5-hour window</span><b>${Math.round(q.five_hour.utilization * 100)}% <span class="dim">· resets ${esc(quotaWhen(q.five_hour.resets_at))}</span></b></div>` : '';
   const body = q.source === 'none'
     ? `<div class="help plain">${esc(q.source_label || '')}</div><div class="row"><span>plan tokens this week <span class="dim">(since ${esc(quotaWhen(q.window_start))})</span></span><b>${fmtTokens(q.used_tokens || 0)}</b></div>${bars}${five}<div class="row"><button data-x="settings">Set a weekly limit in Settings</button></div>`
     : `<div class="qmeter ${quotaLevelClass(q)}"><div class="qfill" style="width:${Math.min(100, pct)}%"></div>${q.elapsed_fraction != null ? `<div class="qnow" style="left:${Math.round(q.elapsed_fraction * 100)}%" title="where the week is now: ${Math.round(q.elapsed_fraction * 100)}% of the window has passed"></div>` : ''}<span class="qpct">${pct}%</span></div>
-      <div class="row"><span>used</span><b>${pct}%${q.source === 'estimate' ? ` <span class="dim">· ${fmtTokens(q.used_tokens || 0)} of ${fmtTokens(q.limit_tokens || 0)} tokens</span>` : q.used_tokens ? ` <span class="dim">· ${fmtTokens(q.used_tokens)} plan tokens this window</span>` : ''}</b></div>
+      <div class="row"><span>used</span><b>${pct}%${q.source === 'estimate' ? ` <span class="dim">· ${fmtTokens(q.used_tokens || 0)} of ${fmtTokens(q.limit_tokens || 0)} tokens</span>` : q.used_tokens ? ` <span class="dim">· ${fmtTokens(q.used_tokens)} ${q.limit === 'seven_day_overage_included' ? 'Fable' : 'plan'} tokens this window</span>` : ''}</b></div>
       <div class="row"><span>resets</span><b>${esc(quotaWhen(q.resets_at))} <span class="dim">· ${Math.round((q.elapsed_fraction || 0) * 100)}% of the week has passed</span></b></div>
       <div class="row"><span>pace</span><b class="${q.forecast_reliable && !q.on_track ? 'warn' : ''}">${esc(pace || '-')}</b></div>
       ${q.projected_at_reset != null && q.forecast_reliable ? `<div class="row"><span>projected at the reset</span><b>${Math.round(Math.min(2, q.projected_at_reset) * 100)}%</b></div>` : ''}
-      ${five}${bars}
+      ${week}${five}${bars}
       <div class="row"><span>quota shift</span><b>${q.shift_active ? '<span class="warn">on: small turns run on the cheaper model</span>' : q.shift_enabled ? 'armed · the forecast is fine' : 'off <span class="dim">(Settings)</span>'}</b></div>
       <div class="help plain">${esc(q.source_label || '')}. Warnings at 75% and 90%.</div>`;
-  return `<div class="card quota${hl ? ' hl' : ''}" id="quota-card"><h3>weekly plan limit ${src}<span class="spacer"></span><span class="dim">${q.seen ? 'reported ' + age(q.seen) + ' ago' : ''}</span></h3>${body}</div>`;
+  return `<div class="card quota${hl ? ' hl' : ''}" id="quota-card"><h3>${esc(q.label && q.source !== 'none' ? q.label : 'weekly plan limit')} ${src}<span class="spacer"></span><span class="dim">${q.seen ? 'reported ' + age(q.seen) + ' ago' : ''}</span></h3>${body}</div>`;
 }
 const DAILY_COLS = [
   { k: 'date', label: 'day', f: (r) => fmtDate(r.date), cls: 'l' }, { k: 'input', label: 'tokens in', f: (r) => fmtTokens(r.input) }, { k: 'output', label: 'out', f: (r) => fmtTokens(r.output) }, { k: 'total', label: 'total', f: (r) => fmtTokens(r.total) },
