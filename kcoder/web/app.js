@@ -2192,11 +2192,11 @@ async function openNewSession(pre = {}) {
   const provs = state.providers || [];
   const def = provs.find((p) => p.default && p.configured) || provs.find((p) => p.configured) || provs[0];
   const cfg = state.config || {};
-  const cwd = pre.cwd || (state.sid && state.sessions.get(state.sid) ? state.sessions.get(state.sid).cwd : '');
+  const cwd = pre.cwd || '';
   const tpls = (cfg.templates || []).slice().sort((a, b) => a.name.localeCompare(b.name));
   const d = openDialog(`<h2>new session</h2><div class="body">
     <div class="row tplrow"><label>template<select id="ns-tpl"><option value="">none (fill in below)</option>${tpls.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label><button data-x="tpl-save" title="save the fields below as a template: one click (or kcoder start NAME) starts a session like this">save as template</button><button data-x="tpl-del" title="delete the selected template" hidden>delete template</button></div>
-    <label>repo / folder <span class="help" style="text-transform:none;letter-spacing:0">local path, owner/name, or a GitHub URL (cloned into ${esc(shortHome(cfg.projects_dir || '~/kcoder-projects'))} on first use)</span>
+    <label>repo / folder <span class="help" style="text-transform:none;letter-spacing:0">local path, owner/name, or a GitHub URL (cloned into ${esc(shortHome(cfg.projects_dir || '~/kcoder-projects'))} on first use); leave it blank to work in your home folder</span>
       <input id="ns-cwd" value="${esc(cwd)}" placeholder="/path/to/project  ·  owner/repo  ·  https://github.com/owner/repo" autocomplete="off">
       <div class="menu repo-menu" id="ns-repos" hidden></div>
     </label>
@@ -2234,7 +2234,7 @@ async function openNewSession(pre = {}) {
   cwdIn.addEventListener('input', renderRepos);
   cwdIn.addEventListener('blur', () => setTimeout(() => (repoMenu.hidden = true), 150));
   repoMenu.addEventListener('mousedown', (e) => { const it = e.target.closest('[data-v]'); if (it) { e.preventDefault(); cwdIn.value = it.dataset.v; repoMenu.hidden = true; $('#ns-task', d).focus(); } });
-  if (!cwd) { setTimeout(() => cwdIn.focus(), 20); } else $('#ns-task', d).focus();
+  setTimeout(() => $('#ns-task', d).focus(), 20);
   const submit = async () => {
     const spec = cwdIn.value.trim();
     const fields = { cwd: spec, provider: provSel.value, trust: $('#ns-trust', d).value, name: $('#ns-name', d).value.trim() || undefined, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked };
