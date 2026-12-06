@@ -604,8 +604,18 @@ function buildChatHtml(store, sid, opts = {}) {
 // past LONG_HAUL_AFTER the long-haul set takes over. Compacting, retries and approvals use plain wording.
 const WORK_VERBS = ['Wibbling', 'Woobling', 'Noodling', 'Percolating', 'Bamboozling', 'Fiddling', 'Tinkering', 'Schlepping', 'Puttering', 'Boondoggling',
   'Mining', 'Kickflipping', 'Carving', 'Shredding', 'Hodling', 'Bootstrapping', 'Doodling', 'Brewing', 'Summiting', 'Acclimatizing', 'Traversing',
-  'Sending it', 'Waiting for the lift', 'Sherpaing', 'Grinding', 'Hashing it out', 'Underwriting', 'Rebalancing', 'Compounding'];
-const LONG_HAUL_VERBS = ['Still summiting', 'Above the treeline', 'Are we there yet?', 'Hodling through it', 'Not selling', 'Just one more', 'Second to last lap'];
+  'Sending it', 'Waiting for the lift', 'Sherpaing', 'Grinding', 'Hashing it out', 'Underwriting', 'Rebalancing', 'Compounding',
+  'Pondering', 'Mulling', 'Ruminating', 'Cogitating', 'Marinating', 'Simmering', 'Stewing', 'Fermenting', 'Kneading', 'Whisking', 'Caramelizing',
+  'Rummaging', 'Spelunking', 'Sleuthing', 'Untangling', 'Unspooling', 'Wrangling', 'Herding cats', 'Juggling', 'Shuffling', 'Whittling',
+  'Sanding the edges', 'Polishing', 'Buffing', 'Soldering', 'Tightening bolts', 'Rewiring', 'Calibrating', 'Triangulating', 'Reticulating splines',
+  'Ollieing', 'Manualing', 'Dropping in', 'Pumping the bowl', 'Waxing the ledge', 'Tre flipping', 'Bombing the hill',
+  'Skinning up', 'Booting up the couloir', 'Dropping the cornice', 'Hucking', 'Slashing pow', 'Skating the cat track', 'Riding the chair',
+  'Switchbacking', 'Bushwhacking', 'Ridge walking', 'Glissading', 'Postholing', 'Building a cairn', 'Reading the topo', 'Setting up camp',
+  'Stacking sats', 'Dollar cost averaging', 'Buying the dip', 'Diamond handing', 'Staking', 'Mining a block', 'Checking the order book', 'Reading the tape',
+  'Zigzagging', 'Bebopping', 'Moseying', 'Galumphing', 'Lollygagging', 'Skedaddling', 'Discombobulating', 'Recombobulating', 'Flibbertigibbeting',
+  'Hullabalooing', 'Kerfuffling', 'Shenaniganing', 'Gallivanting', 'Hobnobbing', 'Canoodling with the code'];
+const LONG_HAUL_VERBS = ['Still summiting', 'Above the treeline', 'Are we there yet?', 'Hodling through it', 'Not selling', 'Just one more', 'Second to last lap',
+  'False summit, keep going', 'Last chair of the day', 'Deep in the backcountry', 'Long way down', 'Holding the line', 'Bear market patience', 'One more run', 'Making camp for the night', 'Still in the bowl'];
 const VERB_EVERY_MS = 4000, LONG_HAUL_AFTER_MS = 10 * 60 * 1000;
 function pickVerb(sid, elapsedMs) {
   const v = state.verbs.get(sid) || { verb: '', at: 0, recent: [] };
@@ -2483,23 +2493,63 @@ async function jobDialog(sid, id) {
 }
 function renderJobDialogTail() { const pre = $('#job-log'); if (!pre) return; const stick = nearBottom(pre); pre.textContent = state.jobTails.get(state.jobOpen) || '(no output yet)'; if (stick) pre.scrollTop = pre.scrollHeight; }
 document.addEventListener('click', (e) => { const o = e.target.closest('.chat-log [data-open], .note [data-open]'); if (o && o.dataset.open) { e.stopPropagation(); state.sid = o.dataset.open; if (state.view === 'chat') { const pane = o.closest('.pane[data-sid]'); const idx = pane ? state.layout.panes.indexOf(pane.dataset.sid) : -1; assignPane(idx >= 0 ? idx : state.layout.focus, o.dataset.open); } else { if (state.view !== 'wall') setView('wall'); focusPane(o.dataset.open); } } }, true);
-// an agent or command Claude Code left running: its latest steps (an agent) or output (a command), live while it runs
-async function bgTaskDialog(sid, tid) {
+// an agent Claude sent off (in the background, or inside the turn: inturn = its Task call id) or a command
+// left running: the agent's whole workflow (what it was asked, every note, every tool call with its input
+// and what came back, each one opens), or the command's output; live while it runs
+const BG_ICONS = { Bash: '$', Read: '◧', Write: '✎', Edit: '✎', MultiEdit: '✎', Grep: '⌕', Glob: '⌕', WebSearch: '⌕', WebFetch: '⇣', Task: '⤷', Agent: '⤷', TodoWrite: '☐' };
+function bgStepHtml(x, open, live) {
+  const when = new Date(x.ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  if (x.kind === 'text') return `<div class="wf-step note" data-i="${x.i}"><span class="wf-t dim">${esc(when)}</span><div class="wf-note md">${renderMarkdown(x.text)}</div></div>`;
+  if (x.kind === 'thinking') return `<details class="wf-step think" data-i="${x.i}"${open ? ' open' : ''}><summary><span class="wf-t dim">${esc(when)}</span><span class="wf-ic">∴</span><i>thinking</i></summary><pre class="wf-pre">${esc(x.text)}</pre></details>`;
+  const running = !x.done; const took = x.done ? fmtElapsed(Math.max(0, x.done - x.ts) * 1000) : '';
+  const title = x.text.replace(new RegExp('^' + (x.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ': '), '');
+  return `<details class="wf-step tool${x.error ? ' err' : ''}${running && live ? ' now' : ''}" data-i="${x.i}"${open ? ' open' : ''}><summary><span class="wf-t dim">${esc(when)}</span><span class="wf-ic">${esc(BG_ICONS[x.name] || '•')}</span><b class="wf-name">${esc(x.name || 'tool')}</b><span class="wf-title">${esc(title.split('\n')[0])}</span><span class="wf-took">${running ? (live ? '<span class="wf-live">working</span>' : '') : x.error ? '✗ ' + esc(took) : esc(took)}</span></summary>
+    <div class="wf-body"><div class="label-h">input</div><pre class="wf-pre">${esc(x.detail || '')}</pre>${x.done ? `<div class="label-h">${x.error ? 'error' : 'result'}${x.size > 0 ? ` <span class="dim">· ${x.size.toLocaleString()} characters</span>` : ''}</div><pre class="wf-pre${x.error ? ' err' : ''}">${esc(x.result || '(empty)')}</pre>` : `<div class="help plain">${live ? 'waiting for this to come back…' : 'no result was written.'}</div>`}</div></details>`;
+}
+async function bgTaskDialog(sid, tid, inturn = false) {
+  const key = sid + ':' + tid;
+  const again = state.dialog === 'bgtask' && state.bgOpen === key && state.bgWf && state.bgWf.key === key;
+  const wf = again ? state.bgWf : { key, steps: [], prompt: '', open: new Set() };
+  const from = again ? (() => { const k = wf.steps.findIndex((x) => x.kind === 'tool' && !x.done); return k >= 0 ? k : wf.steps.length; })() : 0;
   let r;
-  try { r = await request('bg_task', { sid, task: tid }); } catch (e) { toast(e.message, 'err'); return; }
+  try { r = await request('bg_task', inturn ? { sid, tool: tid, from } : { sid, task: tid, from }); } catch (e) { if (!again) toast(e.message, 'err'); return; }
+  if (again && (state.dialog !== 'bgtask' || state.bgOpen !== key)) return;     // closed while asking
   const t = r.task || {}; const on = t.status === 'running';
   const when = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  const steps = (r.steps || []).map((x) => `<div class="bgs ${x.kind}"><span class="dim">${esc(when(x.ts))}</span> ${x.kind === 'tool' ? `<code>${esc(x.text)}</code>` : esc(x.text)}</div>`).join('');
-  const body = `<p class="help plain">${t.kind === 'agent' ? 'An agent' : 'A command'} Claude sent off in the background${(r.meta || {}).agentType ? ' (' + esc(r.meta.agentType) + ')' : ''}. ${on ? `Running for <b>${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>${t.steps ? `, ${t.steps} steps so far` : ''}; Claude reports back in the chat when it finishes.` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>
-    ${t.kind === 'agent' ? `<div class="label-h">latest steps</div><div class="bgsteps" id="bg-steps">${steps || '<div class="empty-line">nothing written yet.</div>'}</div>` : `${t.command ? `<code class="dim">${esc(t.command)}</code>` : ''}<pre class="joblog" id="bg-steps">${esc(r.output || '(no output yet)')}</pre>`}`;
-  const first = state.dialog !== 'bgtask' || state.bgOpen !== sid + ':' + tid;
-  if (first) openDialog(`<h2>${esc(t.description || tid)} <span class="help">${on ? 'running' : esc(t.status || '')}</span><span class="spacer"></span><button data-x="close">✕</button></h2><div class="body" id="bg-body-d">${body}</div>`, 'bgtask');
-  else { const b = $('#bg-body-d'); if (b) { const box = $('#bg-steps'); const atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 8; b.innerHTML = body; if (!atEnd) return; } }
-  state.bgOpen = sid + ':' + tid;
-  const box = $('#bg-steps'); if (box) box.scrollTop = box.scrollHeight;
-  if (first) $('#overlay .dialog').addEventListener('click', (e) => { if (e.target.closest('[data-x="close"]')) closeDialog(); });
+  if (t.kind === 'agent') { wf.steps.splice(r.from || 0, Infinity, ...(r.steps || [])); if (r.prompt != null && (r.from || 0) === 0) wf.prompt = r.prompt; }
+  state.bgWf = wf;
+  const tools = wf.steps.filter((x) => x.kind === 'tool'); const tally = {};
+  for (const x of tools) tally[x.name] = (tally[x.name] || 0) + 1;
+  const errs = tools.filter((x) => x.error).length;
+  const meta = r.meta || {};
+  const head = `<p class="help plain">${t.kind === 'agent' ? `An agent Claude sent off ${t.inturn ? 'inside its turn' : 'in the background'}` : 'A command Claude sent off in the background'}${meta.agentType ? ' (' + esc(meta.agentType) + ')' : ''}. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; ${t.inturn ? 'Claude carries on when it finishes.' : 'Claude reports back in the chat when it finishes.'}` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`;
+  let body;
+  if (t.kind === 'agent') {
+    const tallyHtml = Object.entries(tally).sort((a, b) => b[1] - a[1]).map(([n, c]) => `<span class="wf-tag">${esc(n)} ${c}</span>`).join('');
+    body = head + `<div class="wf-sum"><span><b>${tools.length}</b> tool call${tools.length === 1 ? '' : 's'}</span>${errs ? `<span class="err">${errs} failed</span>` : ''}${tallyHtml}<span class="spacer"></span><button data-x="wf-all" title="open or close every step">${wf.allOpen ? 'collapse all' : 'expand all'}</button></div>
+      ${wf.prompt ? `<details class="wf-prompt"${wf.open.has('p') ? ' open' : ''} data-i="p"><summary>what it was asked <span class="dim">· ${wf.prompt.length.toLocaleString()} characters</span></summary><div class="md">${renderMarkdown(wf.prompt)}</div></details>` : ''}
+      <div class="label-h">workflow <span class="dim">· every step, oldest first; open one for its input and what came back</span></div>
+      <div class="wf" id="bg-steps">${wf.steps.map((x) => bgStepHtml(x, wf.allOpen || wf.open.has(String(x.i)), on)).join('') || '<div class="empty-line">nothing written yet.</div>'}${on ? '<div class="wf-step tail"><span class="spin">◐</span> still working</div>' : ''}</div>`;
+  } else body = head + `${t.command ? `<code class="dim">${esc(t.command)}</code>` : ''}<pre class="joblog" id="bg-steps">${esc(r.output || '(no output yet)')}</pre>`;
+  let d;
+  if (!again) {
+    d = openDialog(`<h2>${esc(t.description || tid)} <span class="help">${on ? 'running' : esc(t.status || '')}</span><span class="spacer"></span><button data-x="close">✕</button></h2><div class="body" id="bg-body-d">${body}</div>`, 'bgtask');
+    d.classList.add('wide', 'bgtask-d');
+    d.addEventListener('click', (e) => {
+      const x = e.target.closest('[data-x]'); if (!x) return;
+      if (x.dataset.x === 'close') closeDialog();
+      else if (x.dataset.x === 'wf-all') { const w = state.bgWf; w.allOpen = !w.allOpen; w.open.clear(); for (const el of $$('#bg-steps details.wf-step')) el.open = w.allOpen; x.textContent = w.allOpen ? 'collapse all' : 'expand all'; }
+    });
+    d.addEventListener('toggle', (e) => { const el = e.target; if (!el.matches || !el.matches('details[data-i]')) return; const w = state.bgWf; if (!w) return; if (el.open) w.open.add(el.dataset.i); else w.open.delete(el.dataset.i); }, true);
+  } else {
+    const box = $('#bg-steps'); const atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 8; const top = box ? box.scrollTop : 0;
+    const b = $('#bg-body-d'); if (b) b.innerHTML = body;
+    const nb = $('#bg-steps'); if (nb) nb.scrollTop = atEnd ? nb.scrollHeight : top;
+  }
+  state.bgOpen = key;
+  if (!again) { const box = $('#bg-steps'); if (box) box.scrollTop = box.scrollHeight; }
   clearTimeout(state._bgTimer);
-  if (on) state._bgTimer = setTimeout(() => { if (state.dialog === 'bgtask' && state.bgOpen === sid + ':' + tid) bgTaskDialog(sid, tid); }, 3000);
+  if (on) state._bgTimer = setTimeout(() => { if (state.dialog === 'bgtask' && state.bgOpen === key) bgTaskDialog(sid, tid, inturn); }, 3000);
 }
 document.addEventListener('click', (e) => { const c = e.target.closest('.chip[data-bgtask]'); if (!c) return; const pane = c.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); bgTaskDialog(sid, c.dataset.bgtask); } }, true);
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (!b) return; const pane = b.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); jobDialog(sid, Number(b.dataset.job)); } }, true);
@@ -3873,8 +3923,8 @@ function renderBackgroundView() {
     const cur = doing.length ? doing[doing.length - 1] : null;
     const bgs = s.bg_tasks || []; const bgr = bgRunning(s); subs += bgr.length;
     const what = s.status === 'waiting' ? '<i>waiting for your answer</i>' : !busy(s) ? `<i>turn over · ${bgr.length} left running in the background; Claude reports back here when they finish</i>` : cur ? `<code>${esc(cur.description || cur.name)}</code>` : '<i>thinking</i>';
-    const bgLine = (t) => { const on = t.status === 'running'; return `<button class="sub bgt${on ? '' : ' done'}" data-bgtask="${esc(t.id)}" title="see what it is doing">⤷ ${t.kind === 'agent' ? 'agent' : 'command'}: ${esc(t.description || t.id)} · ${on ? el(t.since) : esc(t.status === 'completed' ? '✓ done' : '✗ ' + t.status)}${on && t.steps ? ` · ${t.steps} step${t.steps === 1 ? '' : 's'}` : ''}${on && t.doing ? `<span class="now">${esc(t.doing.split('\n')[0].slice(0, 140))}</span>` : ''}</button>`; };
-    return `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}${s.active_model ? ' · ' + esc(s.active_model) : ''}</div></td><td class="what">${what}${tasks.length || bgs.length ? '<div class="subs">' + tasks.map((t) => `<div class="sub">⤷ agent: ${esc((t.description || 'Task').replace(/^Task: /, '') || 'subagent')} · ${el(t.since)}</div>`).join('') + bgs.map(bgLine).join('') + '</div>' : ''}</td><td class="num">${el(startOf(s))}</td><td class="act">${busy(s) ? `<button data-interrupt="${s.id}" title="interrupt this turn (esc)">■</button>` : ''}</td></tr>`;
+    const bgLine = (t) => { const on = t.status === 'running'; return `<button class="sub bgt${on ? '' : ' done'}" data-bgtask="${esc(t.id)}" title="see its whole workflow">⤷ ${t.kind === 'agent' ? 'agent' : 'command'}: ${esc(t.description || t.id)} · ${on ? el(t.since) : esc(t.status === 'completed' ? '✓ done' : '✗ ' + t.status)}${on && t.steps ? ` · ${t.steps} step${t.steps === 1 ? '' : 's'}` : ''}${on && t.doing ? `<span class="now">${esc(t.doing.split('\n')[0].slice(0, 140))}</span>` : ''}</button>`; };
+    return `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}${s.active_model ? ' · ' + esc(s.active_model) : ''}</div></td><td class="what">${what}${tasks.length || bgs.length ? '<div class="subs">' + tasks.map((t) => `<button class="sub bgt" data-bgtask="${esc(t.id)}" data-inturn="1" title="see its whole workflow">⤷ agent: ${esc((t.description || 'Task').replace(/^Task: /, '') || 'subagent')} · ${el(t.since)}</button>`).join('') + bgs.map(bgLine).join('') + '</div>' : ''}</td><td class="num">${el(startOf(s))}</td><td class="act">${busy(s) ? `<button data-interrupt="${s.id}" title="interrupt this turn (esc)">■</button>` : ''}</td></tr>`;
   });
   const jobs = [];
   for (const s of live) for (const j of (s.jobs || [])) jobs.push({ s, j });
@@ -3899,7 +3949,7 @@ function tickBackground() {
 setInterval(tickBackground, 1000);
 $('#bg-body').addEventListener('click', async (e) => {
   const o = e.target.closest('[data-open-session]'); if (o) { assignPane(state.layout.focus, o.dataset.openSession); setView('chat'); return; }
-  const bt = e.target.closest('[data-bgtask]'); if (bt) { bgTaskDialog(bt.closest('[data-sid]').dataset.sid, bt.dataset.bgtask); return; }
+  const bt = e.target.closest('[data-bgtask]'); if (bt) { bgTaskDialog(bt.closest('[data-sid]').dataset.sid, bt.dataset.bgtask, !!bt.dataset.inturn); return; }
   const it = e.target.closest('[data-interrupt]'); if (it) { try { await request('interrupt', { sid: it.dataset.interrupt }); toast('interrupting', 'warn'); } catch (err) { toast(err.message, 'err'); } return; }
   const sj = e.target.closest('[data-stop-job]'); if (sj) { const sid = sj.closest('[data-sid]').dataset.sid; try { await request('job_stop', { sid, job: Number(sj.dataset.stopJob) }); toast('stopping job ' + sj.dataset.stopJob, 'warn'); } catch (err) { toast(err.message, 'err'); } }
   // [data-job] (output) is handled by the global job button handler: the row carries data-sid

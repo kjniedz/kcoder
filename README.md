@@ -423,8 +423,12 @@ anything runs and clicks through; `/background` and the palette open it too.
 Agents and commands Claude Code sends off in the background (run in the
 background, so its turn ends while they work) are listed too: under their
 session with how long they have run, how many steps they have taken and the
-one they are on, read from Claude Code's own transcripts; click one for its
-latest steps (or a command's output), live while it runs. The session stays
+one they are on, read from Claude Code's own transcripts. Click one (or an
+agent working inside a turn) for its whole workflow: what it was asked, every
+note it wrote and every tool call it made, oldest first, with a count per
+tool; open a step for its input and what came back (long results are cut in
+the middle), or expand them all. It stays live while the agent runs, the step
+it is waiting on marked. A command shows its output instead. The session stays
 yellow ("2 IN THE BACKGROUND") with a chip per agent until they finish, and a
 finished one shows as done for an hour.
 

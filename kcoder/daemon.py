@@ -2833,17 +2833,36 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
     if t == "job_list":
         return {"jobs": jobsmod.jobs_info(session)}
     if t == "bg_task":
-        # one agent (or backgrounded command) Claude Code left running: its latest steps, or its output
+        # an agent Claude Code sent off (in the background, or inside the turn: tool=<its Task call id>)
+        # or a backgrounded command: the agent's whole workflow from step `from` on, or the command's output
         tid = str(req.get("task") or "")
-        task = session.bg.tasks.get(tid)
-        if task is None:
+        tool = str(req.get("tool") or "")
+        task = session.bg.tasks.get(tid) if tid else None
+        if tool:
+            path = await asyncio.get_running_loop().run_in_executor(None, session.bg.agent_for_tool, tool)
+            if not path:
+                raise RequestError("this agent has not written anything yet")
+            open_call = next((d for d in session.engine.open_tools.values() if d.get("id") == tool), None)
+            meta = bgmod.agent_meta(session.bg, "", path)
+            view = {"id": tool, "kind": "agent", "description": meta.get("description") or (open_call or {}).get("description") or "agent",
+                    "status": "running" if open_call else "completed", "since": (open_call or {}).get("since"), "inturn": True}
+        elif task is None:
             raise RequestError("no such background task in this session")
-        view = next((v for v in session.bg.view() if v["id"] == tid), None) or {k: task.get(k) for k in ("id", "kind", "description", "status", "since", "ended", "summary")}
+        else:
+            view = next((v for v in session.bg.view() if v["id"] == tid), None) or {k: task.get(k) for k in ("id", "kind", "description", "status", "since", "ended", "summary")}
+            path = session.bg.agent_path(tid) if task["kind"] == "agent" else None
+            meta = bgmod.agent_meta(session.bg, tid) if path else {}
         out = {"task": view}
-        if task["kind"] == "agent":
-            path = session.bg.agent_path(tid)
-            out["steps"] = await asyncio.get_running_loop().run_in_executor(None, bgmod.agent_steps, path, 40) if path else []
-            out["meta"] = bgmod.agent_meta(session.bg, tid)
+        if view.get("kind") == "agent":
+            out["meta"] = meta
+            frm = max(0, int(req.get("from") or 0))
+            if path:
+                wf = await asyncio.get_running_loop().run_in_executor(None, bgmod.agent_workflow, path)
+                steps = wf["steps"]
+                out.update(total=len(steps), tools=sum(1 for x in steps if x["kind"] == "tool"), steps=steps[frm:], **({"prompt": wf["prompt"]} if frm == 0 else {}))
+            else:
+                out.update(total=0, tools=0, steps=[], prompt="")
+            out["from"] = frm
         else:
             out["output"] = bgmod.command_output(task.get("output_file"))
         return out

@@ -175,6 +175,21 @@ class Tracker:
         p = os.path.join(self.path[:-len(".jsonl")], "subagents", f"agent-{tid}.jsonl")
         return p if os.path.exists(p) else None
 
+    def agent_for_tool(self, tool_use_id: str) -> str | None:
+        """The transcript of the agent a Task/Agent call started (one that runs inside the turn too):
+        its .meta.json names the call's toolUseId."""
+        if not self.path or not tool_use_id:
+            return None
+        for meta in glob.glob(os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-*.meta.json")):
+            try:
+                with open(meta, encoding="utf-8") as f:
+                    if json.load(f).get("toolUseId") == tool_use_id:
+                        p = meta[:-len(".meta.json")] + ".jsonl"
+                        return p if os.path.exists(p) else None
+            except (OSError, ValueError):
+                continue
+        return None
+
     def _agent_now(self, t: dict) -> None:
         p = self.agent_path(t["id"])
         if not p:
@@ -258,8 +273,8 @@ def agent_steps(path: str, limit: int = 20) -> list:
     return steps[-limit:]
 
 
-def agent_meta(tracker: Tracker, tid: str) -> dict:
-    p = tracker.agent_path(tid)
+def agent_meta(tracker: Tracker, tid: str, path: str | None = None) -> dict:
+    p = path or tracker.agent_path(tid)
     if not p:
         return {}
     try:
@@ -267,6 +282,120 @@ def agent_meta(tracker: Tracker, tid: str) -> dict:
             return json.load(f)
     except (OSError, ValueError):
         return {}
+
+
+# ---- an agent's whole workflow ----------------------------------------------------
+
+DETAIL_CHARS = 4000          # a tool call's input, shown when its step is opened
+RESULT_CHARS = 3000          # ... and what came back
+_workflows: dict = {}        # transcript path -> {"off", "prompt", "steps", "by_id"}
+
+
+def _clip_mid(text: str, n: int) -> str:
+    """Long text cut in the middle, so its start and its end both show."""
+    if len(text) <= n:
+        return text
+    head = n * 2 // 3
+    return text[:head] + f"\n… {len(text) - n:,} characters left out …\n" + text[-(n - head):]
+
+
+def _result_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    parts = []
+    for x in content or []:
+        if not isinstance(x, dict):
+            continue
+        if x.get("type") == "text":
+            parts.append(x.get("text") or "")
+        elif x.get("type") == "image":
+            parts.append("[image]")
+        else:
+            parts.append(f"[{x.get('type')}]")
+    return "\n".join(parts)
+
+
+def _detail(name: str, inp: dict) -> str:
+    """A tool call's input as a person would read it."""
+    inp = inp or {}
+    if name == "Bash":
+        return inp.get("command") or ""
+    if name == "Edit":
+        return f"{inp.get('file_path', '')}\n--- old\n{inp.get('old_string', '')}\n+++ new\n{inp.get('new_string', '')}"
+    if name == "MultiEdit":
+        return inp.get("file_path", "") + "".join(f"\n--- old\n{e.get('old_string', '')}\n+++ new\n{e.get('new_string', '')}" for e in inp.get("edits") or [] if isinstance(e, dict))
+    if name == "Write":
+        return f"{inp.get('file_path', '')}\n{inp.get('content', '')}"
+    if name in ("Task", "Agent"):
+        return inp.get("prompt") or ""
+    if name == "WebFetch":
+        return f"{inp.get('url', '')}\n{inp.get('prompt', '')}".strip()
+    if name == "TodoWrite":
+        mark = {"completed": "[x]", "in_progress": "[~]"}
+        return "\n".join(f"{mark.get(t.get('status'), '[ ]')} {t.get('content', '')}" for t in inp.get("todos") or [] if isinstance(t, dict))
+    return json.dumps(inp, indent=1, ensure_ascii=False)
+
+
+def agent_workflow(path: str) -> dict:
+    """Everything an agent has done, oldest first: the prompt it was given, then every note it wrote,
+    every tool call with its input and what came back. Read on from where the last read stopped."""
+    wf = _workflows.get(path)
+    if wf is None:
+        if len(_workflows) > 24:
+            _workflows.pop(next(iter(_workflows)))
+        wf = _workflows[path] = {"off": 0, "prompt": "", "steps": [], "by_id": {}}
+    try:
+        if os.path.getsize(path) < wf["off"]:
+            wf.update(off=0, prompt="", steps=[], by_id={})
+        with open(path, "rb") as f:
+            f.seek(wf["off"])
+            data = f.read()
+    except OSError:
+        return wf
+    end = data.rfind(b"\n")
+    if end < 0:
+        return wf
+    wf["off"] += end + 1
+    steps = wf["steps"]
+    for raw in data[: end + 1].splitlines():
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        ts = _ts(row.get("timestamp"))
+        content = _content(row)
+        if row.get("type") == "user":
+            if isinstance(content, str):
+                if not wf["prompt"] and not steps:
+                    wf["prompt"] = _clip_mid(content, 12000)
+                continue
+            for b in content or []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_result":
+                    i = wf["by_id"].pop(b.get("tool_use_id"), None)
+                    if i is None:
+                        continue
+                    text = _result_text(b.get("content"))
+                    steps[i].update(done=ts, error=bool(b.get("is_error")), size=len(text), result=_clip_mid(text, RESULT_CHARS))
+                elif b.get("type") == "text" and not wf["prompt"] and not steps:
+                    wf["prompt"] = _clip_mid(b.get("text") or "", 12000)
+        elif row.get("type") == "assistant":
+            for b in content or []:
+                if not isinstance(b, dict):
+                    continue
+                kind = b.get("type")
+                if kind == "tool_use":
+                    name = b.get("name") or "tool"
+                    inp = b.get("input") or {}
+                    wf["by_id"][b.get("id")] = len(steps)
+                    steps.append({"i": len(steps), "ts": ts, "kind": "tool", "name": name,
+                                  "text": describe_claude_tool(name, inp)[:300], "detail": _clip_mid(_detail(name, inp), DETAIL_CHARS)})
+                elif kind == "text" and (b.get("text") or "").strip():
+                    steps.append({"i": len(steps), "ts": ts, "kind": "text", "text": b["text"].strip()[:8000]})
+                elif kind == "thinking" and (b.get("thinking") or "").strip():
+                    steps.append({"i": len(steps), "ts": ts, "kind": "thinking", "text": _clip_mid(b["thinking"].strip(), DETAIL_CHARS)})
+    return wf
 
 
 def command_output(path: str | None, limit: int = 16 * 1024) -> str:

@@ -1230,3 +1230,42 @@ html[data-phone] .sk-row { grid-template-columns: 1fr; } html[data-phone] .sk-ac
 .handoffs details.handoff > summary { cursor: pointer; font-size: 12px; }
 .handoffs details.handoff .row { margin: 6px 0; gap: 6px; }
 .handoffs details.handoff .md { font-size: 12px; word-break: break-word; }
+/* an agent's whole workflow (bgTaskDialog) */
+.bgtask-d .body { gap: 8px; }
+.wf-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.wf-sum .spacer { flex: 1; }
+.wf-sum .err { color: var(--red); }
+.wf-sum button { padding: 1px 8px; font-size: 11px; }
+.wf-tag { background: var(--bg-3); border-radius: 3px; padding: 1px 6px; font-size: 11px; color: var(--fg-dim); }
+.wf-prompt { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+.wf-prompt > summary { cursor: pointer; color: var(--accent-text); }
+.wf-prompt .md { max-height: 40vh; overflow: auto; word-break: break-word; margin-top: 6px; }
+.wf { max-height: 62vh; overflow: auto; font-size: 12px; border-top: 1px solid var(--line); }
+.wf-step { border-bottom: 1px solid var(--line); }
+.wf-step > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; padding: 4px 2px; min-width: 0; }
+.wf-step > summary::-webkit-details-marker { display: none; }
+.wf-step > summary:hover { background: var(--bg-3); }
+.wf-step[open] > summary { background: var(--bg-3); }
+.wf-t { flex: none; font-size: 11px; width: 74px; }
+.wf-ic { flex: none; width: 14px; text-align: center; color: var(--fg-dim); }
+.wf-name { flex: none; font-weight: 700; }
+.wf-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-family: var(--mono, monospace); font-size: 11px; }
+.wf-took { flex: none; font-size: 11px; color: var(--fg-dim); }
+.wf-step.err .wf-took, .wf-step.err .wf-name { color: var(--red); }
+.wf-step.now { box-shadow: inset 2px 0 0 var(--accent); }
+.wf-live { color: var(--accent-text); }
+.wf-body { padding: 4px 8px 8px 24px; display: flex; flex-direction: column; gap: 4px; }
+.wf-pre { margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 11px; }
+.wf-pre.err { border-color: var(--red); }
+.wf-step.note { display: flex; gap: 8px; padding: 6px 2px; }
+.wf-step.note .wf-note { flex: 1; min-width: 0; word-break: break-word; color: var(--fg); }
+.wf-step.note .wf-note > :first-child { margin-top: 0; }
+.wf-step.note .wf-note > :last-child { margin-bottom: 0; }
+.wf-step.think > summary i { color: var(--fg-dim); }
+.wf-step.tail { padding: 6px 2px; color: var(--accent-text); border-bottom: none; }
+html[data-phone] .wf-t { width: auto; }
+html[data-phone] .wf-step > summary { flex-wrap: wrap; row-gap: 0; }
+html[data-phone] .wf-title { flex-basis: 100%; padding-left: 22px; }
+html[data-phone] .wf-body { padding-left: 4px; }
+html[data-phone] .wf-took { order: 1; margin-left: auto; }
+html[data-phone] .wf-title { order: 2; }

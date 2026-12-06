@@ -389,7 +389,7 @@ def main() -> int:
                     if bg and bg[0].get("status") == "completed":
                         done = bg[0]
                         break
-                check("its steps can be read and it shows as done once Claude Code is notified", steps and "WebSearch" in steps[-1].get("text", "") and done.get("summary") == "Agent finished",
+                check("its workflow can be read and it shows as done once Claude Code is notified", steps and "WebSearch" in steps[-1].get("text", "") and steps[-1].get("kind") == "tool" and "detail" in steps[-1] and done.get("summary") == "Agent finished",
                       json.dumps([steps, snap.get("bg_tasks")])[:300])
                 mode(report={"after": 2, "text": "the agent is back: 4 parks confirmed"})
                 req("send", sid=sid5, text="thanks")
