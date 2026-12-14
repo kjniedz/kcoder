@@ -625,13 +625,17 @@ def _save_limits(data: dict) -> None:
     os.replace(tmp, paths.PLAN_LIMITS_PATH)
 
 
-def plan_limits() -> dict:
-    """{scope: {until, limit, label, reason}} for limits that have not reset yet."""
+def plan_limits(email: str | None = None) -> dict:
+    """{scope: {until, limit, label, reason, email}} for limits that have not reset yet. With email
+    (the account Claude Code is signed in to), a limit reached on another account is left out:
+    signing in to a different Claude account must not stay blocked by the old account's limit."""
     now = time.time()
     data = _load_limits()
     live = {k: v for k, v in data.items() if float(v.get("until") or 0) > now}
     if live != data:
         _save_limits(live)
+    if email:
+        live = {k: v for k, v in live.items() if not v.get("email") or str(v["email"]).lower() == email.lower()}
     return live
 
 
@@ -641,7 +645,8 @@ def clear_plan_limits() -> None:
 
 def _block(scope: str, until: float, limit: str | None, reason: str) -> None:
     data = plan_limits()
-    data[scope] = {"until": until, "limit": limit, "label": _LIMIT_LABEL.get(limit or "", "plan limit"), "reason": reason[:300]}
+    data[scope] = {"until": until, "limit": limit, "label": _LIMIT_LABEL.get(limit or "", "plan limit"), "reason": reason[:300],
+                   "email": claude_auth().get("email")}
     _save_limits(data)
 
 
@@ -681,8 +686,8 @@ def plan_usage() -> list:
     return sorted(out, key=lambda r: order.get(r["limit"], 9))
 
 
-def plan_block_for(model: str | None) -> dict | None:
-    lim = plan_limits()
+def plan_block_for(model: str | None, email: str | None = None) -> dict | None:
+    lim = plan_limits(email or claude_auth().get("email"))
     fam = model_family(model)
     return lim.get("all") or (None if fam == "default" else lim.get(fam))
 
@@ -908,12 +913,13 @@ class ClaudeCodeBackend:
     def run_turn(self, messages: list, model: str, system: str, hooks) -> None:
         from .engine import Interrupted
 
-        blocked = plan_block_for(model)
+        auth = claude_auth(refresh=True)   # ~0.2s; a stale "on plan" must never let a turn through
+        blocked = plan_block_for(model, auth.get("email"))   # a limit counts only for the account that reached it
         if blocked:
-            scope = "all" if plan_limits().get("all") else model_family(model)
+            scope = "all" if plan_limits(auth.get("email")).get("all") else model_family(model)
             raise PlanLimitReached(plan_limit_message(scope, blocked.get("limit"), blocked.get("until"), credits=False, model=model),
                                    resets_at=blocked.get("until"), scope=scope, limit=blocked.get("limit"))
-        reason = not_on_plan_reason(claude_auth(refresh=True))   # ~0.2s; a stale "on plan" must never let a turn through
+        reason = not_on_plan_reason(auth)
         if reason:
             raise NotOnPlan(reason)
 

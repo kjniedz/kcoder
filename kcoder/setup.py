@@ -27,7 +27,7 @@ def claude_status() -> dict:
     info = _prov.claude_auth(refresh=True)
     info["path"] = claude_path()
     info["problem"] = _prov.not_on_plan_reason(info)
-    info["limits"] = [{"scope": k, **v} for k, v in _prov.plan_limits().items()]
+    info["limits"] = [{"scope": k, **v} for k, v in _prov.plan_limits(info.get("email")).items()]
     info["usage"] = _prov.plan_usage()
     return info
 
@@ -242,6 +242,7 @@ class _ClaudeLogin:
             path = claude_path()
             if not path:
                 return {"error": "Claude Code is not installed"}
+            self.limits_cleared = False
             env = _prov._claude_env()
             for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
                 env.pop(k, None)
@@ -384,4 +385,9 @@ def claude_login(action: str = "status", code: str = "") -> dict:
         return _login.send_code(code)
     if action == "cancel":
         return _login.cancel()
-    return _login.status()
+    st = _login.status()
+    if st.get("signed_in") and not getattr(_login, "limits_cleared", False):
+        _login.limits_cleared = True     # a fresh sign-in (maybe another account): the next turn checks the limit again
+        _prov.forget_claude_auth()
+        _prov.clear_plan_limits()
+    return st

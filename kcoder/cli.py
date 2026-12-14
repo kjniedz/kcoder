@@ -1210,6 +1210,8 @@ def cmd_login(args) -> int:
     env = providers._claude_env()
     code = subprocess.call([path, "auth", "login", "--claudeai"], env=env)
     providers.forget_claude_auth()
+    if code == 0:
+        providers.clear_plan_limits()    # maybe another account now: the next turn checks the limit again
     st = setup.claude_status()
     _print_plan(st)
     return 0 if code == 0 and st["on_plan"] else 1
