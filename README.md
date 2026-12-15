@@ -762,10 +762,14 @@ exactly as it does in the terminal (the plan's default, or the `model` in
 your own Claude Code settings) and keeps its own plan management, such as
 moving to Sonnet partway through a Max window. The pane shows which model it
 picked ("default → opus-4-8") and the usage log records that name. To
-switch, type **/model** in a chat (or pick "Model" in the pane's ⋯ menu, or
-"switch model" in the palette): a list of every provider's models, with the
-current one marked, a filter as you type and Enter to pick; `/model sonnet`
-or `/model deepseek/deepseek-chat` switch without the list, and
+switch, type **/model** in a chat: the list of every provider's models opens
+right above the message box, with the current one marked. Click one (or tap
+it on a phone), or move with the arrow keys and press Enter; typing after
+`/model` narrows the list, so `/model sonnet` and Enter still works, and a
+name that is not in the list (`/model deepseek/deepseek-chat`) is used as
+typed. `/trust` and `/panes` list their choices the same way. "Model" in the
+pane's ⋯ menu and "switch model" in the palette open the same list as a
+dialog.
 `/model default` goes back to the plan's choice. A pinned model (`opus`,
 `sonnet`, `haiku`, `fable`) never steps down, so it uses more of a plan than
 default does; it stays pinned, across kcoderd restarts too, until you switch

@@ -12,8 +12,8 @@ const BANNER = [
 
 const SLASH = [
   ['/help', 'show commands'], ['/clear', 'reset conversation history'], ['/cd', 'change working directory'],
-  ['/model', 'switch this session\'s model (opus, sonnet, haiku, default, other providers)'], ['/provider', 'same picker as /model'],
-  ['/trust', 'auto | write | read | none | dry'], ['/auto', 'toggle auto-approve'],
+  ['/model', 'switch this session\'s model: pick from the list (or type a name)'], ['/provider', 'same list as /model'],
+  ['/trust', 'how much to ask before acting: pick from the list'], ['/auto', 'toggle auto-approve'],
   ['/title', 'set the chat title'], ['/name', 'rename the session'], ['/queue', 'add a follow-up task'],
   ['/fork', 'fork this chat'], ['/compact', 'summarise history to free context'], ['/export', 'download as markdown'], ['/recap', 'where we left off (/recap new rewrites it)'],
   ['/archive', 'archive this chat'], ['/shell', 'toggle the shell pane'], ['/grid', 'sessions: the grid'],
@@ -1767,6 +1767,21 @@ function updateMenu(comp) {
   const before = ta.value.slice(0, ta.selectionStart);
   const slash = before.match(/^(\/[a-z]*)$/);
   const at = before.match(/(?:^|\s)@([^\s@]*)$/);
+  // a command that takes one of a few values lists them, so they can be clicked instead of typed
+  const argm = ta.selectionStart === ta.value.length ? ta.value.match(/^\/(model|provider|trust|panes) ([^\n]*)$/) : null;
+  if (argm) {
+    comp.menuKind = 'arg';
+    comp.menuItems = argMenuItems(comp, argm[1], argm[2].trim().toLowerCase());
+    comp.menuSel = Math.max(0, comp.menuItems.findIndex((it) => it.best));
+    if (!argm[2].trim()) comp.menuSel = Math.max(0, comp.menuItems.findIndex((it) => it.cur));
+    renderMenu(comp);
+    // the model list and its limit notes may be old: read them again as the list opens (at most every 15 s)
+    if (argm[1] !== 'trust' && argm[1] !== 'panes' && Date.now() - (state.argMenuAt || 0) > 15000) {
+      state.argMenuAt = Date.now();
+      refreshProviders().then(() => { if (document.activeElement === ta && /^\/(model|provider) /.test(ta.value)) updateMenu(comp); });
+    }
+    return;
+  }
   if (slash) {
     comp.menuKind = 'slash';
     comp.menuItems = SLASH.filter(([c]) => c.startsWith(slash[1])).map(([c, d]) => ({ text: c + ' ', label: c, meta: d, replace: slash[1].length }));
@@ -1784,15 +1799,31 @@ function updateMenu(comp) {
   }
   hideMenu(comp);
 }
+const TRUST_ARGS = [['auto', 'never ask'], ['write', 'ask before shell commands'], ['read', 'ask before writes and shell commands'], ['none', 'ask for everything'], ['dry', 'dry run: plan, change nothing']];
+function argMenuItems(comp, cmd, q) {
+  const s = state.sessions.get(comp.sid) || {};
+  const words = q.split(/\s+/).filter(Boolean);
+  const hit = (text) => words.every((w) => text.toLowerCase().includes(w));
+  const act = (fn) => async () => { try { await fn(); } catch (e) { toast(e.message, 'err'); } };
+  if (cmd === 'trust') return TRUST_ARGS.filter(([v, d]) => hit(v + ' ' + d)).map(([v, d]) => ({ label: v, meta: v === s.trust ? d + ' · current' : d, cur: v === s.trust, best: v === q, run: act(() => request('set', { sid: comp.sid, trust: v })) }));
+  if (cmd === 'panes') return isPhone() ? [] : ['1', '2', '3', '4'].filter((n) => hit(n)).map((n) => ({ label: n, meta: n === '1' ? 'one pane' : n + ' panes side by side', run: () => setLayout(n) }));
+  const rows = modelRows(comp.sid).filter((r) => hit(r.label + ' ' + r.pid + ' ' + r.model + ' ' + r.meta));
+  const rank = (r) => { const m = (r.model || '').toLowerCase(); return !q ? 3 : m === q ? 0 : m.startsWith(q) ? 1 : m.includes(q) ? 2 : 3; };
+  const top = rows.reduce((b, r) => Math.min(b, rank(r)), 3);
+  let marked = false;
+  return rows.map((r) => { const best = !marked && top < 3 && rank(r) === top; if (best) marked = true; return { group: r.label, label: r.meta, meta: r.cur ? 'current' : '', cur: r.cur, off: r.off, best, run: act(() => switchModel(comp.sid, r.pid, r.model)) }; });
+}
 function renderMenu(comp) {
   if (!comp.menuItems.length) { hideMenu(comp); return; }
   comp.menu.hidden = false;
-  comp.menu.innerHTML = comp.menuItems.slice(0, 40).map((it, i) => `<div class="item${i === comp.menuSel ? ' sel' : ''}" data-i="${i}"><span>${esc(it.label)}</span><span class="meta">${esc(it.meta)}</span></div>`).join('');
+  let group = null;
+  comp.menu.innerHTML = comp.menuItems.slice(0, 60).map((it, i) => { const head = it.group && it.group !== group ? `<div class="group-h">${esc(it.group)}</div>` : ''; group = it.group || group; return head + `<div class="item${i === comp.menuSel ? ' sel' : ''}${it.off ? ' off' : ''}" data-i="${i}"><span>${esc(it.label)}</span><span class="meta">${esc(it.meta)}</span></div>`; }).join('');
   const sel = $('.item.sel', comp.menu); if (sel) sel.scrollIntoView({ block: 'nearest' });
 }
 function hideMenu(comp) { comp.menu.hidden = true; comp.menuKind = null; comp.menuItems = []; }
 function applyMenu(comp) {
   const it = comp.menuItems[comp.menuSel]; if (!it) { hideMenu(comp); return; }
+  if (it.run) { resetComposer(comp); it.run(); return; }
   const ta = comp.ta; const pos = ta.selectionStart;
   ta.value = ta.value.slice(0, pos - it.replace) + it.text + ta.value.slice(pos);
   ta.selectionStart = ta.selectionEnd = pos - it.replace + it.text.length;
@@ -3011,9 +3042,7 @@ async function switchModel(sid, pid, model) {
   await request('set', { sid, provider: pid, model });
   toast(`${prov.label} · ${model}`, 'ok');
 }
-async function modelPicker(sid) {
-  if (!sid) { toast('open a session first', 'err'); return; }
-  await refreshProviders();
+function modelRows(sid) {
   const s = state.sessions.get(sid) || {};
   const rows = [];
   for (const p of state.providers || []) {
@@ -3021,6 +3050,13 @@ async function modelPicker(sid) {
     if (!p.configured) { rows.push({ pid: p.id, model: p.default_model, label: p.label, meta: 'not set up · connect', off: true }); continue; }
     for (const m of models) rows.push({ pid: p.id, model: m, label: p.label, meta: m === 'auto' ? `auto (${(p.tiers || {}).small || ''} / ${(p.tiers || {}).large || ''})` : m === 'default' && p.id === 'claude' ? 'default · the plan\'s own choice, as in the terminal' : claudeModelNote(p.id, m) ? `${m} · ${claudeModelNote(p.id, m)}` : m, cur: p.id === s.provider && m === s.model });
   }
+  return rows;
+}
+async function modelPicker(sid) {
+  if (!sid) { toast('open a session first', 'err'); return; }
+  await refreshProviders();
+  const s = state.sessions.get(sid) || {};
+  const rows = modelRows(sid);
   let sel = Math.max(0, rows.findIndex((r) => r.cur)), shown = rows;
   const d = openDialog(`<div class="palette"><input id="mp-in" placeholder="model or provider… (provider/model to type any model)"><div class="list" id="mp-list"></div></div>`, 'palette');
   const inp = $('#mp-in', d), list = $('#mp-list', d);
