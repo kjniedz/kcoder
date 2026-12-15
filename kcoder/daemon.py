@@ -1060,6 +1060,9 @@ class Manager:
             self._install_hooks(new.meta)
         new.meta["handed_off_from"] = {"sid": sid, "name": meta["name"], "tokens": old.engine.last_input_tokens}
         meta["handed_off_to"] = new.id          # messages sent here from now on go to the new session
+        moved = self.tasks.by_sid(sid)     # a task or scheduled run goes on in the new session and finishes there
+        if moved:
+            self.tasks.update(moved["id"], sid=new.id)
         old.engine.on_handoff = None
         new.meta["queue"] = list(meta.get("queue") or [])
         meta["queue"] = []
@@ -1166,6 +1169,8 @@ class Manager:
             self.broadcast_sessions()
 
     def finish_task(self, session: Session, result: str) -> None:
+        if result == "handoff":      # not an ending: the work carries on in the session it was handed to
+            return
         task = self.tasks.by_sid(session.id)
         if task is None:
             return
@@ -1417,9 +1422,10 @@ class Manager:
         task = queue.pop(0)
         session.meta["queue"] = queue
         text = task.get("text") if isinstance(task, dict) else str(task)
+        images = [p for p in (task.get("images") or []) if isinstance(p, str) and os.path.isfile(p)] if isinstance(task, dict) else []
         try:
-            self.record_user(session, text, [])
-            session.engine.send(text, [])
+            self.record_user(session, text, images)
+            session.engine.send(text, images)
             self._record(session, {"t": "queue", "ts": time.time(), "remaining": len(queue), "started": text[:200]})
         except EngineBusy:
             queue.insert(0, task)
@@ -2416,7 +2422,10 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             raise RequestError(f"daily spend cap of {pricing.fmt_usd(manager.daily_cap())} reached")
         if engine.busy:
             if req.get("queue_if_busy"):
-                session.meta.setdefault("queue", []).append({"text": text, "added": time.time()})
+                item = {"text": text, "added": time.time()}
+                if images:
+                    item["images"] = images      # saved under the session's uploads: they go with the follow-up
+                session.meta.setdefault("queue", []).append(item)
                 session.save_meta()
                 manager.broadcast_sessions()
                 return {"queued": True, "position": len(session.meta["queue"])}

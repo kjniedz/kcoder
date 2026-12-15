@@ -179,7 +179,8 @@ const RELAY = (() => { const m = location.pathname.match(/^(\/m\/([^/]+))\//); r
 // with a Mac that paired again under a new install) must not hand one Mac's key to the other
 const PKEY = RELAY ? `kcoder.key:${RELAY.install}` : 'kcoder.key', PTOK = RELAY ? `kcoder.token:${RELAY.install}` : 'kcoder.token';
 if (RELAY && !localStorage.getItem(PKEY) && localStorage.getItem('kcoder.key')) { localStorage.setItem(PKEY, localStorage.getItem('kcoder.key')); if (localStorage.getItem('kcoder.token')) localStorage.setItem(PTOK, localStorage.getItem('kcoder.token')); localStorage.removeItem('kcoder.key'); localStorage.removeItem('kcoder.token'); }   // paired before the keys were per Mac: they move to this one once
-const b64u = { enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), dec: (s) => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); } };
+// encoded in pieces: one String.fromCharCode call over a whole image (hundreds of kB) overflows the call stack
+const b64u = { enc: (buf) => { const u = new Uint8Array(buf); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }, dec: (s) => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); } };
 let phoneKey = null;
 async function phoneKeyImport() { const k = localStorage.getItem(PKEY); if (!k) return null; if (!phoneKey) phoneKey = await crypto.subtle.importKey('raw', b64u.dec(k), 'AES-GCM', false, ['encrypt', 'decrypt']); return phoneKey; }
 async function relayToken() { const k = localStorage.getItem(PKEY); if (!k) return ''; const raw = b64u.dec(k); const pre = new TextEncoder().encode('kcoder-relay-token'); const buf = new Uint8Array(pre.length + raw.length); buf.set(pre); buf.set(raw, pre.length); return b64u.enc(await crypto.subtle.digest('SHA-256', buf)); }
@@ -203,10 +204,10 @@ function phoneHomeScreen() {
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
 }
 // every frame to the daemon goes through here: plain on the Mac, sealed in order through the relay
-function wsSend(text) {
+function wsSend(text, id) {
   const ws = state.ws; if (!ws || ws.readyState !== 1) return;
   if (!RELAY) { ws.send(text); return; }
-  state.txq = (state.txq || Promise.resolve()).then(() => seal(text)).then((d) => { if (ws.readyState === 1) ws.send(d); }).catch(() => {});
+  state.txq = (state.txq || Promise.resolve()).then(() => seal(text)).then((d) => { if (ws.readyState === 1) ws.send(d); }).catch((err) => { const p = id != null && state.pending.get(id); if (p) { state.pending.delete(id); p.reject(new Error('could not send that to the Mac: ' + (err && err.message || err))); } });
 }
 
 async function connect() {
@@ -229,6 +230,8 @@ async function connect() {
     state.connected = false; if (!state.downSince) state.downSince = Date.now(); state.closeReason = e.code === 4404 ? 'offline' : e.code === 4401 ? 'key' : ''; setConn('off'); renderClaudeButton();
     for (const [, p] of state.pending) p.reject(new Error('disconnected'));
     state.pending.clear();
+    // what happens while disconnected is not replayed: each log stays on screen and is read again on reconnect
+    for (const [, st] of state.events) { st.loaded = false; st.partial = false; }
     if (e.code === 4410 && RELAY) { localStorage.removeItem(PKEY); localStorage.removeItem(PTOK); tokenGate('This Mac no longer shares with phones under this link (the phone was turned off or set up again on the Mac). Scan the new QR code.'); return; }
     if (e.code === 4401 && RELAY) { localStorage.removeItem(PKEY); tokenGate('The pairing changed on the Mac. Scan the new QR code from kcoder on the Mac.'); return; }
     if (e.code === 4401) { localStorage.removeItem(PTOK); tokenGate('That token was rejected.'); return; }
@@ -261,9 +264,21 @@ function request(type, fields = {}) {
     if (!state.ws || state.ws.readyState !== 1) return reject(new Error('kcoderd is not running (the app reconnects as soon as it starts)'));
     const id = state.reqId++;
     state.pending.set(id, { resolve, reject: (e) => { if (/unknown request type/.test(e.message)) restartForMismatch('the running kcoderd does not know ' + type); reject(e); } });
-    wsSend(JSON.stringify({ type, id, ...fields }));
+    wsSend(JSON.stringify({ type, id, ...fields }), id);
   });
 }
+// A socket can die without a close event (the phone slept, or moved from Wi-Fi to cellular): every
+// request would then wait for ever under a green dot. Coming back to the page, or back online, asks
+// the daemon for a ping; no answer in 6 s drops the socket, and the usual reconnect follows.
+function checkSocket() {
+  const ws = state.ws; if (!ws || ws.readyState !== 1 || state._sockCheck) return;
+  state._sockCheck = true;
+  let done = false;
+  const t = setTimeout(() => { if (done) return; done = true; state._sockCheck = false; if (state.ws !== ws) return; const oc = ws.onclose; ws.onclose = null; ws.onmessage = null; try { ws.close(); } catch {} if (oc) oc({ code: 1006 }); }, 6000);
+  request('ping').catch(() => {}).then(() => { done = true; state._sockCheck = false; clearTimeout(t); });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSocket(); });
+window.addEventListener('online', checkSocket);
 // app and daemon exchange versions on connect; when they differ (a new
 // version was installed under a running daemon) the app restarts the daemon
 // itself instead of surfacing protocol errors
@@ -322,7 +337,8 @@ async function onFrame(msg) {
 }
 
 async function onConnected() {
-  await request('attach', { sid: '*' });
+  const hello = await request('attach', { sid: '*' });
+  const liveIds = Array.isArray(hello.sessions) ? new Set(hello.sessions.map((x) => x.id)) : null;   // the sessions that are live right now
   await refreshProviders();
   try { state.config = (await request('config')).config; } catch {}
   loadSkills();
@@ -336,6 +352,11 @@ async function onConnected() {
   setTimeout(maybeMorningBrief, 1500);
   setTimeout(maybeWrapped, 4000);
   for (const sid of state.sessions.keys()) loadEvents(sid, 80);
+  // a pane slot (or the last open chat) left pointing at a chat that was archived since is emptied, not
+  // loaded: attaching to an archived chat resumes it, so it would come back to life on every start
+  const gone = (sid) => !!sid && !!liveIds && !liveIds.has(sid) && !state.sessions.has(sid);
+  state.layout.panes = state.layout.panes.map((sid) => (gone(sid) ? null : sid));
+  if (gone(state.sid)) { state.sid = null; localStorage.removeItem('kcoder.sid'); }
   for (const sid of state.layout.panes) if (sid) loadEvents(sid, -1);
   if (state.sid && !state.events.has(state.sid)) await loadEvents(state.sid, -1);
   syncSid();
@@ -416,8 +437,9 @@ function onEvent(sid, ev) {
   if (ev.t === 'job_output') { state.jobTails.set(sid + ':' + ev.id, ((state.jobTails.get(sid + ':' + ev.id) || '') + ev.delta).slice(-60000)); if (state.dialog === 'job' && state.jobOpen === sid + ':' + ev.id) renderJobDialogTail(); return; }
   if (ev.t === 'job') { if (state.dialog === 'job' && state.jobOpen === sid + ':' + ev.id) setTimeout(() => jobDialog(sid, ev.id), 200); }
   if (ev.t === 'handoff' && ev.to) {      // follow the work: every pane showing the old session shows the new one
+    const wasFocus = state.focus === sid, wasFull = document.documentElement.hasAttribute('data-phone-full');   // the grid's open chat (the phone's only chat view) follows too
     stashDraftsOf(sid, ev.to); restoreDraftsInto(ev.to);   // what is being typed follows too (the old session's panes are torn down or archived)
-    setTimeout(() => { state.layout.panes.forEach((p, i) => { if (p === sid) assignPane(i, ev.to); }); if (state.sid === sid) { state.sid = ev.to; localStorage.setItem('kcoder.sid', ev.to); } }, 300);   // the daemon's "handed off" notice is the toast
+    setTimeout(() => { state.layout.panes.forEach((p, i) => { if (p === sid) assignPane(i, ev.to); }); if (state.sid === sid) { state.sid = ev.to; localStorage.setItem('kcoder.sid', ev.to); } if (wasFocus && state.view === 'wall' && (!state.focus || state.focus === sid) && state.sessions.has(ev.to)) { focusPane(ev.to); if (wasFull && isPhone()) togglePhoneFull(true); } }, 300);   // the daemon's "handed off" notice is the toast
   }
   if (ev.t === 'turn_start') store.turn = { input: 0, output: 0 };
   if (ev.t === 'user') hideRecap(sid);
@@ -880,6 +902,7 @@ function renderWall() {
   wall.style.setProperty('--pane-min', n <= 2 ? '520px' : n <= 6 ? '400px' : n <= 9 ? '340px' : '300px');
   const seen = new Set();
   if (state.focus && !state.sessions.has(state.focus)) state.focus = null;
+  if (!state.focus && document.documentElement.hasAttribute('data-phone-full')) togglePhoneFull(false);   // the open chat went away (archived, handed off): the header and status bar come back
   wall.classList.toggle('focus', !!state.focus);
   list.forEach((s, i) => {
     seen.add(s.id);

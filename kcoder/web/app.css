@@ -1058,7 +1058,9 @@ html[data-phone] .banner.compact { display: none; } html[data-phone] .wordmark {
 html[data-phone] .omni, html[data-phone] #cond-tag { display: none; }
 html[data-phone] .phone-only { display: inline-block; }
 html[data-phone] #btn-search { margin-left: auto; font-size: 15px; line-height: 1; padding: 3px 7px; }
-html[data-phone] .views button { padding: 4px 7px; font-size: 12px; }
+html[data-phone] .views button { padding: 4px 5px; font-size: 12px; }
+html[data-phone] .views { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; } html[data-phone] .views::-webkit-scrollbar { display: none; }
+html[data-phone] .tools { flex-shrink: 0; }
 html[data-phone] .tools button { padding: 4px 7px; font-size: 12px; }
 html[data-phone] .sessions-bar { padding: 3px 8px; }
 html[data-phone] .layout-picker, html[data-phone] #btn-broadcast, html[data-phone] #sessions-hint { display: none; }

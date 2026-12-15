@@ -191,8 +191,7 @@ terminal** toggle that renders the same session as a plain transcript.
 The `$` button next to send (or "terminal here" in the palette)
 docks a real **shell** under the chat, in the session's folder, in a grid
 pane or a chat-view pane alike: the daemon's own pty through xterm.js, so
-there is no Terminal window to open; ✕ or `$` again closes it. Voice input is the microphone button and "voice input" in the
-palette.
+there is no Terminal window to open; ✕ or `$` again closes it. Voice input is "voice input" in the palette.
 **On a phone** (under 640 px wide, or the window squeezed that far) the
 app runs one column: the sessions grid is a list of cards (the name, the
 session's title on up to two lines, repo and branch, status and age), each
@@ -315,15 +314,14 @@ blocks. If the session's model cannot take images (DeepSeek, Qwen, GLM,
 MiniMax, most Kimi models) a warning sits under the thumbnails and the
 send asks first instead of failing quietly.
 
-**Voice input.** The microphone button in the composer dictates into the
+**Voice input.** "voice input" in the palette dictates into the
 message; the words land in the input for you to edit, and nothing is ever
-sent by voice. Click to start and stop, hold the button to talk, or pick
-"voice input" in the palette. In the
+sent by voice. Run it again, or pause, to stop. In the
 app window the Mac's on-device speech recognition does the work (the audio
 never leaves the machine; the first use asks for microphone and speech
 recognition permission), biased towards your repo and branch names and
 common dev terms. In a browser tab the Web Speech API is used instead. On
-the phone the same microphone button works in the browser.
+the phone the keyboard's own dictation key is the quickest way.
 
 **Deploy status per repo.** A repo with a wrangler.toml / .json / .jsonc,
 a railway.json / .toml or a supabase/config.toml gets a deploy chip in its

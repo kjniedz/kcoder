@@ -116,12 +116,21 @@ def save(updates: dict) -> dict:
             data = json.load(f)
         if not isinstance(data, dict):
             data = {}
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         pass
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # a hand edit left the file unreadable: the settings in it are kept beside it, not written over
+        try:
+            os.replace(CONFIG_PATH, CONFIG_PATH + ".unreadable")
+        except OSError:
+            pass
+        data = {}
     data.update(updates)
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    tmp = CONFIG_PATH + ".tmp"       # written whole, then swapped in: a crash mid-write cannot leave half a file
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
+    os.replace(tmp, CONFIG_PATH)
     _cache = None
     return load()
