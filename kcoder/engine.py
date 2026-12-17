@@ -185,13 +185,17 @@ class _Approval:
 class _CaptureHooks:
     """Hooks that collect streamed text and refuse tools (used for compaction)."""
 
-    def __init__(self):
+    def __init__(self, check=None):
         self.text = ""
         self.usage_in = 0
         self.usage_out = 0
+        # the engine's stop check: the backends poll _check_interrupt while they wait on the model,
+        # so stop works while a summary is being written too
+        self._check_interrupt = check or (lambda: None)
 
     def on_stream(self, it):
         for piece in it:
+            self._check_interrupt()
             self.text += piece or ""
 
     def usage(self, i, o, **kw):
@@ -728,10 +732,11 @@ class Engine:
 
     def summarize(self):
         """One model call that writes the handoff summary of the history so far (no tools)."""
-        hooks = _CaptureHooks()
+        hooks = _CaptureHooks(self._check_interrupt)
         temp = list(self.messages) + [{"role": "user", "content": COMPACT_PROMPT}]
         model = self.turn_model or (routing.model_for(self.provider, "large") if self.model == routing.AUTO else self.model)
         self.backend.run_turn(temp, model, self.system_prompt(), hooks)
+        self._check_interrupt()      # stopped as the summary finished: nothing is handed off or compacted
         summary = hooks.text.strip()
         if not summary:
             raise RuntimeError("empty summary")

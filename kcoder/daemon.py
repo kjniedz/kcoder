@@ -1611,6 +1611,23 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
     if t == "ping":
         return {"pong": time.time(), "version": __version__}
 
+    if t == "upload":
+        # an image a message carried, in pieces over the socket: through the relay the socket is sealed,
+        # so a phone reads its images without the relay seeing them (or the daemon token in a URL)
+        sid, name = str(req.get("sid") or ""), str(req.get("name") or "")
+        if not _UPLOAD_RE.match(f"/uploads/{sid}/{name}") or ".." in name:
+            raise RequestError("no such image")
+        full = os.path.join(session_dir(sid), "uploads", name)
+        ctype = mimetypes.guess_type(full)[0] or ""
+        if not os.path.isfile(full) or not ctype.startswith("image/"):
+            raise RequestError("no such image")
+        offset = max(0, int(req.get("offset") or 0))
+        size = os.path.getsize(full)
+        with open(full, "rb") as f:
+            f.seek(offset)
+            part = f.read(_UPLOAD_PIECE)
+        return {"data": base64.b64encode(part).decode("ascii"), "ctype": ctype, "size": size, "more": offset + len(part) < size}
+
     if t == "list":
         return {"sessions": [s.snapshot() for s in manager.sessions.values()], "stats": manager.stats()}
 
@@ -2991,6 +3008,7 @@ def _response(status: int, reason: str, body: bytes, ctype: str = "text/plain; c
     return Response(status, reason, Headers([("Content-Type", ctype), ("Content-Length", str(len(body)))] + _SECURITY_HEADERS), body)
 
 
+_UPLOAD_PIECE = 384 * 1024     # bytes of an image per reply to an "upload" request
 _UPLOAD_RE = re.compile(r"^/uploads/([0-9a-f]{8})/([A-Za-z0-9_.-]+)$")
 
 
@@ -3146,6 +3164,8 @@ async def _handle(ws, manager: Manager, token: str) -> None:
                               "web": _web_hash()}))
     client.queue.put_nowait(manager.sessions_frame())
     client.queue.put_nowait(manager.chats_frame())
+    slow_locks: dict = {}
+    slow_tasks: set = set()
     client.queue.put_nowait(json.dumps({"type": "conditions", **conditions.payload(manager.cfg)}))
     try:
         async for raw in ws:
@@ -3158,22 +3178,55 @@ async def _handle(ws, manager: Manager, token: str) -> None:
                 await ws.send(json.dumps({"type": "reply", "id": rid, "ok": True}))
                 manager.stop.set()
                 continue
-            try:
-                result = await _dispatch(manager, client, req)
-                reply = {"type": "reply", "id": rid, "ok": True, **result}
-            except RequestError as exc:
-                reply = {"type": "reply", "id": rid, "ok": False, "error": str(exc)}
-            except Exception as exc:  # noqa: BLE001
-                log.exception("request failed: %s", req.get("type"))
-                reply = {"type": "reply", "id": rid, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            if rid is not None:
-                await ws.send(json.dumps(reply))
+            if req.get("type") in _SLOW_REQUESTS:
+                # a request that can take a while (a recap is a model call, a pull or a clone is the network)
+                # runs beside the connection: send, stop and approve from the same window are not held up
+                # behind it. Slow requests of one kind for one session still run one after the other.
+                key = (_SLOW_REQUESTS[req["type"]], str(req.get("sid") or ""))
+                lock = slow_locks.setdefault(key, asyncio.Lock())
+                task = asyncio.create_task(_answer(manager, client, ws, req, lock))
+                slow_tasks.add(task)
+                task.add_done_callback(slow_tasks.discard)
+                continue
+            await _answer(manager, client, ws, req)
     finally:
         manager.clients.discard(client)
         for session in manager.sessions.values():
             if session.shell is not None and getattr(session.shell, "owner", None) is client:
                 session.shell.detach()
         sender.cancel()
+
+
+# request types answered beside the connection, and the group whose members wait for each other per session
+_SLOW_REQUESTS = {"recap": "recap", "brief": "brief", "clone": "clone", "preview": "preview", "deploys": "deploys",
+                  "pull": "git", "merge": "git", "pr": "git", "job_wait": "job_wait", "review_wait": "review_wait",
+                  "search": "search", "wrapped": "stats", "stats_full": "stats", "handoffs": "handoffs", "export": "export"}
+
+
+async def _answer(manager, client, ws, req: dict, lock=None) -> None:
+    """Run one request and send its reply (a connection that closed meanwhile is not an error)."""
+    rid = req.get("id")
+    try:
+        if lock is not None:
+            async with lock:
+                result = await _dispatch(manager, client, req)
+        else:
+            result = await _dispatch(manager, client, req)
+        reply = {"type": "reply", "id": rid, "ok": True, **result}
+    except RequestError as exc:
+        reply = {"type": "reply", "id": rid, "ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        log.exception("request failed: %s", req.get("type"))
+        reply = {"type": "reply", "id": rid, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    if rid is None:
+        return
+    if lock is None:
+        await ws.send(json.dumps(reply))
+        return
+    try:
+        await ws.send(json.dumps(reply))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _load_or_create_token() -> str:

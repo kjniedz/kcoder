@@ -1383,9 +1383,36 @@ document.addEventListener('click', (e) => {
   if (!a.target || a.target === '_self') { a.target = '_blank'; a.rel = 'noopener'; }
 }, true);
 // ---- images in messages: served by kcoderd from the session's uploads folder (token-gated), full size in a dialog
+const upCache = new Map();   // "sid/name" -> a blob URL, or the promise of one while it loads
+function loadUpload(sid, name) {
+  const key = sid + '/' + name;
+  if (upCache.has(key)) return;
+  const each = (fn) => { for (const im of $$('img[data-up]')) if (im.dataset.up === key) fn(im); };
+  const p = (async () => {
+    const parts = []; let offset = 0, ctype = 'image/png';
+    for (;;) {
+      const r = await request('upload', { sid, name, offset });
+      const bin = atob(r.data || ''); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      parts.push(u); offset += u.length; ctype = r.ctype || ctype;
+      if (!r.more || !u.length) break;
+    }
+    const url = URL.createObjectURL(new Blob(parts, { type: ctype }));
+    upCache.set(key, url);
+    each((im) => { im.src = url; im.dataset.preview = url; im.classList.remove('loading'); im.title = name + ' · click to view'; });
+  })();
+  upCache.set(key, p);
+  p.catch(() => { upCache.delete(key); each((im) => im.replaceWith(Object.assign(document.createElement('span'), { className: 'att-label', textContent: '🖼 ' + name }))); });
+}
 function uploadUrl(sid, name) { return `/uploads/${encodeURIComponent(sid)}/${encodeURIComponent(name)}?token=${encodeURIComponent(state.token || '')}`; }
 function attachmentHtml(sid, name) {
   if (!/\.[a-z0-9]{2,5}$/i.test(name)) return `<span class="att-label">🖼 ${esc(name)}</span>`;   // rebuilt from an old history: no file
+  if (RELAY) {
+    // through the relay an image comes over the sealed socket (the relay never sees it), then stays cached for the page
+    const key = sid + '/' + name, hit = upCache.get(key);
+    if (typeof hit === 'string') return `<img class="att-thumb" src="${hit}" alt="${esc(name)}" title="${esc(name)} · click to view" data-preview="${hit}" data-name="${esc(name)}">`;
+    loadUpload(sid, name);
+    return `<img class="att-thumb loading" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="${esc(name)}" title="${esc(name)}" data-up="${esc(key)}" data-name="${esc(name)}">`;
+  }
   return `<img class="att-thumb" src="${uploadUrl(sid, name)}" alt="${esc(name)}" title="${esc(name)} · click to view" data-preview="${esc(uploadUrl(sid, name))}" data-name="${esc(name)}" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'), { className: 'att-label', textContent: '🖼 ' + this.alt }))">`;
 }
 function imagePreview(src, name) {
@@ -1665,6 +1692,8 @@ function updateComposerState(slot, sid) {
   $('.send', form).textContent = busy ? '⏭' : '➤';
 }
 
+// a phone typing on its own keyboard (a paired hardware keyboard gives the device a fine pointer or hover, and keeps Enter = send)
+function touchKeyboard() { return isPhone() && matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches; }
 function onComposerKey(e, comp) {
   const ta = comp.ta;
   if (comp.menuKind && !comp.menu.hidden) {
@@ -1674,7 +1703,10 @@ function onComposerKey(e, comp) {
     if (e.key === 'Escape') { e.preventDefault(); hideMenu(comp); return; }
   }
   if (e.key === 'Escape') { e.preventDefault(); const s = state.sessions.get(comp.sid); if (s && (s.status === 'working' || s.status === 'waiting')) { request('interrupt', { sid: comp.sid }).catch(() => {}); toast('interrupting…', 'warn'); } else ta.blur(); return; }
-  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) { e.preventDefault(); submitComposer(comp); return; }
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing) {
+    if (touchKeyboard()) return;      // an on-screen keyboard has no Shift+Enter: Return is a new line there, ➤ sends
+    e.preventDefault(); submitComposer(comp); return;
+  }
   if ((e.key === 'Enter') && (e.shiftKey || e.altKey)) { return; } // newline (default)
   if (e.key === 'ArrowUp' && (ta.selectionStart === 0 || !ta.value) && ta.value.indexOf('\n', 0) === -1 || (e.key === 'ArrowUp' && !ta.value)) {
     const hist = historyFor(comp.sid);
@@ -3133,14 +3165,19 @@ const previewPolls = new Map();
 function renderPreviewPane(body, sid) {
   const s = state.sessions.get(sid) || {};
   const pv = s.preview;
-  if (!body.querySelector('.pv-bar')) body.innerHTML = `<div class="pv-bar"><button data-act="preview-start" class="primary">▶ start</button><button data-act="preview-stop">■ stop</button><button data-pv="reload" title="reload">↻</button><button data-pv="desktop" title="desktop width">⌨</button><button data-pv="mobile" title="phone width">📱</button><a class="pv-url" target="_blank" rel="noopener"></a><span class="spacer"></span><span class="pv-status help"></span></div><div class="pv-frame"><iframe sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer"></iframe></div>`;
-  const frame = $('iframe', body), url = $('.pv-url', body), st = $('.pv-status', body);
+  if (!body.querySelector('.pv-bar')) body.innerHTML = `<div class="pv-bar"><button data-act="preview-start" class="primary">▶ start</button><button data-act="preview-stop">■ stop</button><button data-pv="reload" title="reload">↻</button><button data-pv="desktop" title="desktop width">⌨</button><button data-pv="mobile" title="phone width">📱</button><a class="pv-url" target="_blank" rel="noopener"></a><span class="spacer"></span><span class="pv-status help"></span></div><div class="pv-frame"><iframe sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer"></iframe><div class="pv-away" hidden></div></div>`;
+  const frame = $('iframe', body), url = $('.pv-url', body), st = $('.pv-status', body), awayEl = $('.pv-away', body);
+  // the dev server listens on the Mac's own loopback: a phone (or any browser on another machine) cannot load it
+  const away = !!RELAY || !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
+  frame.hidden = away; awayEl.hidden = !away;
+  for (const b of $$('[data-pv]', body)) b.hidden = away;
   $('[data-act="preview-start"]', body).hidden = !!(pv && pv.running);
   $('[data-act="preview-stop"]', body).hidden = !(pv && pv.running);
   if (pv && pv.running) {
-    url.textContent = pv.url; url.href = pv.url; st.textContent = `${pv.label} · port ${pv.port}${pv.hmr ? ' · hot reload' : ' · reloads on change'}`;
-    if (frame.dataset.src !== pv.url) { frame.src = pv.url; frame.dataset.src = pv.url; }
-    if (!pv.hmr && !previewPolls.has(sid)) {
+    st.textContent = `${pv.label} · port ${pv.port}${pv.hmr ? ' · hot reload' : ' · reloads on change'}`;
+    if (away) { url.textContent = ''; url.removeAttribute('href'); awayEl.innerHTML = `<b>The preview is running on the Mac.</b><br>It is served at <code>${esc(pv.url)}</code>, an address only the Mac itself can open, so it cannot be shown ${isPhone() ? 'on this phone' : 'in this browser'}. Open kcoder on the Mac to see it. Start and stop work from here.`; }
+    else { url.textContent = pv.url; url.href = pv.url; if (frame.dataset.src !== pv.url) { frame.src = pv.url; frame.dataset.src = pv.url; } }
+    if (!away && !pv.hmr && !previewPolls.has(sid)) {
       let last = null;
       previewPolls.set(sid, setInterval(async () => {
         const p = $(`.pane[data-sid="${sid}"] .preview-box`); if (!p) { clearInterval(previewPolls.get(sid)); previewPolls.delete(sid); return; }
@@ -3149,6 +3186,7 @@ function renderPreviewPane(body, sid) {
     }
   } else {
     url.textContent = ''; url.removeAttribute('href'); st.textContent = 'no dev server running for this worktree';
+    if (away) awayEl.innerHTML = `No dev server is running for this worktree.<br>You can start it from here, but the page itself only opens on the Mac: it is served at an address ${isPhone() ? 'a phone' : 'another computer'} cannot reach.`;
     if (frame.dataset.src) { frame.removeAttribute('src'); delete frame.dataset.src; }
     if (previewPolls.has(sid)) { clearInterval(previewPolls.get(sid)); previewPolls.delete(sid); }
   }
