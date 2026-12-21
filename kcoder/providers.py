@@ -947,6 +947,8 @@ class ClaudeCodeBackend:
             args += ["--permission-mode", "plan"]     # dry run: Claude Code reads and plans, edits are off
         else:
             args += ["--permission-mode", "default"]   # headless: anything needing approval is denied
+        if system:
+            args += ["--append-system-prompt", system]
         settings = _claude_settings(getattr(hooks, "sid", None))
         if settings:
             args += ["--settings", settings]
@@ -960,11 +962,6 @@ class ClaudeCodeBackend:
             if agents:
                 args += ["--agents", agents]
         args += list(getattr(hooks, "claude_args", None) or [])
-        if system:
-            # last on the command line: the prompt has line breaks, and where claude is a .cmd shim
-            # (Windows, installed with npm) cmd.exe drops everything after the first one. Nothing
-            # that matters (the settings with the hooks, the agents) may come after it.
-            args += ["--append-system-prompt", system]
         cwd = getattr(hooks, "cwd", None) or os.getcwd()
         env = _claude_env()
         if getattr(hooks, "session_env", None):
