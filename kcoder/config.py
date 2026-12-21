@@ -50,7 +50,7 @@ DEFAULTS = {
     "preview_idle_minutes": 20,   # stop a session's dev server after this long idle
     "pr_screenshots": True,       # attach desktop + mobile screenshots to PRs of web projects
     "ci_autofix": True,           # a red check on a session's PR sends the failing log to that session to fix (the push lands in review)
-    "default_trust": "auto",   # auto | write | read | none | dry - what new sessions run without asking (dry = plan only)
+    "default_trust": "write",  # auto | write | read | none | dry - what new sessions run without asking (dry = plan only); auto never asks
     "projects_dir": "~/kcoder-projects",   # where GitHub repos are cloned
     "auto_publish": False,
     "connector_approvals": True,   # connector reads run by themselves; sends and changes wait for approval     # opt in: new sessions on local folders with no GitHub remote get a private repo created + pushed
@@ -66,11 +66,30 @@ DEFAULTS = {
     "skills": {"off": [], "dirs": []},   # custom agents handed to Claude Code (kcoder/agents + these folders); ids turned off
     "keep_awake": "off",       # hold the Mac awake with the lid closed (awake.py): off | plugged (on AC only) | always (on battery too, down to 20%)
     "effort": "medium",        # Claude Code --effort on every turn: default (its own) | low | medium | high | xhigh | max
-    # the header's conditions accent: fresh snow at a fixed place (Alta), bitcoin's day, the full moon;
-    # one master switch and one per condition (see conditions.py)
-    "conditions": {"enabled": True, "snow": True, "btc": True, "moon": True,
+    # the extras, off on a new install and turned on in settings. fun: the fun tab (the token mine and
+    # the arcade). conditions: the header's accent (fresh snow at the nearest mountain, bitcoin's day,
+    # the full moon), which reads public weather, price and IP-location services; one master switch
+    # and one per condition (see conditions.py)
+    "fun": False,
+    "conditions": {"enabled": False, "snow": True, "btc": True, "moon": True,
                    "place": {"name": "Alta", "lat": 40.5884, "lon": -111.6386}},
 }
+
+# what these settings were before they changed for new installs. A config file written before the
+# change does not name them, and that install keeps what it had (see _keep_legacy).
+_LEGACY = {"default_trust": "auto", "fun": True}
+
+
+def _keep_legacy(data: dict) -> dict:
+    """The settings an install from before the new defaults must have written down so that nothing
+    changes for it: trust auto, the fun tab on, conditions on. Returns only what is missing."""
+    add = {k: v for k, v in _LEGACY.items() if k not in data}
+    cond = data.get("conditions")
+    if not isinstance(cond, dict):
+        add["conditions"] = dict(DEFAULTS["conditions"], enabled=True)
+    elif "enabled" not in cond:
+        add["conditions"] = dict(cond, enabled=True)
+    return add
 
 _cache: dict | None = None
 
@@ -87,6 +106,13 @@ def load(create: bool = True) -> dict:
             data = json.load(f)
         if not isinstance(data, dict):
             data = {}
+        legacy = _keep_legacy(data)
+        if legacy:
+            data.update(legacy)
+            try:
+                _write(data)
+            except OSError:
+                pass
     except FileNotFoundError:
         if create:
             try:
@@ -96,8 +122,8 @@ def load(create: bool = True) -> dict:
                     f.write("\n")
             except OSError:
                 pass
-    except json.JSONDecodeError:
-        data = {}
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        data = _keep_legacy({})      # an existing install whose file cannot be read: as it was, nothing written
     merged = dict(DEFAULTS)
     merged.update(data)
     if not isinstance(merged.get("taglines"), list) or not merged["taglines"]:
@@ -117,7 +143,9 @@ def save(updates: dict) -> dict:
         if not isinstance(data, dict):
             data = {}
     except FileNotFoundError:
-        pass
+        # a new install saving before anything read the config: name the new defaults, so the next read
+        # does not take the file for one from before them
+        data = {"default_trust": DEFAULTS["default_trust"], "fun": DEFAULTS["fun"], "conditions": dict(DEFAULTS["conditions"])}
     except (json.JSONDecodeError, UnicodeDecodeError):
         # a hand edit left the file unreadable: the settings in it are kept beside it, not written over
         try:
@@ -125,12 +153,17 @@ def save(updates: dict) -> dict:
         except OSError:
             pass
         data = {}
+        data = _keep_legacy({})
     data.update(updates)
+    _write(data)
+    _cache = None
+    return load()
+
+
+def _write(data: dict) -> None:
     os.makedirs(CONFIG_DIR, exist_ok=True)
     tmp = CONFIG_PATH + ".tmp"       # written whole, then swapped in: a crash mid-write cannot leave half a file
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
     os.replace(tmp, CONFIG_PATH)
-    _cache = None
-    return load()

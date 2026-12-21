@@ -44,7 +44,7 @@ log = logging.getLogger("kcoder.conditions")
 
 STATE_PATH = os.path.join(paths.DATA_DIR, "conditions.json")
 DEFAULT_PLACE = {"name": "Alta", "lat": 40.5884, "lon": -111.6386}
-DEFAULTS = {"enabled": True, "snow": True, "btc": True, "moon": True, "follow": True, "place": dict(DEFAULT_PLACE)}
+DEFAULTS = {"enabled": False, "snow": True, "btc": True, "moon": True, "follow": True, "place": dict(DEFAULT_PLACE)}
 FOLLOW_MAX_KM = 300.0        # a ski area farther than this is not "near"; the snow is read at the city instead
 AREAS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ski_areas.json")
 LOCATE_URLS = ("https://ipinfo.io/json", "https://ipapi.co/json/", "https://ipwho.is/")

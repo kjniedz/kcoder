@@ -1151,7 +1151,7 @@ class Manager:
                     raise ValueError(f"unknown provider: {provider}")
                 session = self.create(cwd=cwd, provider=provider, model=task.get("model"),
                                       name=task.get("name") or f"task-{task['id']}",
-                                      trust=task.get("trust") or self.cfg.get("default_trust") or "auto",
+                                      trust=task.get("trust") or self.cfg.get("default_trust") or "write",
                                       worktree=None, title=task["text"][:80])
                 session.meta["task"] = task["id"]
                 if task.get("issue"):
@@ -1688,6 +1688,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if req.get("default_trust") in TRUST_LEVELS:
             manager.cfg["default_trust"] = req["default_trust"]
             config.save({"default_trust": req["default_trust"]})
+        if "fun" in req:
+            manager.cfg["fun"] = bool(req["fun"])
+            config.save({"fun": bool(req["fun"])})
         if "auto_publish" in req:
             manager.cfg["auto_publish"] = bool(req["auto_publish"])
             config.save({"auto_publish": bool(req["auto_publish"])})
@@ -2020,7 +2023,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 sess = cands[0] if cands else None
             if sess is None:
                 prov = auth.default_provider()
-                sess = manager.create(cwd=root, provider=prov, model=None, name=None, trust=manager.cfg.get("default_trust") or "auto", worktree=None,
+                sess = manager.create(cwd=root, provider=prov, model=None, name=None, trust=manager.cfg.get("default_trust") or "write", worktree=None,
                                       title=f"deploy failed: {tgt['name']}")
             text = (f"The {tgt['provider']} deploy of `{tgt['name']}` is {tgt['status'].get('state')}.\n\n{report}\n\n"
                     "Find the cause in this repo, fix it, run the relevant checks or build locally, and commit. Do not deploy from here: "
@@ -2111,7 +2114,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             raise RequestError(f"unknown provider: {provider}")
         if manager.cap_reached():
             raise RequestError("daily spend cap reached")
-        default_trust = manager.cfg.get("default_trust") if manager.cfg.get("default_trust") in TRUST_LEVELS else "auto"
+        default_trust = manager.cfg.get("default_trust") if manager.cfg.get("default_trust") in TRUST_LEVELS else "write"
         trust = req.get("trust") or ("auto" if req.get("auto_approve") else default_trust)
         cwd = req.get("cwd") or os.getcwd()
         issue = None

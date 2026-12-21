@@ -1,0 +1,63 @@
+# Changelog
+
+The changes people who use kcoder will notice, newest first. The full history
+is in `git log`.
+
+## Unreleased
+
+- New installs start with the fun tab and the conditions accent off, and with
+  trust `write` (ask before shell commands) for new sessions. All three are in
+  settings. An install from before this keeps what it had.
+- Settings has a switch for the fun tab.
+- The README is one page; the full guide is in `docs/`.
+- A security policy (`SECURITY.md`) and this changelog.
+- Typing `/model` in a chat lists the models to click. `/provider`, `/trust`
+  and `/panes` list their choices the same way.
+- On the phone: photos send, images show in the chat log, Return starts a new
+  line, a chat catches up after a reconnect, and a dead connection is noticed
+  and replaced.
+- One slow request (a recap, a pull, a PR) no longer holds up send, stop and
+  approve from the same window.
+- Stop works while a handoff summary is being written.
+- A saved plan limit belongs to the Claude account that reached it.
+
+## 0.8.0 (2026-12-06)
+
+- Clicking an agent in the background tab shows its whole workflow: what it
+  was asked, every note and every tool call with its input and result.
+- Many more verbs in the working status line.
+
+## 0.6.9 (2026-10-13)
+
+- The roadmap in `docs/ROADMAP.md`: connector approvals, background jobs,
+  dry-run sessions, per-repo rules, automatic handoff, plan-limit meters,
+  GitHub issues as tasks, session templates, auto-fix on CI failure, the
+  morning brief, transcript search, the keyboard inbox, HTML export, voice
+  input, the light theme and compact density.
+
+## 0.6.0 (2026-10-08)
+
+- Model routing and fallback, live preview, scheduled tasks, phone approvals.
+
+## 0.5.0 (2026-10-08)
+
+- Diff review, checkpoints and undo, secret scanning, draft PRs, per-repo
+  instructions, the task queue.
+
+## 0.4.0 (2026-10-08)
+
+- A worktree per session, a locked-down background service, resume after a
+  pause, updates with rollback, uninstall.
+
+## 0.3.0 (2026-10-08)
+
+- The app window and `kcoder.app` for macOS.
+
+## 0.2.0 (2026-09-23)
+
+- The engine runs in a background service (`kcoderd`); the terminal client
+  attaches to it.
+
+## 0.1.0 (2026-06-12)
+
+- The terminal coding agent.

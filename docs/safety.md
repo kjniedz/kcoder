@@ -1,0 +1,187 @@
+# Working safely
+
+Part of the [kcoder guide](../README.md#the-guide).
+
+**Trust levels** per session: `auto` (never ask), `write` (shell commands
+ask; what a new install starts new sessions on, change it in Settings), `read`
+(writes and shell ask), `none` (everything asks), `dry` (dry run). Approvals appear on the pane, in the
+inbox, and on your phone if you set that up.
+
+**Dry runs.** With trust `dry` the agent reads the repo and runs read-only
+commands, but every write, edit or state-changing command comes back
+unexecuted, and its reply carries the plan and the exact change as `diff`
+blocks. Claude sessions run in Claude Code's plan mode. The pane shows a
+**dry run · do it** chip: click it when the plan looks right and the session
+switches to your default trust and carries the plan out. Pick dry run in the
+new-session dialog, the trust control on the pane, or `/trust dry`.
+
+**Worktrees.** Every session in a git repo works on its own `kcoder/<name>`
+branch in its own worktree, so parallel sessions on one repo never touch each
+other's files (uncheck "worktree" in the new-session dialog or pass
+`--no-worktree` to work in place). A folder that is not a repo yet gets
+`git init` and an initial commit. Work gets back to the main branch through
+**merge** (`--no-ff`, aborts cleanly on conflict) or **open PR** (pushes and
+creates a **draft** PR with a description written from the session's work);
+**discard** deletes the worktree and branch. Archiving a session commits its
+work as a checkpoint on the branch; resuming recreates the worktree.
+
+**Diff review.** The **changes** view shows everything the session changed:
+accept, reject (undone in the worktree) or edit each hunk, then **approve**.
+The review policy (⌘K → set review policy, or `review_required` in
+`~/.config/kcoder/config.json`) says when approval is required: before `push`
+(default; covers merges and PRs even with trust `auto`), before every
+`commit`, or `none`. It is enforced by git hooks in every worktree, so it
+applies to the agent's own `git push` too. When the agent pushes something
+you have not approved yet, the push waits: a **git push** request appears on
+the pane, in the inbox and on your paired phone ("push to origin: 2 commits
+(+129/-5): …") with **review changes**, **approve** and **decline**. Approve
+within about 90 seconds and the push goes through; later than that the push
+stops, the request stays in the inbox, and when you approve it kcoder tells
+the session to push again (or that it was declined). Approving in the changes
+view answers a waiting push too.
+
+**Checkpoints and undo.** Before every turn the worktree is snapshotted
+together with the conversation position. **↶ undo to here** on any of your
+messages restores both: files go back, later commits on the branch are
+undone, the conversation is cut there.
+
+**Secrets.** Every commit and push in a worktree is scanned for API keys and
+tokens, private keys, wallet seed phrases, `.env` and credential files. A hit
+blocks with a message naming the file and line, secret redacted. False
+positives go in `.kcoder/allowlist`. Detected secrets are masked in
+transcripts and exports too.
+
+**Plan only, never credits.** Claude sessions run on your Claude subscription
+and nothing else. Before every turn kcoder checks that Claude Code is signed
+in with your Claude account (not an API key or a cloud account) and strips
+`ANTHROPIC_API_KEY` and friends from its environment. When Claude Code
+reports a reached limit, or a turn switching to extra-usage credits, kcoder
+stops the turn at once and remembers that limit until it resets (per model,
+so Opus keeps working when the weekly Fable limit is used up). It never
+retries onto an API key. The status bar shows how much of the plan is used
+(`plan 5h 23% · wk 41%`, from the utilization Claude Code reports on every
+turn; it turns amber at 80%), `plan limit` or `connect Claude`; click it for
+every limit with its reset time, the share each session used (the increase
+seen during its turns, approximate when sessions run in parallel), and to
+reconnect or clear a limit you reset yourself. Each session's pane and
+sidebar row show its own share.
+
+**The plan's own model by default.** A Claude session in the app starts on
+**default**: kcoder sends Claude Code no model flag, so it picks the model
+exactly as it does in the terminal (the plan's default, or the `model` in
+your own Claude Code settings) and keeps its own plan management, such as
+moving to Sonnet partway through a Max window. The pane shows which model it
+picked ("default → opus-4-8") and the usage log records that name. To
+switch, type **/model** in a chat: the list of every provider's models opens
+right above the message box, with the current one marked. Click one (or tap
+it on a phone), or move with the arrow keys and press Enter; typing after
+`/model` narrows the list, so `/model sonnet` and Enter still works, and a
+name that is not in the list (`/model deepseek/deepseek-chat`) is used as
+typed. `/trust` and `/panes` list their choices the same way. "Model" in the
+pane's ⋯ menu and "switch model" in the palette open the same list as a
+dialog.
+`/model default` goes back to the plan's choice. A pinned model (`opus`,
+`sonnet`, `haiku`, `fable`) never steps down, so it uses more of a plan than
+default does; it stays pinned, across kcoderd restarts too, until you switch
+again or it runs out, when the error offers **use the plan's default model**.
+The terminal client's `/model` and `kcoder --model NAME` do the same.
+**Effort** (Settings, `medium` by default) is passed to every Claude turn as
+Claude Code's `--effort`: `low` for the quickest answers, `high` for hard
+tasks, `default` to leave it to Claude Code. In a terminal: `kcoder login` and `kcoder
+plan [--clear]`.
+
+**Weekly plan limit meter.** The status bar's `wk` item shows the week's
+plan allowance: a bar with the percentage used and a tick where the week
+is now, the reset time, and when the forecast says you hit the limit ("hits
+limit Fri 11 AM"); the stats page has the full meter. The number comes
+from Claude Code's own reports when it has made one this window ("from
+Claude Code"); otherwise it is an estimate from plan tokens since the
+reset against a weekly token limit you set in Settings, with the reset
+weekday and hour (labelled "estimate"). The forecast is linear and counts
+as reliable after six hours of the window or a fifth of the limit. Toasts
+and a notification warn once per window at 75% and 90%. **Quota shift**
+(Settings, on by default): while the forecast says the limit runs out
+before the reset, small turns in sessions on the plan default or pinned to
+the provider's big model run on the cheap tier instead (Opus → Sonnet); the
+status bar shows "⇣ cheaper models" the whole time it is active and each
+shifted turn says so in the transcript. Sessions on `auto` already route
+that way.
+
+**Long-running work.** Shell commands get ten minutes (up to an hour when
+the model asks). For anything longer, the agent runs `kcoder job run --
+<command>`: kcoderd starts it in the session's folder as a background job,
+the pane shows it with live output and a **stop** button, the agent gets the
+output back when it finishes, or, if it has moved on, a message with the
+result and the last lines of output when the job ends. While a job runs
+after the turn, the session's dot, border and sidebar badge are yellow
+("job running") rather than the idle green. `kcoder job ls / tail
+/ wait / stop` work from the session's shell. Jobs do not survive a daemon
+restart; the pane marks them lost.
+
+**Connectors.** The Claude plan dialog (the Claude button in the status
+bar) lists every MCP server Claude Code knows, the claude.ai connectors
+(Google Drive, Gmail, Calendar, Linear...) and servers added by hand, each
+with its health: connected, needs sign-in on claude.ai, or failed. "Manage
+claude.ai connectors" opens claude.ai's Settings › Connectors, where a
+connector is turned on or signed in again; "Add a server by URL" adds an
+MCP server of your own (`claude mcp add --transport http`, user scope), and
+a server added that way has a remove button. A new session picks up the
+change; a running one keeps the connectors it started with.
+
+**Connector approvals.** Claude sessions can use the connectors on your
+claude.ai account (Gmail, Calendar, Drive, Linear and whatever else you have
+connected). Reads run by themselves. Anything that sends or changes (an
+email, a calendar event, a Drive file, a Linear issue, a paid generation)
+waits for your approval first, with the exact call shown ("Gmail · send_email:
+to=sam@example.com, subject=…") on the pane, in the inbox and on your phone.
+Approve within about four minutes and it goes through; otherwise the agent is
+told to wait, and a later approval lets the same call through without asking
+again. Unknown connector tools ask. Off switch: ⌘K → toggle connector
+approvals (`connector_approvals` in the config file).
+
+**One `claude` process per session.** A Claude session keeps its `claude`
+process up between turns and hands it each new message over stdin, so the
+claude.ai connectors stay connected and a turn starts warm. (Starting a
+fresh `claude --resume` for every turn, as kcoder once did, had the model
+told every turn that the connectors had disconnected, then that they were
+back, because Claude Code brings them up without waiting for them.) The
+process is replaced when the model, effort, trust level or system prompt
+changes, when the history is cleared or rewound, if it died, or after 30
+minutes without a turn; `kcoder daemon stop` and archiving a session end it.
+
+**Daemon security.** `kcoderd` can run shell commands, so it treats every
+other app and web page on the machine as hostile: the CLI talks to it over a
+user-only Unix socket, the app over `127.0.0.1` only, with Host and Origin
+checks, `frame-ancestors 'none'`, and a per-install token
+(`~/.local/share/kcoder/token`, mode 600) on every connection. API keys are
+never written to logs or history.
+
+**Session templates.** In the new-session dialog, **save as template**
+keeps the repo, provider, model, trust, first task, follow-up queue and
+worktree choice under a name. Starting one is a click: pick it in the
+dialog, or ⌘K and `start: <name>`, or `kcoder start <name>` in a terminal
+(`kcoder start` alone lists them). Templates live in `config.json`.
+
+**Per-repo instructions.** Every turn loads the repo's `KCODER.md`, plus
+`AGENTS.md` and `CLAUDE.md` when present. The pane header shows which file is
+active; click it to edit or create one.
+
+**Rules in plain English.** Bullet lines in those files that read like a
+rule are enforced as checks, not just read by the model:
+
+- `never touch migrations`, `do not change src/legacy/ or *.lock files`:
+  no write, edit, commit or push touches a matching path.
+- `only change files under src/ and tests/`: writes anywhere else are
+  refused.
+- `never commit .env files`: matching files cannot be staged or pushed.
+- `never run git push --force`, `do not run rm -rf`: shell commands
+  containing that text are refused.
+- `run the tests before committing`, `run npm run lint before pushing`: the
+  command runs in the git hook and a failure blocks the commit or push
+  ("the tests" resolves to `npm test`, `pytest`, `go test`, `cargo test` or
+  `make test`, whichever the repo has).
+
+A refusal names the rule and the file so the agent explains instead of
+retrying. The checks run in kcoder's own tools, in Claude Code's Edit, Write
+and Bash tools, and in the worktree's git hooks. The instructions dialog lists
+every rule it understood and what it does; the pane chip shows the count.

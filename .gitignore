@@ -41,6 +41,6 @@ daemon.json
 # Node (web UI tooling, if any)
 node_modules/
 
-# relay local secrets
+# relay local secrets, and wrangler's cache (it names the Cloudflare account)
 relay/.dev.vars
-relay/.wrangler/
+.wrangler/

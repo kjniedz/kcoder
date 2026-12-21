@@ -1585,7 +1585,7 @@ def cmd_chat(args) -> int:
                     provider=provider_id,
                     model=model,
                     name=args.name,
-                    trust=args.trust or ("auto" if args.yes else config.load().get("default_trust") or "auto"),
+                    trust=args.trust or ("auto" if args.yes else config.load().get("default_trust") or "write"),
                     worktree=True if args.worktree else (False if args.no_worktree else None),
                 )
             except ClientError as exc:
@@ -1674,7 +1674,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("prompt", nargs="*", help="one-shot task: run it, print the result, exit")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve all tool executions (no y/n prompts)")
     p.add_argument("--no-banner", action="store_true", help="skip the startup banner")
-    p.add_argument("--trust", choices=list(TRUST_LEVELS), help="what runs without asking (default: config default_trust, auto)")
+    p.add_argument("--trust", choices=list(TRUST_LEVELS), help="what runs without asking (default: config default_trust, write on a new install)")
     p.add_argument("--worktree", action="store_true", help="work on a fresh git worktree + branch (the default in a git repo)")
     p.add_argument("--no-worktree", action="store_true", help="work directly in this folder instead of a worktree")
     p.add_argument("--keep", action="store_true", help="one-shot: keep the session instead of deleting it")

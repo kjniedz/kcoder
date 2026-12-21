@@ -53,7 +53,8 @@ main() {
     echo "    - 'externally-managed-environment' or 'try brew install': a Python that refuses to"
     echo "      install packages was used; this installer brings its own, so run it again"
     echo "    Running the same command again is safe and picks up where it stopped."
-    echo "    Still stuck? Select everything in this window, copy it and send it to Kyle."
+    echo "    Still stuck? Select everything in this window, copy it and open an issue with it:"
+    echo "      https://github.com/kjniedz/kcoder/issues/new"
   }
   trap fail ERR
 

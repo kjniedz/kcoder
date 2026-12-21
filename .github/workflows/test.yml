@@ -1,0 +1,28 @@
+name: test
+
+# Every push and pull request: the code compiles and the smoke test passes
+# (isolated daemon, fake claude CLI, no API keys, nothing spent). The
+# installers have their own workflow (install-smoke.yml).
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main, stable]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install -e .
+      - name: Python compiles
+        run: python -m compileall -q kcoder scripts
+      - name: JavaScript parses
+        run: for f in kcoder/web/*.js relay/*.js; do node --check "$f"; done
+      - name: Smoke test
+        run: python scripts/smoke_test.py

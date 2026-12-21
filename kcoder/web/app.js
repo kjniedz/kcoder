@@ -341,6 +341,7 @@ async function onConnected() {
   const liveIds = Array.isArray(hello.sessions) ? new Set(hello.sessions.map((x) => x.id)) : null;   // the sessions that are live right now
   await refreshProviders();
   try { state.config = (await request('config')).config; } catch {}
+  applyFun();
   loadSkills();
   if (!state._updOffered) { state._updOffered = true; request('update', { action: 'check' }).then((r) => { if (r.update && r.update.available && !r.update.failed) updateNow(); }).catch(() => {}); }
   {
@@ -845,8 +846,17 @@ function quotaItemHtml(q) {
   return `<button class="status-item quota ${quotaLevelClass(q)}" data-go="stats:quota" title="${esc(title)}"><span class="ph-x">${fable ? 'fable ' : ''}wk </span>${bar} <b>${pct}%</b>${q.resets_at ? ` <span class="dim">· resets ${esc(quotaWhen(q.resets_at))}</span>` : ''}${q.forecast_reliable && !q.on_track && q.utilization < 1 ? ` <span class="hit">· hits limit ${esc(quotaWhen(q.forecast_hit))}</span>` : ''}${q.shift_active ? ' <span class="shift" title="quota shift: small turns go to the cheaper model while the forecast says the limit runs out early">⇣ cheaper models</span>' : ''}</button>`;
 }
 
+// the fun tab (the token mine and the arcade) is an extra: off on a new install, turned on in settings.
+// The last known answer is kept so the header does not flicker while the config loads.
+function funOn() { return state.config ? !!state.config.fun : localStorage.getItem('kcoder.fun') === '1'; }
+function applyFun() {
+  const on = funOn(); localStorage.setItem('kcoder.fun', on ? '1' : '0');
+  const b = $('.views button[data-view="fun"]'); if (b) b.hidden = !on;
+  if (!on && state.view === 'fun') { state.view = 'wall'; localStorage.setItem('kcoder.view', 'wall'); renderViews(); }
+}
 function setView(v) {
   if (v === 'terminal') v = 'chat';
+  if (v === 'fun' && !funOn()) v = 'wall';
   state.view = v; localStorage.setItem('kcoder.view', v); syncUiState();
   if (v === 'wall' || v === 'chat') localStorage.setItem('kcoder.sessionsView', v);
   renderViews();
@@ -1286,7 +1296,7 @@ async function handleAction(el, sid) {
       case 'dismiss': await request('resume_turn', { sid, discard: true }); break;
       case 'changes': changesDialog(sid); break;
       case 'doit': {
-        const to = (state.config && state.config.default_trust && state.config.default_trust !== 'dry') ? state.config.default_trust : 'auto';
+        const to = (state.config && state.config.default_trust && state.config.default_trust !== 'dry') ? state.config.default_trust : 'write';
         if (!(await confirmDialog('Carry out the plan?', `The session leaves dry run (trust becomes ${to}) and is asked to make the changes it proposed.`))) break;
         await request('set', { sid, trust: to });
         await request('send', { sid, text: 'Go ahead: carry out the plan you proposed above, exactly as described. Say so if anything in it no longer applies.', images: [], queue_if_busy: true });
@@ -2312,7 +2322,7 @@ async function openNewSession(pre = {}) {
   tplSel.addEventListener('change', () => { const t = tpls.find((x) => x.id === tplSel.value); if (t) applyTpl(t); else $('[data-x="tpl-del"]', d).hidden = true; });
   if (pre.template) { tplSel.value = pre.template; applyTpl(tpls.find((x) => x.id === pre.template)); }
   $('#ns-setup', d).addEventListener('click', (e) => { e.preventDefault(); const pid = provSel.value; closeDialog(); setupDialog(pid); });
-  $('#ns-trust', d).value = state.config && state.config.default_trust ? state.config.default_trust : 'auto';
+  $('#ns-trust', d).value = state.config && state.config.default_trust ? state.config.default_trust : 'write';
   // repo picker: local git repos + GitHub repos via gh
   let repos = state.repoCache;
   const renderRepos = () => {
@@ -2348,7 +2358,7 @@ async function openNewSession(pre = {}) {
 
 // command palette
 function paletteItems() {
-  const items = SHORTCUTS.filter((sc) => sc.palette).map((sc) => [sc.palette, () => sc.run({ key: '' }), shortcutKeys(sc)]);
+  const items = SHORTCUTS.filter((sc) => sc.palette && (funOn() || !/^v-(fun|mine|2048|mahjong)$/.test(sc.id))).map((sc) => [sc.palette, () => sc.run({ key: '' }), shortcutKeys(sc)]);
   items.push(
     ['brief: what every session did, what is in review', () => briefDialog()],
     ['background: what every session is doing, its agents and the background jobs', () => setView('background')],
@@ -2698,7 +2708,7 @@ async function customizeDialog() {
     <div class="label-h">conditions <span class="help">an ambient accent on the header from real conditions; the readings below say whether they are coming in</span></div>
     <div id="cond-status">${condStatusHtml()}</div>
     <div class="label-h">conditions</div>
-    ${(() => { const c = cfg.conditions || {}; const pl = c.place || {}; return `${chk('conditions_enabled', c.enabled !== false, 'Conditions in the header', 'an ambient accent on the header\'s ridgeline: fresh snow, bitcoin\'s day, the full moon; one at a time (snow first), refreshed every 30 minutes, kept while offline and gone after 12 hours; with reduced motion on, nothing moves')}
+    ${(() => { const c = cfg.conditions || {}; const pl = c.place || {}; return `${chk('conditions_enabled', c.enabled === true, 'Conditions in the header', 'an ambient accent on the header\'s ridgeline: fresh snow, bitcoin\'s day, the full moon (read from public weather, price and IP-location services); one at a time (snow first), refreshed every 30 minutes, kept while offline and gone after 12 hours; with reduced motion on, nothing moves')}
     ${chk('conditions_snow', c.snow !== false, 'Fresh snow', 'light falling snow and a tag with the inches when the mountain had snow in the last 24 h (Open-Meteo, no key)')}
     ${chk('conditions_follow', c.follow !== false, 'Nearest mountain to this Mac', 'kcoderd finds the Mac\'s city from its public IP (ipinfo.io, no key; the IP is not kept) and reads the snow at the nearest ski area within 300 km, so the mountain changes when you travel; farther from any, the snow where you are. Off: the place below, wherever you are')}
     <div id="cond-place"${c.follow !== false ? ' hidden' : ''}>
@@ -2744,7 +2754,8 @@ async function settingsDialog() {
   const d = openDialog(`<h2>settings<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body">
     <div class="row"><span class="help plain">The theme, the style, the colours, fonts and the conditions are under customize.</span><button data-x="customize">Customize</button></div>
     ${chk('sound', state.sound, 'Sound', 'a ping when a session needs you')}
-    ${sel('default_trust', cfg.default_trust || 'auto', 'Default trust for new sessions', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything']])}
+    ${sel('default_trust', cfg.default_trust || 'write', 'Default trust for new sessions', [['auto', 'auto - never ask'], ['write', 'write - ask before shell commands'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything']])}
+    ${chk('fun', cfg.fun === true, 'Fun tab', 'the token mine, paid by your real turns and commits, plus 2048 and mahjong')}
     ${chk('routing_enabled', !(cfg.routing && cfg.routing.enabled === false), 'Model routing', 'auto picks a cheap model for small turns, a strong one for large')}
     ${sel('effort', cfg.effort || 'medium', 'Effort (Claude sessions)', [['default', 'default - Claude Code\'s own'], ['low', 'low - quickest, least of the plan'], ['medium', 'medium - the everyday setting'], ['high', 'high - harder tasks'], ['xhigh', 'xhigh'], ['max', 'max - the most thinking, the most of the plan']])}
     ${chk('auto_publish', cfg.auto_publish === true, 'Auto-publish local folders to GitHub', 'a private repo is created and pushed for folders with no remote')}
@@ -2770,8 +2781,8 @@ async function settingsDialog() {
     const k = el.dataset.set;
     try {
       if (k === 'sound') { if (state.sound !== el.checked) toggleSound(); return; }
-      const fields = k.startsWith('conditions_') ? { [k]: el.type === 'checkbox' ? el.checked : el.value } : k === 'routing_enabled' ? { routing_enabled: el.checked } : k === 'auto_publish' ? { auto_publish: el.checked } : k === 'connector_approvals' ? { connector_approvals: el.checked } : k === 'handoff' ? { handoff: el.checked } : k === 'ci_autofix' ? { ci_autofix: el.checked } : k === 'plan_price_usd' ? { plan_price_usd: Number(el.value) } : k === 'daily_cap_usd' ? { daily_cap_usd: Number(el.value) || 0 } : k === 'quota_shift' ? { quota_shift: el.checked } : k === 'quota_limit_tokens' ? { quota_limit_tokens: Number(el.value) || 0 } : k === 'quota_reset_weekday' || k === 'quota_reset_hour' ? { [k]: Number(el.value) } : { [k]: el.value };
-      const r = await request('config', fields); state.config = r.config; toast('saved', 'ok');
+      const fields = k.startsWith('conditions_') ? { [k]: el.type === 'checkbox' ? el.checked : el.value } : k === 'routing_enabled' ? { routing_enabled: el.checked } : k === 'fun' ? { fun: el.checked } : k === 'auto_publish' ? { auto_publish: el.checked } : k === 'connector_approvals' ? { connector_approvals: el.checked } : k === 'handoff' ? { handoff: el.checked } : k === 'ci_autofix' ? { ci_autofix: el.checked } : k === 'plan_price_usd' ? { plan_price_usd: Number(el.value) } : k === 'daily_cap_usd' ? { daily_cap_usd: Number(el.value) || 0 } : k === 'quota_shift' ? { quota_shift: el.checked } : k === 'quota_limit_tokens' ? { quota_limit_tokens: Number(el.value) || 0 } : k === 'quota_reset_weekday' || k === 'quota_reset_hour' ? { [k]: Number(el.value) } : { [k]: el.value };
+      const r = await request('config', fields); state.config = r.config; if (k === 'fun') applyFun(); toast('saved', 'ok');
     } catch (err) { toast(err.message, 'err'); }
   });
   d.addEventListener('click', (e) => {
@@ -4234,9 +4245,9 @@ async function renderStatsView(force) {
     ${lh.length ? `<div class="fun-verbs"><div class="lbl">long hauls <span class="dim">· verbs past ten minutes</span></div>${chips(lh, 'lh')}</div>` : ''}
     ${rec(`${P} is`, S.fun ? esc(S.fun) : null)}
     ${rec('secret badges', secret.length ? secret.map((b) => `<span title="${esc(b.desc)}">${esc(b.name)}</span>`).join(' · ') : '<span class="dim">none found yet</span>')}
-    ${rec('token mine', `${fmtFull(mg.bank)} tokens banked · ${fmtMine(Math.round(mineRate(mg) * 10) / 10)}/s${mg.starsEver ? ` · ${fmtInt(mg.stars)} star${mg.stars === 1 ? '' : 's'}${mg.spent ? ` (${fmtInt(mg.starsEver)} earned)` : ''}` : ''}${mg.shares ? ` · ${fmtInt(mg.shares)} share${mg.shares === 1 ? '' : 's'} at ${fmtPx(mg.px)}` : ''}${mineRankLine(mg) ? ` · rank: ${esc(mineRankLine(mg))}` : ''} <span class="dim">· <button class="link" data-go-fun>open the fun tab</button></span>`)}
-    ${(arc.t2048 || {}).played ? gameRow('2048', '2048', `best ${fmtInt(arc.t2048.best)} · best tile ${fmtInt(arc.t2048.bestTile)} · ${fmtInt(arc.t2048.played)} game${arc.t2048.played === 1 ? '' : 's'} · ${fmtInt(arc.t2048.wins)} win${arc.t2048.wins === 1 ? '' : 's'}${arc.t2048.stars ? ` · ${fmtInt(arc.t2048.stars)} stars to the mine` : ''}`) : ''}
-    ${(arc.mahjong || {}).played ? gameRow('mahjong', 'mahjong', `${fmtInt(arc.mahjong.played)} deal${arc.mahjong.played === 1 ? '' : 's'} · ${fmtInt(arc.mahjong.wins)} win${arc.mahjong.wins === 1 ? '' : 's'}${Object.keys(arc.mahjong.bestTime || {}).length ? ` · best ${fmtDur(Math.min(...Object.values(arc.mahjong.bestTime)))}` : ''}${arc.mahjong.stars ? ` · ${fmtInt(arc.mahjong.stars)} stars to the mine` : ''}`) : ''}
+    ${!funOn() ? '' : rec('token mine', `${fmtFull(mg.bank)} tokens banked · ${fmtMine(Math.round(mineRate(mg) * 10) / 10)}/s${mg.starsEver ? ` · ${fmtInt(mg.stars)} star${mg.stars === 1 ? '' : 's'}${mg.spent ? ` (${fmtInt(mg.starsEver)} earned)` : ''}` : ''}${mg.shares ? ` · ${fmtInt(mg.shares)} share${mg.shares === 1 ? '' : 's'} at ${fmtPx(mg.px)}` : ''}${mineRankLine(mg) ? ` · rank: ${esc(mineRankLine(mg))}` : ''} <span class="dim">· <button class="link" data-go-fun>open the fun tab</button></span>`)}
+    ${funOn() && (arc.t2048 || {}).played ? gameRow('2048', '2048', `best ${fmtInt(arc.t2048.best)} · best tile ${fmtInt(arc.t2048.bestTile)} · ${fmtInt(arc.t2048.played)} game${arc.t2048.played === 1 ? '' : 's'} · ${fmtInt(arc.t2048.wins)} win${arc.t2048.wins === 1 ? '' : 's'}${arc.t2048.stars ? ` · ${fmtInt(arc.t2048.stars)} stars to the mine` : ''}`) : ''}
+    ${funOn() && (arc.mahjong || {}).played ? gameRow('mahjong', 'mahjong', `${fmtInt(arc.mahjong.played)} deal${arc.mahjong.played === 1 ? '' : 's'} · ${fmtInt(arc.mahjong.wins)} win${arc.mahjong.wins === 1 ? '' : 's'}${Object.keys(arc.mahjong.bestTime || {}).length ? ` · best ${fmtDur(Math.min(...Object.values(arc.mahjong.bestTime)))}` : ''}${arc.mahjong.stars ? ` · ${fmtInt(arc.mahjong.stars)} stars to the mine` : ''}`) : ''}
     <div class="row"><span>${latestWrapped ? `<button class="link" data-wrapped="${esc(latestWrapped.key)}">latest Wrapped: ${esc(wrappedPeriodLabel(latestWrapped))}</button>` : '<span class="dim">no Wrapped card yet</span>'}</span></div></div>`;
   // achievements: next up (three closest locked badges) above the badge wall; hidden badges show only once earned
   const A = d.achievements || { badges: [], next_up: [], records: {} };
@@ -4951,6 +4962,7 @@ function mineCheck(g) {   // milestones: tested after anything that changes the 
   mineSave();
 }
 function mineOnEvent(sid, ev) {
+  if (!funOn()) return;
   const key = `${sid}:${ev.t}:${ev.ts || ''}:${ev.commit || ''}`; if (mineSeen.includes(key)) return; mineSeen.push(key); if (mineSeen.length > 200) mineSeen.shift();
   const g = mineAccrue();
   const x = mineHas(g, 'double') ? 2 : 1;
@@ -5344,6 +5356,6 @@ function mineRefresh() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.view === 'fun') renderFunView(); });
 
-mineApplyCosmetics(); renderHeader(); renderViews();
+mineApplyCosmetics(); applyFun(); renderHeader(); renderViews();
 connect();
 
