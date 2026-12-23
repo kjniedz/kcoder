@@ -66,6 +66,25 @@ seen during its turns, approximate when sessions run in parallel), and to
 reconnect or clear a limit you reset yourself. Each session's pane and
 sidebar row show its own share.
 
+**More than one Claude account.** If you have two plans of your own, say a
+personal one and a team one, both can be signed in at once (Mac and Linux).
+Click the plan chip in the status bar and choose **Add another Claude
+account**: the sign-in opens in your browser, which signs in as whoever is
+signed in to claude.ai there, so sign out on claude.ai first to add a
+different account. The dialog then lists your accounts with each one's
+limits. Each session runs on one account: new sessions start on the one
+marked "new sessions start here", and a session is moved from its menu or
+with **/account** in its chat. The move takes effect on the next turn and the
+conversation carries over. The plan chip shows the limits of the account the
+open session is on. A limit reached on one account stops only the sessions
+on that account; kcoder does not move a session to another account by
+itself. Each added account has its own Claude Code folder in kcoder's data
+folder, which shares the settings, skills and conversation history of your
+first account and keeps only the sign-in apart. Removing an account forgets
+its sign-in and returns its sessions to the first account. Connectors turned
+on at claude.ai belong to each account, so a session on the second account
+sees that account's connectors.
+
 **The plan's own model by default.** A Claude session in the app starts on
 **default**: kcoder sends Claude Code no model flag, so it picks the model
 exactly as it does in the terminal (the plan's default, or the `model` in

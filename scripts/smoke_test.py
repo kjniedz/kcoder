@@ -36,8 +36,18 @@ FAKE_CLAUDE = textwrap.dedent('''
     import json, os, sys, threading, time
     D = os.environ["KC_FAKE_DIR"]
     mode = json.load(open(os.path.join(D, "mode.json")))
+    CFG = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    ADDED = "claude-accounts" in CFG          # an account added in kcoder: its own folder, its own sign-in
+    LOGIN = os.path.join(CFG, "fake-login.json")
     if sys.argv[1:3] == ["auth", "status"]:
-        print(json.dumps({"loggedIn": True, "authMethod": mode.get("method", "claude.ai"), "apiProvider": "firstParty"}))
+        st = {"loggedIn": True, "authMethod": mode.get("method", "claude.ai"), "apiProvider": "firstParty"}
+        if mode.get("email"):
+            st["email"] = mode["email"]
+        if ADDED:      # like Claude Code: a folder with no sign-in falls back to the default one, with no email
+            st = dict(st, authMethod="oauth_token", email=None)
+            if os.path.exists(LOGIN):
+                st = dict(st, authMethod="claude.ai", subscriptionType="max", **json.load(open(LOGIN)))
+        print(json.dumps(st))
         sys.exit(0)
     if sys.argv[1:2] == ["--version"]:
         print("9.9.9 (fake)"); sys.exit(0)
@@ -49,6 +59,8 @@ FAKE_CLAUDE = textwrap.dedent('''
         with open(os.path.join(D, "login.log"), "a") as f:
             f.write("code %s\\n" % code)
         if code == "good-code":
+            if ADDED:
+                json.dump({"email": mode.get("login_email", "second@example.com")}, open(LOGIN, "w"))
             print("Login successful"); sys.exit(0)
         print("Invalid code"); sys.exit(1)
     lock = threading.Lock()
@@ -92,9 +104,12 @@ FAKE_CLAUDE = textwrap.dedent('''
         if mode.get("report") and n == 1:
             threading.Timer(float(mode["report"].get("after", 2)), report).start()
     out({"type": "system", "subtype": "init", "session_id": "s1", "apiKeySource": "none", "model": mode.get("model", "claude-opus-4-8")})
-    if mode.get("rle"):
-        out({"type": "rate_limit_event", "rate_limit_info": mode["rle"]})
+    rle = (mode.get("rle_by") or {}).get(os.path.basename(CFG) if ADDED else "default") or mode.get("rle")
+    if rle:
+        out({"type": "rate_limit_event", "rate_limit_info": rle})
         time.sleep(1)
+    with open(os.path.join(D, "acct.log"), "a") as al:
+        al.write("%s %s\\n" % (os.path.basename(CFG) if ADDED else "default", "resume" if "--resume" in sys.argv else "new"))
     with open(os.path.join(D, "turns.log"), "a") as tl:
         tl.write("start %d\\n" % os.getpid())
     with open(os.path.join(D, "args.log"), "a") as al:
@@ -427,6 +442,40 @@ def main() -> int:
                         login_log = ""
                     check("claude_login code signs in", r.get("done") is True and r.get("signed_in") is True and "code good-code" in login_log
                           and isinstance(r.get("claude"), dict), json.dumps(r)[:300] + " | " + login_log[-100:])
+                    # a second Claude account: its own folder and sign-in beside the first; a session moved to it
+                    # runs its next turn there and resumes the same conversation
+                    req("claude_login", action="start", account="new")
+                    r = req("claude_login", action="code", code="good-code")
+                    accts = (r.get("claude") or {}).get("accounts") or []
+                    check("a second Claude account signs in beside the first", r.get("signed_in") is True and r.get("account") == "a2"
+                          and [a.get("id") for a in accts] == ["default", "a2"] and accts[1].get("email") == "second@example.com" and accts[1].get("on_plan") is True,
+                          json.dumps(r)[:400])
+
+                    def acct_log():
+                        try:
+                            return open(os.path.join(fake, "acct.log"), encoding="utf-8").read().split()
+                        except OSError:
+                            return []
+
+                    def wait_acct(n):
+                        deadline = time.time() + 30
+                        while time.time() < deadline and len(acct_log()) < n:
+                            time.sleep(0.3)
+                        time.sleep(1.5)
+                        return acct_log()
+                    s5 = req("create", cwd=work, title="accounts", worktree=False)["session"]["id"]
+                    n0 = len(acct_log())
+                    req("send", sid=s5, text="one")
+                    wait_acct(n0 + 2)
+                    r = req("set", sid=s5, account="a2")
+                    req("send", sid=s5, text="two")
+                    log = wait_acct(n0 + 4)[n0:]
+                    check("a session moved to the second account runs there and resumes its conversation",
+                          (r.get("changed") or {}).get("account") == "a2" and log[:4] == ["default", "new", "a2", "resume"], f"{json.dumps(r.get('changed'))} {log}")
+                    r = req("claude_plan", action="remove_account", account="a2")
+                    snap = next((x for x in (req("attach", sid="*").get("sessions") or []) if x.get("id") == s5), {})
+                    check("removing the account sends its sessions back to the first", [a.get("id") for a in (r.get("claude") or {}).get("accounts") or []] == ["default"]
+                          and snap.get("account") == "default" and not os.path.exists(os.path.join(data, "claude-accounts", "a2")), json.dumps(snap)[:200])
         except Exception as exc:  # noqa: BLE001
             check("websocket session + terminal", False, f"{type(exc).__name__}: {exc}")
 

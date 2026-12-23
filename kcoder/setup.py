@@ -21,14 +21,36 @@ from .providers import PROVIDERS, claude_path, make_backend
 CLAUDE_INSTALL_URL = "https://claude.ai/install.sh"
 
 
+def _account_status(account: str | None, refresh: bool = True) -> dict:
+    info = _prov.claude_auth(refresh=refresh, account=account)
+    info["problem"] = _prov.not_on_plan_reason(info)
+    info["limits"] = [{**v, "scope": k} for k, v in _prov.plan_limits(info.get("email")).items()] if info.get("email") or not account else []
+    info["usage"] = _prov.plan_usage(account)
+    return info
+
+
 def claude_status() -> dict:
     """Is Claude Code installed, signed in, and signed in with a Claude plan
-    (not an API key)? Plus any plan limits kcoder is waiting out."""
-    info = _prov.claude_auth(refresh=True)
+    (not an API key)? Plus any plan limits kcoder is waiting out. This is the
+    default account; `accounts` lists it and every account added in kcoder."""
+    from . import accounts, config
+    info = _account_status(None)
     info["path"] = claude_path()
-    info["problem"] = _prov.not_on_plan_reason(info)
-    info["limits"] = [{"scope": k, **v} for k, v in _prov.plan_limits(info.get("email")).items()]
-    info["usage"] = _prov.plan_usage()
+    rows = [dict(info, id=accounts.DEFAULT, label=info.get("email") or "Claude Code's sign-in")]
+    for aid in accounts.ids():
+        saved = accounts.info(aid)
+        if not saved.get("email"):
+            continue                   # added but never signed in to: not an account yet (the next add uses its folder)
+        st = _account_status(aid)
+        if st.get("email") and (saved.get("email") != st["email"] or saved.get("plan") != st.get("plan")):
+            accounts.note(aid, email=st["email"], plan=st.get("plan"))
+        st.update(id=aid, label=st.get("email") or saved.get("email") or "not signed in yet", email=st.get("email") or saved.get("email"))
+        rows.append(st)
+    for r in rows:
+        r.pop("path", None)
+    info["accounts"] = rows
+    info["accounts_supported"] = accounts.supported()
+    info["new_sessions"] = accounts.normalize(config.load().get("claude_account")) or accounts.DEFAULT
     return info
 
 
@@ -44,7 +66,8 @@ def providers_info() -> list:
         if p.kind == "claude":
             st = claude_status()
             row.update(installed=st["installed"], logged_in=st["logged_in"], email=st["email"], on_plan=st["on_plan"],
-                       method=st["method"], problem=st["problem"], limits=st["limits"], usage=st.get("usage") or [])
+                       method=st["method"], problem=st["problem"], limits=st["limits"], usage=st.get("usage") or [],
+                       accounts=st.get("accounts") or [], accounts_supported=st.get("accounts_supported"), new_sessions=st.get("new_sessions"))
             row["configured"] = st["on_plan"]
         rows.append(row)
     return rows
@@ -220,7 +243,8 @@ LOGIN_TIMEOUT = 600
 
 
 class _ClaudeLogin:
-    def __init__(self):
+    def __init__(self, account: str | None = None):
+        self.account = account         # None: the default account, Claude Code's own sign-in
         self.proc = None
         self.fd = None
         self.text = ""
@@ -248,6 +272,8 @@ class _ClaudeLogin:
                 env.pop(k, None)
             env["TERM"] = "xterm-256color"
             env.setdefault("HOME", os.path.expanduser("~"))
+            from . import accounts
+            env.update(accounts.env(self.account))     # an added account signs in inside its own folder
             # the browser Claude Code opens is a script that notes the link for us instead
             try:
                 os.remove(self.browser_file)
@@ -370,24 +396,63 @@ def _data_dir() -> str:
 _login = None
 
 
-def claude_login(action: str = "status", code: str = "") -> dict:
+def claude_login(action: str = "status", code: str = "", account: str | None = None) -> dict:
     """The in-app sign-in: start it (returns the link), ask how it is going,
     hand it the code the page showed, or cancel it. Not on Windows (no pty):
-    the app falls back to a PowerShell window there."""
+    the app falls back to a PowerShell window there. `account` is the Claude
+    account being signed in to: None for the default one, the id of an added
+    one, or "new" (with start) to add one."""
     global _login
     if compat.WINDOWS:
         return {"error": "the in-app sign-in needs a terminal on Windows"}
+    from . import accounts
+    if action == "start":
+        if _login is not None and _login.running():
+            _login.cancel()               # one sign-in at a time
+        try:
+            aid = accounts.add() if account == "new" else accounts.normalize(account)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        _login = _ClaudeLogin(aid)
+        _login.was_new = account == "new"
+        _login.default_before = _prov.claude_auth(refresh=True).get("email") if aid else None
+        return _finish(_login.start())
     if _login is None:
         _login = _ClaudeLogin()
-    if action == "start":
-        return _login.start()
     if action == "code":
-        return _login.send_code(code)
+        return _finish(_login.send_code(code))
     if action == "cancel":
-        return _login.cancel()
-    st = _login.status()
-    if st.get("signed_in") and not getattr(_login, "limits_cleared", False):
-        _login.limits_cleared = True     # a fresh sign-in (maybe another account): the next turn checks the limit again
-        _prov.forget_claude_auth()
-        _prov.clear_plan_limits()
+        return _finish(_login.cancel())
+    return _finish(_login.status())
+
+
+def _finish(st: dict) -> dict:
+    """What a sign-in that just ended means for the account it was for."""
+    from . import accounts
+    aid = _login.account
+    st["account"] = aid or accounts.DEFAULT
+    if not st.get("signed_in") or getattr(_login, "limits_cleared", False):
+        return st
+    _login.limits_cleared = True
+    _prov.forget_claude_auth()
+    info = _prov.claude_auth(refresh=True, account=aid)
+    # a fresh sign-in: the next turn on this account checks its limit again
+    _prov.clear_plan_limits(info.get("email") if aid else None)
+    if aid:
+        if not info.get("logged_in"):
+            st.update(signed_in=False, error="Claude Code finished, but this account's folder holds no sign-in. Try again.")
+            return st
+        accounts.note(aid, email=info.get("email"), plan=info.get("plan"))
+        now_default = _prov.claude_auth(refresh=True).get("email")
+        before = getattr(_login, "default_before", None)
+        if before and now_default and now_default != before:
+            # this Claude Code keeps one sign-in for every folder: the new account replaced the first one
+            st["warning"] = (f"This version of Claude Code keeps a single sign-in: the first account ({before}) was replaced by {now_default}. "
+                             "Two accounts cannot be kept side by side here; sign in to the first one again to go back.")
+        same = [a for a in accounts.ids() if a != aid and (accounts.info(a).get("email") or "").lower() == (info.get("email") or "").lower()]
+        if (before or "").lower() == (info.get("email") or "").lower() or same:
+            st["warning"] = f"{info.get('email')} is already one of your accounts here: to add a second one, sign out of claude.ai in the browser first, then sign in with the other account."
+            if getattr(_login, "was_new", False):
+                accounts.remove(aid)          # the same account twice is not a second account
+                _prov.forget_claude_auth()
     return st

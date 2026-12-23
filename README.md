@@ -158,7 +158,7 @@ Everything else is in `docs/`:
   inbox, stats, settings and the extras (the fun tab and the conditions
   accent, both off until you turn them on).
 - [Working safely](docs/safety.md): trust levels, review, checkpoints,
-  secrets, plan-only billing.
+  secrets, plan-only billing, more than one Claude account.
 - [Automation](docs/automation.md): model routing, previews, scheduled
   tasks, the phone.
 - [The terminal client](docs/terminal.md) and the other AI providers.

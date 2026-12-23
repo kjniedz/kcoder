@@ -13,7 +13,7 @@ const BANNER = [
 const SLASH = [
   ['/help', 'show commands'], ['/clear', 'reset conversation history'], ['/cd', 'change working directory'],
   ['/model', 'switch this session\'s model: pick from the list (or type a name)'], ['/provider', 'same list as /model'],
-  ['/trust', 'how much to ask before acting: pick from the list'], ['/auto', 'toggle auto-approve'],
+  ['/trust', 'how much to ask before acting: pick from the list'], ['/account', 'which of your Claude accounts this session runs on'], ['/auto', 'toggle auto-approve'],
   ['/title', 'set the chat title'], ['/name', 'rename the session'], ['/queue', 'add a follow-up task'],
   ['/fork', 'fork this chat'], ['/compact', 'summarise history to free context'], ['/export', 'download as markdown'], ['/recap', 'where we left off (/recap new rewrites it)'],
   ['/archive', 'archive this chat'], ['/shell', 'toggle the shell pane'], ['/grid', 'sessions: the grid'],
@@ -332,7 +332,7 @@ async function onFrame(msg) {
   if (msg.type === 'event') { onEvent(msg.sid, msg.ev); return; }
   if (msg.type === 'shell') { onShellData(msg.sid, msg.data, msg.exit); return; }
   if (msg.type === 'conditions') { onConditions(msg); return; }
-  if (msg.type === 'plan_usage') { state.claude = { ...(state.claude || {}), usage: msg.usage }; renderClaudeButton(); if (state.dialog === 'claude' && state._renderClaude) state._renderClaude(state.claude); return; }
+  if (msg.type === 'plan_usage') { state.claude = { ...(state.claude || {}), usage: msg.usage }; if (msg.account) { const a = accountRow(msg.account); if (a) a.usage = msg.account_usage || []; } renderClaudeButton(); if (state.dialog === 'claude' && state._renderClaude) state._renderClaude(state.claude); return; }
   if (msg.type === 'notice') { notify(msg.title, msg.body, msg.sid, 'wait', false); return; }   // one toast; the daemon already posted the Mac notification
 }
 
@@ -1235,6 +1235,7 @@ async function phonePaneMenu(sid) {
   const items = [];
   if (s.status === 'working' || s.status === 'waiting') items.push(['interrupt', '■ Interrupt']);
   items.push(['queue', '+ Add a follow-up task'], ['trust', `Trust: ${s.trust || 'read'}…`], ['view', `View: ${VIEWS[pv] || 'chat'}…`]);
+  if (claudeAccounts().length > 1 && isClaudeSession(s)) items.push(['account', `Account: ${accountLabel(s.account)}…`]);
   if (s.project && s.project.git) items.push(['git', 'Git status'], ['pull', '⇣ Pull']);
   if (s.worktree) items.push(['changes', (s.needs_review ? '⚑ ' : '') + 'Review changes'], ['merge', '⇤ Merge into the project'], ['pr', 'Open a PR'], ['discard', 'Discard this work']);
   items.push(['preview', '▶ Preview'], ['instructions', 'Instructions file'], ['export', 'Export'], ['archive', 'Archive']);
@@ -1242,6 +1243,7 @@ async function phonePaneMenu(sid) {
   if (!k) return;
   if (k === 'trust') { const t = await chooseDialog('Trust', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything'], ['dry', 'dry run - plan and diff only, changes nothing']]); if (t) { try { await request('set', { sid, trust: t }); } catch (e) { toast(e.message, 'err'); } } return; }
   if (k === 'view') { const v = await chooseDialog('View', Object.entries(VIEWS)); if (v) setPaneView(sid, v); return; }
+  if (k === 'account') { await pickAccount(sid); return; }
   handleAction({ dataset: { act: k } }, sid);
 }
 function togglePhoneFull(on) {
@@ -1953,6 +1955,7 @@ async function slashCommand(sid, line) {
       }
       case '/provider': modelPicker(sid); return true;
       case '/trust': if (arg) await request('set', { sid, trust: arg }); else toast('trust: ' + s.trust); return true;
+      case '/account': await pickAccount(sid, arg); return true;
       case '/auto': await request('set', { sid, trust: s.trust === 'auto' ? 'read' : 'auto' }); return true;
       case '/title': if (arg) await request('title', { sid, title: arg }); return true;
       case '/name': if (arg) await request('rename', { sid, name: arg }); return true;
@@ -2422,7 +2425,7 @@ function openPalette(initial) {
 function fuzzy(text, q) { let i = 0; for (const ch of q) { i = text.indexOf(ch, i); if (i < 0) return false; i++; } return true; }
 
 // first-run setup: connect an AI provider (API key, or Claude Code for a Claude plan)
-async function refreshProviders() { try { const r = await request('providers'); state.providers = r.providers; state.github = r.github || state.github; const c = (r.providers || []).find((p) => p.kind === 'claude'); if (c) { state.claude = { usage: c.usage, installed: c.installed, logged_in: c.logged_in, email: c.email, on_plan: c.on_plan, method: c.method, problem: c.problem, limits: c.limits || [] }; renderClaudeButton(); } } catch {} return state.providers || []; }
+async function refreshProviders() { try { const r = await request('providers'); state.providers = r.providers; state.github = r.github || state.github; const c = (r.providers || []).find((p) => p.kind === 'claude'); if (c) { state.claude = { usage: c.usage, installed: c.installed, logged_in: c.logged_in, email: c.email, on_plan: c.on_plan, method: c.method, problem: c.problem, limits: c.limits || [], accounts: c.accounts || [], accounts_supported: c.accounts_supported, new_sessions: c.new_sessions }; renderClaudeButton(); } } catch {} return state.providers || []; }
 async function refreshClaude(clear) { try { state.claude = (await request('claude_plan', clear ? { action: 'clear_limits' } : {})).claude; } catch {} renderClaudeButton(); return state.claude || {}; }
 function claudeLimitText(l) { const when = l.until ? new Date(l.until * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'later'; return `${l.scope === 'all' ? 'all Claude models' : l.scope[0].toUpperCase() + l.scope.slice(1)}: ${l.label || 'plan limit'} · back ${when}`; }
 function planPct(u) { return Math.round((u.utilization || 0) * 100) + '%'; }
@@ -2430,13 +2433,34 @@ function planWhen(ts) { return ts ? new Date(ts * 1000).toLocaleString([], { wee
 const PLAN_SHORT = { five_hour: '5h', seven_day: 'wk', seven_day_opus: 'opus wk', seven_day_sonnet: 'sonnet wk', seven_day_overage_included: 'fable wk', overage: 'extra' };
 function planUsageText(u) { return `${u.label || u.limit}: ${planPct(u)} used${u.stale ? ' (window reset; updates on the next turn)' : u.resets_at ? ', resets ' + planWhen(u.resets_at) : ''}`; }
 function planShareText(s) { const sh = s.plan_share || {}; const parts = Object.keys(PLAN_SHORT).filter((k) => sh[k]).map((k) => `${Math.round(sh[k] * 100)}% of ${PLAN_SHORT[k]}`); return parts.length ? parts.join(', ') : ''; }
+// More than one Claude account: the default one is Claude Code's own sign-in, the others are added in the
+// Claude plan dialog. A session runs on one of them; moving it keeps the conversation.
+function claudeAccounts() { return (state.claude || {}).accounts || []; }
+function accountRow(id) { return claudeAccounts().find((a) => a.id === (id || 'default')); }
+function accountLabel(id) { const a = accountRow(id); return a ? (a.email || a.label) : 'the default sign-in'; }
+function isClaudeSession(s) { const p = (state.providers || []).find((x) => x.id === s.provider); return !p || p.kind === 'claude'; }
+function accountChoices(s) { return claudeAccounts().map((a) => [a.id, `${a.label}${a.plan ? ' · ' + a.plan : ''}${!a.on_plan ? ' · not signed in' : (a.limits || []).length ? ' · limit reached' : ''}${a.id === ((s && s.account) || 'default') ? ' · current' : ''}`]); }
+async function pickAccount(sid, arg) {
+  const s = state.sessions.get(sid); if (!s) return;
+  if (!isClaudeSession(s)) { toast('only Claude sessions run on a Claude account', 'warn'); return; }
+  await refreshClaude();
+  const rows = claudeAccounts();
+  if (rows.length < 2) { toast('one Claude account so far: add another under Claude plan', 'warn'); claudeDialog(); return; }
+  let v = null; const q = String(arg || '').trim().toLowerCase();
+  if (q) { const hit = rows.filter((a) => a.id === q || (a.email || '').toLowerCase().includes(q)); if (hit.length === 1) v = hit[0].id; }
+  if (!v) v = await chooseDialog('Claude account for ' + (s.title || s.name), accountChoices(s));
+  if (!v || v === (s.account || 'default')) return;
+  try { await request('set', { sid, account: v }); toast(`${s.name} now runs on ${accountLabel(v)}`, 'ok'); } catch (e) { toast(e.message, 'err'); }
+}
 function renderClaudeButton() {
-  const b = $('#btn-claude'); const c = state.claude; if (!b) return;
+  const b = $('#btn-claude'); let c = state.claude; if (!b) return;
+  const cur = state.sessions.get(state.sid); const mine = cur && cur.account && cur.account !== 'default' ? accountRow(cur.account) : null;
+  if (c && mine) c = { ...c, on_plan: mine.on_plan, limits: mine.limits || [], usage: mine.usage || [], email: mine.email, problem: mine.problem, other: true };   // the open session's own account
   if (!state.connected) { b.textContent = 'plan ?'; b.className = 'warn'; b.title = 'kcoderd is not running, so the Claude plan status is unknown; it comes back when kcoderd starts'; return; }
   if (!c || !c.installed && !c.logged_in && c.on_plan === undefined) { b.textContent = 'Claude'; b.className = ''; return; }
   const lim = c.limits || [];
   b.className = !c.on_plan ? 'warn' : lim.length ? 'warn' : '';
-  const meter = ((state.stats || {}).quota || {}).source && (state.stats.quota.source !== 'none');   // the status bar's weekly meter covers the week
+  const meter = !c.other && ((state.stats || {}).quota || {}).source && (state.stats.quota.source !== 'none');   // the status bar's weekly meter covers the week (the default account's)
   const use = (c.usage || []).filter((u) => !u.stale && (u.limit === 'five_hour' || (u.limit === 'seven_day' && !meter)));
   b.textContent = !c.on_plan ? 'connect Claude' : lim.length ? `plan limit${lim.some((l) => l.scope === 'all') ? '' : ' · ' + lim.map((l) => l.scope).join(', ')}` : use.length ? 'plan ' + use.map((u) => `${PLAN_SHORT[u.limit]} ${planPct(u)}`).join(' · ') : 'plan ✓';
   if (!lim.length && use.some((u) => u.utilization >= 0.8)) b.className = 'warn';
@@ -2798,6 +2822,17 @@ async function claudeDialog(opts = {}) {
   const d = openDialog(`<h2>your Claude plan<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body setup"><div id="cl-login" class="cl-login" hidden></div><div id="cl-body" class="help plain">checking…</div></div>
     <div class="foot"><span class="help plain" id="cl-status"></span><span class="spacer" style="flex:1"></span><button data-cl="check">Check again</button><button class="primary" data-cl="login">Reconnect Claude</button></div>`, 'claude');
   const body = $('#cl-body', d), status = $('#cl-status', d);
+  const acctHtml = (c) => {
+    if (!c.accounts_supported || !c.installed || !c.on_plan) return '';
+    const rows = c.accounts || []; const live = Array.from(state.sessions.values());
+    const list = rows.length < 2 ? '' : rows.map((a) => {
+      const use = (a.usage || []).filter((u) => !u.stale && PLAN_SHORT[u.limit]).map((u) => `${PLAN_SHORT[u.limit]} ${planPct(u)}`).join(' · ');
+      const st = !a.on_plan ? '<b class="warn">not signed in</b>' : (a.limits || []).length ? `<b class="warn" title="${esc(a.limits.map(claudeLimitText).join('\n'))}">limit reached</b>` : `<b class="ok">${esc(a.plan || 'plan')}</b>`;
+      const n = live.filter((s) => (s.account || 'default') === a.id && isClaudeSession(s)).length;
+      return `<div class="row acct-row"><span class="pl" title="${esc(a.org || '')}">${esc(a.label)}</span>${st}<span class="help plain">${esc([use, n ? `${n} session${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · '))}</span><span class="spacer" style="flex:1"></span>${a.id === (c.new_sessions || 'default') ? '<span class="help plain">new sessions start here</span>' : a.on_plan ? `<button class="link" data-acct-new="${esc(a.id)}">use for new sessions</button>` : ''}${a.id !== 'default' ? `<button class="link" data-acct-in="${esc(a.id)}">sign in${a.on_plan ? ' again' : ''}</button><button class="link" data-acct-rm="${esc(a.id)}">remove</button>` : ''}</div>`;
+    }).join('');
+    return `<div class="label-h">accounts</div>${list}<div class="row"><button data-cl="add-account">Add another Claude account</button><span class="help plain">For a second plan of your own, say a personal one and a team one. Each session runs on one account and can be moved from its menu or with /account; the conversation carries over. The sign-in page opens in your browser and signs in as whoever is signed in to claude.ai there, so sign out on claude.ai first to add a different account.</span></div>`;
+  };
   const render = (c) => {
     const lim = c.limits || [];
     body.innerHTML = `<div class="status"><span>Claude Code: ${c.installed ? '<b class="ok">installed</b>' : '<b class="warn">not installed</b>'}</span>
@@ -2806,7 +2841,8 @@ async function claudeDialog(opts = {}) {
       ${(c.usage || []).length ? `<div class="label-h">plan limits in use</div>${c.usage.map((u) => `<div class="row planrow" title="${esc(planUsageText(u))}"><span class="pl">${esc(u.label || u.limit)}</span><span class="meter"><span class="fill ${u.utilization >= 0.8 ? 'hot' : ''}" style="width:${Math.round(u.utilization * 100)}%"></span></span><span class="pv">${planPct(u)}</span><span class="help plain">${u.stale ? 'window reset · updates on the next turn' : u.resets_at ? 'resets ' + esc(planWhen(u.resets_at)) : ''}</span></div>`).join('')}
         ${(() => { const rows = Array.from(state.sessions.values()).filter((s) => s.plan_share && (s.plan_share.five_hour || s.plan_share.seven_day)).sort((a, b) => ((b.plan_share.five_hour || 0) + (b.plan_share.seven_day || 0)) - ((a.plan_share.five_hour || 0) + (a.plan_share.seven_day || 0))).slice(0, 8); return rows.length ? `<div class="label-h">share by session</div>${rows.map((s) => `<div class="row"><span class="sess">${esc(s.name)}</span><span class="help plain">${esc(planShareText(s))}</span></div>`).join('')}<div class="help plain">The increase in each limit seen during a session's turns. Sessions running at the same time share the credit, so treat it as a guide.</div>` : ''; })()}` : '<div class="help plain">How much of the 5-hour and weekly limits is used appears here after the first Claude turn.</div>'}
       ${lim.length ? `<div class="label-h">limits reached</div>${lim.map((l) => `<div class="row"><span>${esc(claudeLimitText(l))}</span></div>`).join('')}
-        <div class="row"><button data-cl="clear">Clear: I reset my limit</button><span class="help plain">Only if you reset it on claude.ai. If it is still used up, the next turn stops again before spending anything.</span></div>` : ''}`;
+        <div class="row"><button data-cl="clear">Clear: I reset my limit</button><span class="help plain">Only if you reset it on claude.ai. If it is still used up, the next turn stops again before spending anything.</span></div>` : ''}
+      ${acctHtml(c)}`;
     body.insertAdjacentHTML('beforeend', `<div class="label-h">connectors</div><div id="cl-conn" class="help plain">checking…</div>
       <div class="row"><button data-cl="manage">Manage claude.ai connectors</button><button data-cl="add">Add a server by URL</button><span class="help plain">Google Drive, Gmail, Linear and the rest are turned on at claude.ai (Settings › Connectors); a server of your own is added by its URL. A new session picks up the change; a running one keeps what it started with.</span></div>`);
     $('[data-cl="login"]', d).textContent = !c.installed ? 'Install Claude Code' : c.on_plan ? 'Reconnect Claude' : 'Connect my Claude plan';
@@ -2829,8 +2865,11 @@ async function claudeDialog(opts = {}) {
   // the page shows a code to paste here instead.
   const remote = isPhone() || !!RELAY;
   const panel = $('#cl-login', d);
-  const loginDone = async () => {
+  let loginAcct = null;            // the account the running sign-in is for: null = the default one
+  const loginDone = async (r) => {
     stopPoll(); const now = await refreshClaude(); render(now);
+    if (r && r.warning) { toast(r.warning, 'warn'); return; }
+    if (loginAcct) { const a = r && r.signed_in ? accountRow(r.account) : null; if (a) toast(`Claude account signed in: ${a.label}. Move a session to it from its menu or with /account.`, 'ok'); return; }
     if (now.on_plan) toast(`Claude plan connected${now.email ? ' as ' + now.email : ''}`, 'ok');
   };
   const showLogin = (r) => {
@@ -2838,8 +2877,8 @@ async function claudeDialog(opts = {}) {
     const link = remote ? r.url : (r.browser_url || r.url);
     if (r.done) {
       panel.dataset.url = '';
-      panel.innerHTML = r.signed_in ? `<div class="help plain"><b class="ok">Signed in.</b> ${esc(r.text || '')}</div>`
-        : `<div class="help plain"><b class="warn">The sign-in did not finish.</b> ${esc(r.text || '')}</div><div class="row"><button data-cl="login">Try again</button></div>`;
+      panel.innerHTML = r.signed_in ? `<div class="help plain"><b class="ok">Signed in.</b> ${esc(r.warning || r.text || '')}</div>`
+        : `<div class="help plain"><b class="warn">The sign-in did not finish.</b> ${esc(r.error || r.text || '')}</div><div class="row"><button data-cl="${loginAcct ? 'add-account' : 'login'}">Try again</button></div>`;
       return;
     }
     if (!link) { panel.innerHTML = `<div class="help plain">starting Claude Code's sign-in… ${esc(r.text || '')}</div>`; return; }
@@ -2856,7 +2895,7 @@ async function claudeDialog(opts = {}) {
     stopPoll(); let n = 0;
     poll = setInterval(async () => {
       if (state.dialog !== 'claude' || ++n > 400) { stopPoll(); return; }
-      try { const s = await request('claude_login'); showLogin(s); if (s.done) await loginDone(); } catch (err) { stopPoll(); status.textContent = err.message; }
+      try { const s = await request('claude_login'); showLogin(s); if (s.done) await loginDone(s); } catch (err) { stopPoll(); status.textContent = err.message; }
     }, 1500);
   };
   const pollPlan = (c) => {        // the Terminal window flow: wait for the login to change
@@ -2867,8 +2906,18 @@ async function claudeDialog(opts = {}) {
       if (now.on_plan && (n > 3 || now.email !== was || !c.on_plan)) { stopPoll(); render(now); status.textContent = ''; toast(`Claude plan connected${now.email ? ' as ' + now.email : ''}`, 'ok'); }
     }, 2000);
   };
-  const startLogin = async () => {
+  const startLogin = async (account) => {
     const c = state.claude || {};
+    loginAcct = account || null;
+    if (account) {                  // an added account: always the in-app sign-in, inside that account's own folder
+      status.textContent = 'starting the sign-in…';
+      const r = await request('claude_login', { action: 'start', account });
+      if (r.error) { status.textContent = r.error; return; }
+      status.textContent = ''; showLogin(r);
+      if (r.done) { await loginDone(r); return; }
+      if (!remote && r.browser_url) openExternal(r.browser_url);
+      pollLogin(); return;
+    }
     if (!c.installed) { const r = await request('connect', { provider: 'claude', action: 'install' }); status.textContent = r.message + ' Waiting for you to sign in…'; pollPlan(c); return; }
     status.textContent = 'starting the sign-in…';
     const r = await request('claude_login', { action: 'start' });
@@ -2878,7 +2927,7 @@ async function claudeDialog(opts = {}) {
     }
     status.textContent = '';
     showLogin(r);
-    if (r.done) { await loginDone(); return; }
+    if (r.done) { await loginDone(r); return; }
     if (!remote && r.browser_url) openExternal(r.browser_url);
     pollLogin();
   };
@@ -2890,9 +2939,25 @@ async function claudeDialog(opts = {}) {
     const a = e.target.closest('a.cl-link'); if (a) { e.preventDefault(); openExternal(a.href); return; }
     const rm = e.target.closest('[data-rm]');
     if (rm) { stopPoll(); if (!(await confirmDialog(`Remove ${rm.dataset.rm}?`, 'New sessions will not have it; a running one keeps it until it ends.'))) { claudeDialog(); return; } try { const r = await request('connectors', { action: 'remove', name: rm.dataset.rm }); if (r.error) throw new Error(r.error); toast('removed', 'ok'); } catch (err) { toast(err.message, 'err'); } claudeDialog(); return; }
+    const an = e.target.closest('[data-acct-new]'), ai = e.target.closest('[data-acct-in]'), ar = e.target.closest('[data-acct-rm]');
+    if (an || ai || ar) {
+      status.textContent = '';
+      try {
+        if (an) { state.claude = (await request('claude_plan', { action: 'new_sessions', account: an.dataset.acctNew })).claude; render(state.claude); toast(`new sessions start on ${accountLabel(an.dataset.acctNew)}`, 'ok'); }
+        else if (ai) await startLogin(ai.dataset.acctIn);
+        else {
+          const id = ar.dataset.acctRm; const label = accountLabel(id);
+          stopPoll(); const yes = await confirmDialog(`Remove ${label}?`, 'kcoder forgets this account\'s sign-in. Its sessions go back to the first account and keep their conversations. The plan itself is not touched.');
+          if (yes) { try { state.claude = (await request('claude_plan', { action: 'remove_account', account: id })).claude; toast(`removed ${label}`, 'ok'); } catch (err) { toast(err.message, 'err'); } }
+          claudeDialog();
+        }
+      } catch (err) { status.textContent = err.message; }
+      return;
+    }
     const b = e.target.closest('[data-cl]'); if (!b) return;
     status.textContent = '';
     try {
+      if (b.dataset.cl === 'add-account') { await startLogin('new'); return; }
       if (b.dataset.cl === 'check') { status.textContent = 'checking…'; render(await refreshClaude()); status.textContent = ''; }
       else if (b.dataset.cl === 'manage') { openExternal('https://claude.ai/settings/connectors'); status.textContent = 'turn the connector on at claude.ai, then "Check again" here'; }
       else if (b.dataset.cl === 'add') {
@@ -2910,7 +2975,7 @@ async function claudeDialog(opts = {}) {
         const inp = $('#cl-code', d); const code = (inp && inp.value || '').trim();
         if (!code) { status.textContent = 'paste the code from the sign-in page first'; return; }
         status.textContent = 'signing in…'; b.disabled = true;
-        try { const r = await request('claude_login', { action: 'code', code }); if (r.error) throw new Error(r.error); status.textContent = ''; showLogin(r); if (r.done) await loginDone(); else b.disabled = false; }
+        try { const r = await request('claude_login', { action: 'code', code }); if (r.error && !r.done) throw new Error(r.error); status.textContent = ''; showLogin(r); if (r.done) await loginDone(r); else b.disabled = false; }
         catch (err) { b.disabled = false; throw err; }
       }
     } catch (err) { status.textContent = err.message; }
@@ -3886,6 +3951,7 @@ async function paneMenu(pane) {
   if (i < state.layout.panes.length - 1) items.push(['right', 'Move this pane right ▶']);
   if (s) {
     items.push(['model', `Model: ${s.provider}/${s.model}`, '/model'], ['trust', `Trust: ${s.trust}`, '/trust']);
+    if (claudeAccounts().length > 1 && isClaudeSession(s)) items.push(['account', `Account: ${accountLabel(s.account)}`, '/account']);
     if (s.status === 'working' || s.status === 'waiting') items.push(['interrupt', 'Interrupt', keyHint('interrupt')]);
     if (s.project && s.project.git) items.push(['git', 'Git status'], ['pull', 'Pull from remote']);
     if (s.worktree) items.push(['merge', 'Merge into project'], ['pr', 'Open PR'], ['discard', 'Discard worktree']);
@@ -3903,6 +3969,7 @@ async function paneMenu(pane) {
       case 'right': moveSplitPane(i, i + 1, false); break;
       case 'fullscreen': toggleFullscreen(); break;
       case 'model': modelPicker(sid); break;
+      case 'account': await pickAccount(sid); break;
       case 'trust': { const t = await chooseDialog('Trust', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything'], ['dry', 'dry run - plan and diff only, changes nothing']]); if (t) await request('set', { sid, trust: t }); break; }
       case 'rename': { const t = await promptDialog('Chat title', '', s.title || ''); if (t) await request('title', { sid, title: t }); break; }
       default: handleAction({ dataset: { act: v } }, sid);

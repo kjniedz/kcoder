@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- More than one Claude account (Mac and Linux): add a second plan of your own
+  under Claude plan, run each session on either one, and move a session
+  between them with `/account`; the conversation carries over. Limits and
+  usage are shown per account.
 - New installs start with the fun tab and the conditions accent off, and with
   trust `write` (ask before shell commands) for new sessions. All three are in
   settings. An install from before this keeps what it had.

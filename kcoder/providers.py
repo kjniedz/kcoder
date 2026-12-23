@@ -534,24 +534,37 @@ _auth_cache: dict = {}
 AUTH_CACHE_SECONDS = 60
 
 
-def claude_auth(refresh: bool = False) -> dict:
-    """{installed, logged_in, method, on_plan, email, error} for the login Claude Code would use in a kcoder turn."""
+def claude_auth(refresh: bool = False, account: str | None = None) -> dict:
+    """{installed, logged_in, method, on_plan, email, plan, org, account, error} for the login Claude Code
+    would use in a kcoder turn on that account (None: the default one, Claude Code's own sign-in)."""
+    from . import accounts
+    account = accounts.normalize(account)
     now = time.time()
-    if not refresh and _auth_cache.get("at", 0) > now - AUTH_CACHE_SECONDS:
-        return dict(_auth_cache["info"])
+    hit = _auth_cache.get(account)
+    if not refresh and hit and hit["at"] > now - AUTH_CACHE_SECONDS:
+        return dict(hit["info"])
     path = claude_path()
-    info = {"installed": path is not None, "logged_in": False, "method": None, "on_plan": False, "email": None, "error": None}
+    info = {"installed": path is not None, "logged_in": False, "method": None, "on_plan": False, "email": None, "plan": None, "org": None,
+            "account": account or accounts.DEFAULT, "error": None}
     if path:
         try:
-            out = subprocess.run([path, "auth", "status", "--json"], capture_output=True, text=True, timeout=20, env=_claude_env())
+            env = _claude_env()
+            env.update(accounts.env(account))
+            out = subprocess.run([path, "auth", "status", "--json"], capture_output=True, text=True, timeout=20, env=env)
             data = json.loads(out.stdout or "{}")
             info["logged_in"] = bool(data.get("loggedIn"))
             info["method"] = data.get("authMethod")
             info["email"] = data.get("email")
+            info["plan"] = data.get("subscriptionType")
+            info["org"] = data.get("orgName")
+            if account and not (info["email"] and info["method"] == "claude.ai"):
+                # a folder with no sign-in of its own: Claude Code falls back to the default account's
+                # login there. A session on this account must never run on another one unnoticed.
+                info["logged_in"] = False
             info["on_plan"] = info["logged_in"] and info["method"] in PLAN_AUTH_METHODS and data.get("apiProvider", "firstParty") == "firstParty"
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError) as exc:
             info["error"] = str(exc)[:200]
-    _auth_cache.update(at=now, info=info)
+    _auth_cache[account] = {"at": now, "info": info}
     return dict(info)
 
 
@@ -563,6 +576,8 @@ def not_on_plan_reason(info: dict) -> str | None:
     if not info["installed"]:
         return "Claude Code is not installed."
     if not info["logged_in"]:
+        if info.get("account") not in (None, "default"):
+            return "This session's Claude account is not signed in. Sign in to it again under Claude plan in settings, or move the session to another account."
         return "Claude Code is not signed in to your Claude account."
     if not info["on_plan"]:
         how = {"api_key": "an API key", "api_key_helper": "an API key helper", "third_party": "a cloud provider account"}.get(info["method"], info["method"] or "an unknown login")
@@ -635,50 +650,73 @@ def plan_limits(email: str | None = None) -> dict:
     if live != data:
         _save_limits(live)
     if email:
-        live = {k: v for k, v in live.items() if not v.get("email") or str(v["email"]).lower() == email.lower()}
+        live = {k.split("|")[0]: v for k, v in live.items() if not v.get("email") or str(v["email"]).lower() == email.lower()}
     return live
 
 
-def clear_plan_limits() -> None:
-    _save_limits({})
+def clear_plan_limits(email: str | None = None) -> None:
+    """Forget the saved limits: all of them, or (with email) that account's and the ones saved before
+    limits carried an account."""
+    if not email:
+        _save_limits({})
+        return
+    _save_limits({k: v for k, v in _load_limits().items() if v.get("email") and str(v["email"]).lower() != email.lower()})
 
 
-def _block(scope: str, until: float, limit: str | None, reason: str) -> None:
+def _limit_key(scope: str, email: str | None, data: dict) -> str:
+    """Limits are kept per scope; a second account's limit for the same scope gets its own key."""
+    cur = data.get(scope)
+    if not cur or not email or not cur.get("email") or str(cur["email"]).lower() == email.lower():
+        return scope
+    return f"{scope}|{email.lower()}"
+
+
+def _block(scope: str, until: float, limit: str | None, reason: str, account: str | None = None) -> None:
     data = plan_limits()
-    data[scope] = {"until": until, "limit": limit, "label": _LIMIT_LABEL.get(limit or "", "plan limit"), "reason": reason[:300],
-                   "email": claude_auth().get("email")}
+    email = claude_auth(account=account).get("email")
+    data[_limit_key(scope, email, data)] = {"until": until, "limit": limit, "label": _LIMIT_LABEL.get(limit or "", "plan limit"), "reason": reason[:300],
+                                            "email": email, "scope": scope}
     _save_limits(data)
 
 
-def _load_usage() -> dict:
-    from . import paths
+def _usage_path(account: str | None = None) -> str:
+    """The default account keeps the file it always had; each added account has its own."""
+    from . import accounts, paths
+    account = accounts.normalize(account)
+    if not account:
+        return paths.PLAN_USAGE_PATH
+    root, ext = os.path.splitext(paths.PLAN_USAGE_PATH)
+    return f"{root}-{account}{ext}"
+
+
+def _load_usage(account: str | None = None) -> dict:
     try:
-        with open(paths.PLAN_USAGE_PATH, "r", encoding="utf-8") as f:
+        with open(_usage_path(account), "r", encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
 
 
-def record_plan_usage(limit: str, utilization: float | None, resets_at: float | None, status: str | None) -> None:
+def record_plan_usage(limit: str, utilization: float | None, resets_at: float | None, status: str | None, account: str | None = None) -> None:
     """Claude Code reports, with every request, how much of a plan limit is used (0..1)."""
     if not limit or utilization is None:
         return
-    from . import paths
-    data = _load_usage()
+    data = _load_usage(account)
     data[limit] = {"utilization": max(0.0, min(1.0, float(utilization))), "resets_at": resets_at, "status": status or "", "seen": time.time(),
                    "label": _LIMIT_LABEL.get(limit, limit)}
-    tmp = paths.PLAN_USAGE_PATH + ".tmp"
+    path = _usage_path(account)
+    tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f)
-    os.replace(tmp, paths.PLAN_USAGE_PATH)
+    os.replace(tmp, path)
 
 
-def plan_usage() -> list:
-    """[{limit, label, utilization, resets_at, seen, stale}] newest window first. A window
-    whose reset time passed is kept at 0 until the next turn reports it."""
+def plan_usage(account: str | None = None) -> list:
+    """[{limit, label, utilization, resets_at, seen, stale}] newest window first, for one account
+    (None: the default). A window whose reset time passed is kept at 0 until the next turn reports it."""
     now = time.time()
     out = []
-    for k, v in _load_usage().items():
+    for k, v in _load_usage(account).items():
         stale = bool(v.get("resets_at")) and float(v["resets_at"]) < now
         out.append({"limit": k, "label": v.get("label") or _LIMIT_LABEL.get(k, k), "utilization": 0.0 if stale else float(v.get("utilization") or 0.0),
                     "resets_at": None if stale else v.get("resets_at"), "seen": v.get("seen"), "stale": stale, "status": v.get("status")})
@@ -686,8 +724,8 @@ def plan_usage() -> list:
     return sorted(out, key=lambda r: order.get(r["limit"], 9))
 
 
-def plan_block_for(model: str | None, email: str | None = None) -> dict | None:
-    lim = plan_limits(email or claude_auth().get("email"))
+def plan_block_for(model: str | None, email: str | None = None, account: str | None = None) -> dict | None:
+    lim = plan_limits(email or claude_auth(account=account).get("email"))
     fam = model_family(model)
     return lim.get("all") or (None if fam == "default" else lim.get(fam))
 
@@ -913,7 +951,9 @@ class ClaudeCodeBackend:
     def run_turn(self, messages: list, model: str, system: str, hooks) -> None:
         from .engine import Interrupted
 
-        auth = claude_auth(refresh=True)   # ~0.2s; a stale "on plan" must never let a turn through
+        from . import accounts
+        account = accounts.normalize(getattr(hooks, "claude_account", None))   # which Claude account this session runs on
+        auth = claude_auth(refresh=True, account=account)   # ~0.2s; a stale "on plan" must never let a turn through
         blocked = plan_block_for(model, auth.get("email"))   # a limit counts only for the account that reached it
         if blocked:
             scope = "all" if plan_limits(auth.get("email")).get("all") else model_family(model)
@@ -966,6 +1006,7 @@ class ClaudeCodeBackend:
         env = _claude_env()
         if getattr(hooks, "session_env", None):
             env.update({k: v for k, v in hooks.session_env().items() if v})
+        env.update(accounts.env(account))      # an added account: its own Claude Code folder, so its own sign-in
         key = (tuple(args), cwd, tuple(sorted(env.items())))
 
         reused = False
@@ -1036,6 +1077,8 @@ class ClaudeCodeBackend:
         """Read one turn's stream-json up to its result. `write` sends the prompt first; `after_result`
         (a turn whose prompt waits for Claude Code to finish reporting) sends it after the first result."""
         from .engine import Interrupted
+        from . import accounts
+        account = accounts.normalize(getattr(hooks, "claude_account", None))   # whose limits and usage this turn reports
 
         self._in_turn = True
         self._proc_used = time.monotonic()
@@ -1119,8 +1162,8 @@ class ClaudeCodeBackend:
                         reports[limit] = (util, resets, info.get("status"))
                     for wk, (wu, wr, ws) in reports.items():
                         try:
-                            prev = _load_usage().get(wk) or {}
-                            record_plan_usage(wk, float(wu), wr, ws if ws is not None else (prev.get("status") if prev.get("resets_at") == wr else ""))
+                            prev = _load_usage(account).get(wk) or {}
+                            record_plan_usage(wk, float(wu), wr, ws if ws is not None else (prev.get("status") if prev.get("resets_at") == wr else ""), account)
                             if getattr(hooks, "plan_usage", None):
                                 hooks.plan_usage(wk, float(wu), wr, ws, prev.get("utilization"))
                         except Exception:  # noqa: BLE001 - bookkeeping never stops a turn
@@ -1129,7 +1172,7 @@ class ClaudeCodeBackend:
                         drop()
                         scope = _LIMIT_SCOPE.get(limit or "", "all")
                         msg = plan_limit_message(scope, limit, resets, credits=credits, model=model)
-                        _block(scope, resets or time.time() + 3600, limit, msg)
+                        _block(scope, resets or time.time() + 3600, limit, msg, account)
                         raise PlanLimitReached(msg, resets_at=resets, scope=scope, limit=limit)
                     if info.get("status") == "allowed_warning" and not getattr(self, "_warned", None) == limit:
                         self._warned = limit

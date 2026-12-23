@@ -733,6 +733,7 @@ class Engine:
     def summarize(self):
         """One model call that writes the handoff summary of the history so far (no tools)."""
         hooks = _CaptureHooks(self._check_interrupt)
+        hooks.claude_account = getattr(self, "claude_account", None)     # the summary runs on the session's own Claude account
         temp = list(self.messages) + [{"role": "user", "content": COMPACT_PROMPT}]
         model = self.turn_model or (routing.model_for(self.provider, "large") if self.model == routing.AUTO else self.model)
         self.backend.run_turn(temp, model, self.system_prompt(), hooks)

@@ -63,6 +63,7 @@ from . import tasks as tasksmod
 from . import uninstall as uninstaller
 from . import worktree as wt
 from . import jobs as jobsmod
+from . import accounts as accountsmod
 from . import rules as rulesmod
 from . import issues as issuesmod
 from . import brief as briefmod
@@ -71,7 +72,7 @@ from . import deploys as deploysmod
 from . import wrapped as wrappedmod
 from . import recap as recapmod
 from . import search as searchmod
-from .providers import close_all_claude, plan_usage as providers_plan_usage
+from .providers import close_all_claude, plan_usage as providers_plan_usage, claude_auth as providers_claude_auth
 from .errors import RequestError
 from .engine import DEFAULT_COMPACT_AT, TRUST_LEVELS, Engine, EngineBusy
 from .providers import PROVIDERS, supports_images
@@ -139,6 +140,7 @@ class Session:
         m["bg_tasks"] = self.bg.view() if self.engine.provider.kind == "claude" else []
         m["cwd"] = self.engine.cwd
         m["trust"] = self.engine.trust
+        m["account"] = getattr(self.engine, "claude_account", None) or accountsmod.DEFAULT   # which Claude account it runs on
         m["auto_approve"] = self.engine.auto_approve
         m["pending_approval"] = self.engine.pending_approval() or (self.pending_review["rid"] if self.pending_review else None)
         m["seq"] = self.seq
@@ -841,11 +843,13 @@ class Manager:
             compact_at=int(self.cfg.get("compact_at") or DEFAULT_COMPACT_AT),
         )
         engine.last_input_tokens = int(meta.get("context_tokens", 0) or 0)
+        engine.claude_account = accountsmod.normalize(meta.get("account")) if provider.kind == "claude" else None
         engine.on_proc = lambda p, sid=sid: self.loop.call_soon_threadsafe(self._note_proc, sid, getattr(p, "pid", None))
         engine.scope = (meta.get("worktree") or {}).get("path")
         engine.before_turn = lambda idx, sid=sid: self._checkpoint(sid, idx)
         engine.router = lambda text, ctx, prov=provider: routing.pick(prov, text, ctx, self.cfg)
-        engine.quota_shift = lambda model, text, ctx, prov=provider: quotamod.shift_model(prov, model, text, ctx, self.cfg)
+        # the weekly meter and its forecast are the default account's: a session on an added account is left alone
+        engine.quota_shift = lambda model, text, ctx, prov=provider: None if getattr(engine, "claude_account", None) else quotamod.shift_model(prov, model, text, ctx, self.cfg)
         engine.fallback_candidates = lambda tier, sid=sid: self.fallbacks(sid, tier)
         if self.cfg.get("handoff", True) is not False:
             engine.on_handoff = lambda summary, text, images, sid=sid: self.loop.call_soon_threadsafe(self._handoff, sid, summary, text, images)
@@ -859,7 +863,7 @@ class Manager:
 
     def create(self, *, cwd: str, provider: str, model: str | None, name: str | None,
                trust: str = "read", worktree: bool | None = None, title: str | None = None,
-               start: str | None = None) -> Session:
+               start: str | None = None, account: str | None = None) -> Session:
         """`worktree` None means the default: a worktree whenever the folder
         is a git repo (config `worktrees`). `start` is the branch/commit the
         session branch begins from (forks pass the parent's branch)."""
@@ -885,6 +889,8 @@ class Manager:
             "provider": provider,
             "model": model or routing.default_model(PROVIDERS[provider], self.cfg),
             "trust": trust if trust in TRUST_LEVELS else "read",
+            # the Claude account it runs on: the one asked for, else the one new sessions start on (None: the default)
+            "account": accountsmod.normalize(account or self.cfg.get("claude_account")) if PROVIDERS[provider].kind == "claude" else None,
             "pinned": False,
             "archived": False,
             "created": now,
@@ -1046,7 +1052,8 @@ class Manager:
         base = re.sub(r"-\d+$", "", meta["name"]) or meta["name"]
         try:
             new = self.create(cwd=info["root"] if info else meta["cwd"], provider=meta["provider"], model=old.engine.model,
-                              name=base, trust=old.engine.trust, title=meta.get("title") or "", worktree=False)
+                              name=base, trust=old.engine.trust, title=meta.get("title") or "", worktree=False,
+                              account=meta.get("account") or accountsmod.DEFAULT)
         except Exception as exc:  # noqa: BLE001
             self._record(old, {"t": "error", "ts": time.time(), "text": f"handoff failed, continuing here: {exc}"})
             return
@@ -1359,7 +1366,11 @@ class Manager:
                 share[event["limit"]] = round(float(share.get(event["limit"]) or 0.0) + float(event["delta"]), 4)
             share["seen"] = time.time()
             share["window"] = {**(share.get("window") or {}), event["limit"]: event.get("resets_at")}
-            self.broadcast_raw(json.dumps({"type": "plan_usage", "usage": providers_plan_usage()}))
+            acct = getattr(session.engine, "claude_account", None)
+            frame = {"type": "plan_usage", "usage": providers_plan_usage()}
+            if acct:                 # a report from an added account: its own meters, beside the default account's
+                frame.update(account=acct, account_usage=providers_plan_usage(acct))
+            self.broadcast_raw(json.dumps(frame))
             self._quota_warn()
         elif t == "fallback":
             session.meta["fallback"] = None if event.get("restored") else {
@@ -1704,6 +1715,10 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 raise RequestError("plan_price_usd must be a number")
             manager.cfg["plan_price_usd"] = price
             config.save({"plan_price_usd": price})
+        if "claude_account" in req:
+            acct = accountsmod.normalize(str(req["claude_account"] or ""))
+            manager.cfg["claude_account"] = acct
+            config.save({"claude_account": acct})
         if "ci_autofix" in req:
             manager.cfg["ci_autofix"] = bool(req["ci_autofix"])
             config.save({"ci_autofix": bool(req["ci_autofix"])})
@@ -1866,7 +1881,8 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         action = str(req.get("action") or "status")
         if action == "start":
             forget_claude_auth()
-        r = await asyncio.get_running_loop().run_in_executor(None, setup.claude_login, action, str(req.get("code") or ""))
+        r = await asyncio.get_running_loop().run_in_executor(None, setup.claude_login, action, str(req.get("code") or ""),
+                                                             str(req.get("account") or "") or None)
         if r.get("done"):
             r["claude"] = await asyncio.get_running_loop().run_in_executor(None, setup.claude_status)
         return r
@@ -1890,9 +1906,32 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
 
     if t == "claude_plan":
         # the Claude account kcoder runs on: status, and clearing limits the user reset themselves
-        from .providers import clear_plan_limits
-        if req.get("action") == "clear_limits":
-            clear_plan_limits()
+        from .providers import clear_plan_limits, forget_claude_auth
+        action = req.get("action")
+        if action == "clear_limits":
+            clear_plan_limits(str(req.get("email") or "") or None)
+        elif action == "remove_account":
+            acct = accountsmod.normalize(str(req.get("account") or ""))
+            if not acct:
+                raise RequestError("no such account")
+            busy = [s.meta["name"] for s in manager.sessions.values() if getattr(s.engine, "claude_account", None) == acct and s.engine.busy]
+            if busy:
+                raise RequestError(f"{', '.join(busy[:3])} {'is' if len(busy) == 1 else 'are'} working on this account; stop or wait first")
+            for s in manager.sessions.values():       # its sessions go back to the default account
+                if getattr(s.engine, "claude_account", None) == acct:
+                    s.engine.claude_account = None
+                    s.meta["account"] = None
+                    s.save_meta()
+            if manager.cfg.get("claude_account") == acct:
+                manager.cfg["claude_account"] = None
+                config.save({"claude_account": None})
+            await asyncio.get_running_loop().run_in_executor(None, accountsmod.remove, acct)
+            forget_claude_auth()
+            manager.broadcast_sessions()
+        elif action == "new_sessions":
+            acct = accountsmod.normalize(str(req.get("account") or ""))
+            manager.cfg["claude_account"] = acct
+            config.save({"claude_account": acct})
         return {"claude": await asyncio.get_running_loop().run_in_executor(None, setup.claude_status)}
 
     if t == "connectors":
@@ -2153,6 +2192,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 model=req.get("model"),
                 name=req.get("name"),
                 trust=trust,
+                account=str(req.get("account") or "") or None,
                 worktree=None if req.get("worktree") is None else bool(req.get("worktree")),
                 title=req.get("title"),
             )
@@ -2745,6 +2785,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             name=f"{session.meta['name']}-fork", trust=engine.trust,
             title=f"{session.meta.get('title') or session.meta['name']} (fork)",
             start=parent_wt["branch"] if parent_wt else None,
+            account=session.meta.get("account") or accountsmod.DEFAULT,
         )
         new.engine.messages[:] = messages
         new.engine.last_input_tokens = engine.last_input_tokens
@@ -2792,6 +2833,22 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             engine.trust = req["trust"]
             session.meta["trust"] = engine.trust
             changed["trust"] = engine.trust
+        if req.get("account"):
+            # which Claude account the session runs on, from its next turn: the conversation carries over,
+            # since every account reads the same transcripts
+            if engine.provider.kind != "claude":
+                raise RequestError("only Claude sessions run on a Claude account")
+            if not accountsmod.known(str(req["account"])):
+                raise RequestError("no such Claude account")
+            acct = accountsmod.normalize(str(req["account"]))
+            if acct != getattr(engine, "claude_account", None):
+                engine.claude_account = acct
+                session.meta["account"] = acct
+                who = await asyncio.get_running_loop().run_in_executor(None, lambda: providers_claude_auth(account=acct))
+                manager._record(session, {"t": "system", "ts": time.time(),
+                                          "text": f"Claude account: {who.get('email') or ('the default sign-in' if not acct else 'not signed in yet')}"
+                                                  + (" (from the next turn)" if engine.busy else "")})
+            changed["account"] = acct or accountsmod.DEFAULT
         if req.get("provider"):
             pid = req["provider"]
             if pid not in PROVIDERS:
