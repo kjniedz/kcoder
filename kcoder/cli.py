@@ -413,7 +413,7 @@ class TurnRenderer:
         for ev in events:
             t = ev["t"]
             if t == "user":
-                imgs = "".join(f" [{ACCENT}]🖼 {escape(i)}[/{ACCENT}]" for i in ev.get("images", []))
+                imgs = "".join(f" [{ACCENT}]🖼 {escape(i)}[/{ACCENT}]" for i in ev.get("images", [])) + "".join(f" [{ACCENT}]📎 {escape(i)}[/{ACCENT}]" for i in ev.get("files", []))
                 console.print(f"[bold green]you>[/bold green] {escape(ev['text'])}{imgs}", highlight=False)
             elif t == "assistant_end":
                 console.print("[bold #7FC5FF]kcoder>[/bold magenta]")

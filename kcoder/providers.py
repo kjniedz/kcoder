@@ -987,6 +987,11 @@ class ClaudeCodeBackend:
             args += ["--permission-mode", "plan"]     # dry run: Claude Code reads and plans, edits are off
         else:
             args += ["--permission-mode", "default"]   # headless: anything needing approval is denied
+        if not one_off and getattr(hooks, "sid", None):
+            from . import paths
+            updir = os.path.join(paths.SESSIONS_DIR, str(hooks.sid), "uploads")
+            if os.path.isdir(updir):       # files attached to a message live outside the project: let Claude read them
+                args += ["--add-dir", updir]
         if system:
             args += ["--append-system-prompt", system]
         settings = _claude_settings(getattr(hooks, "sid", None))

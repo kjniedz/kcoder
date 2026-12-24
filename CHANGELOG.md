@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- Attach files to a message: a paperclip in the composer opens the file
+  picker (photo library, camera or Files on the phone). PDFs, spreadsheets
+  and other files up to 64 MB are saved on the Mac and the model is told
+  where to read them. From the phone they are sealed end to end.
 - More than one Claude account (Mac and Linux): add a second plan of your own
   under Claude plan, run each session on either one, and move a session
   between them with `/account`; the conversation carries over. Limits and

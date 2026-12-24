@@ -1434,9 +1434,10 @@ class Manager:
         session.meta["queue"] = queue
         text = task.get("text") if isinstance(task, dict) else str(task)
         images = [p for p in (task.get("images") or []) if isinstance(p, str) and os.path.isfile(p)] if isinstance(task, dict) else []
+        files = [p for p in (task.get("files") or []) if isinstance(p, str) and os.path.isfile(p)] if isinstance(task, dict) else []
         try:
-            self.record_user(session, text, images)
-            session.engine.send(text, images)
+            self.record_user(session, text, images, files)
+            session.engine.send(_with_files(text, files), images)
             self._record(session, {"t": "queue", "ts": time.time(), "remaining": len(queue), "started": text[:200]})
         except EngineBusy:
             queue.insert(0, task)
@@ -1461,11 +1462,14 @@ class Manager:
             if client.wants(session.id):
                 client.queue.put_nowait(frame)
 
-    def record_user(self, session: Session, text: str, images: list) -> None:
-        self._record(session, {
+    def record_user(self, session: Session, text: str, images: list, files: list | None = None) -> None:
+        ev = {
             "t": "user", "ts": time.time(), "text": text,
             "images": [os.path.basename(p) for p in images],
-        })
+        }
+        if files:
+            ev["files"] = [os.path.basename(p) for p in files]
+        self._record(session, ev)
 
     def _track_commits(self, session: Session) -> None:
         """Runs in a worker thread after a turn (and after explicit git actions)."""
@@ -1612,6 +1616,96 @@ def _save_images(session: Session, images: list) -> list:
     return out
 
 
+MAX_FILE_BYTES = 64 * 1024 * 1024     # one attached file
+MAX_FILES = 12
+_PUT_PIECE = 1024 * 1024              # the most one "upload_put" piece may carry
+_PUT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+
+
+def _upload_name(name: str) -> str:
+    """A safe file name for an attachment that keeps what the user called it."""
+    import unicodedata
+    base = os.path.basename(str(name or "").replace("\\", "/"))
+    base = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "-", base).strip("-.") or "file"
+    stem, ext = os.path.splitext(base)
+    return f"{int(time.time() * 1000)}-{secrets.token_hex(3)}-{stem[:60].strip('-.') or 'file'}{ext[:12]}"
+
+
+def _upload_put(sid: str, req: dict) -> dict:
+    """One piece of a file a client is attaching: written to <session dir>/uploads/<name>.part and
+    renamed on the last piece. In pieces so a phone can send a large file through the relay, sealed."""
+    updir = os.path.join(session_dir(sid), "uploads")
+    try:
+        data = base64.b64decode(str(req.get("data") or ""), validate=True)
+    except ValueError:
+        raise RequestError("that piece of the file did not arrive whole")
+    if len(data) > _PUT_PIECE:
+        raise RequestError("that piece of the file is too big")
+    name = str(req.get("up") or "")
+    if not name:
+        os.makedirs(updir, exist_ok=True)
+        for old in os.listdir(updir):      # uploads that never finished
+            full = os.path.join(updir, old)
+            try:
+                if old.endswith(".part") and time.time() - os.path.getmtime(full) > 3600:
+                    os.remove(full)
+            except OSError:
+                pass
+        name = _upload_name(req.get("name"))
+        open(os.path.join(updir, name + ".part"), "wb").close()
+    elif not _PUT_NAME_RE.match(name) or ".." in name or name.endswith(".part"):
+        raise RequestError("no such upload")
+    part = os.path.join(updir, name + ".part")
+    if not os.path.isfile(part):
+        raise RequestError("no such upload")
+    size = os.path.getsize(part) + len(data)
+    if size > MAX_FILE_BYTES:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise RequestError(f"too big to attach ({MAX_FILE_BYTES // (1024 * 1024)} MB max)")
+    with open(part, "ab") as f:
+        f.write(data)
+    if req.get("last"):
+        os.replace(part, os.path.join(updir, name))
+    return {"up": name, "size": size}
+
+
+def _claim_uploads(from_sid: str, session: Session, names) -> list:
+    """Paths of finished uploads named by a client. They were sent to `from_sid`; when that session
+    has handed off, they move to the session the message really goes to."""
+    out = []
+    src = os.path.join(session_dir(from_sid), "uploads")
+    dest = os.path.join(session.dir, "uploads")
+    for name in (names or [])[:MAX_FILES]:
+        name = str(name or "")
+        if not _PUT_NAME_RE.match(name) or ".." in name or name.endswith(".part"):
+            continue
+        full = os.path.join(src, name)
+        if not os.path.isfile(full):
+            continue
+        if src != dest:
+            try:
+                os.makedirs(dest, exist_ok=True)
+                shutil.move(full, os.path.join(dest, name))
+                full = os.path.join(dest, name)
+            except OSError:
+                pass
+        out.append(full)
+    return out
+
+
+def _with_files(text: str, files: list) -> str:
+    """The message as the model gets it: attached files are named by path, for it to read."""
+    if not files:
+        return text
+    note = "(attached file" + ("" if len(files) == 1 else "s") + ", saved on this machine: " + ", ".join(files) + " - read as needed)"
+    return f"{text}\n\n{note}" if text.strip() else note
+
+
 def _save_task_images(tid: str, images: list) -> list:
     return _write_uploads(os.path.join(paths.DATA_DIR, "task-uploads", tid), images)
 
@@ -1638,6 +1732,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             f.seek(offset)
             part = f.read(_UPLOAD_PIECE)
         return {"data": base64.b64encode(part).decode("ascii"), "ctype": ctype, "size": size, "more": offset + len(part) < size}
+
+    if t == "upload_put":
+        return _upload_put(_session(manager, req.get("sid")).id, req)
 
     if t == "list":
         return {"sessions": [s.snapshot() for s in manager.sessions.values()], "stats": manager.stats()}
@@ -2473,8 +2570,16 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         text = req.get("text") or ""
         if req.get("images") and not supports_images(engine.provider.id, engine.turn_model if engine.model == routing.AUTO else engine.model):
             raise RequestError(f"{engine.model} can't take images; switch the model (/model) or send without them")
-        images = _save_images(session, req.get("images") or [])
-        if not text.strip() and not images:
+        # an image sent in pieces first (a phone, through the relay) is named here as {"upload": name}
+        sent, piecewise = [], []
+        for img in (req.get("images") or []) if isinstance(req.get("images"), list) else []:
+            (piecewise if isinstance(img, dict) and img.get("upload") else sent).append(img)
+        images = _save_images(session, sent)
+        for path_ in _claim_uploads(str(req.get("sid") or ""), session, [i.get("upload") for i in piecewise]):
+            if mimetypes.guess_type(path_)[0] in _IMAGE_TYPES and os.path.getsize(path_) <= MAX_IMAGE_BYTES and len(images) < MAX_IMAGES:
+                images.append(path_)
+        files = _claim_uploads(str(req.get("sid") or ""), session, req.get("files") if isinstance(req.get("files"), list) else [])
+        if not text.strip() and not images and not files:
             raise RequestError("empty message")
         if conditions.note_session_turn():
             log.info("full-moon session: badge unlocked")
@@ -2485,14 +2590,16 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 item = {"text": text, "added": time.time()}
                 if images:
                     item["images"] = images      # saved under the session's uploads: they go with the follow-up
+                if files:
+                    item["files"] = files
                 session.meta.setdefault("queue", []).append(item)
                 session.save_meta()
                 manager.broadcast_sessions()
                 return {"queued": True, "position": len(session.meta["queue"])}
             raise RequestError("session is busy; wait for the current turn to finish")
         try:
-            manager.record_user(session, text, images)
-            engine.send(text, images)
+            manager.record_user(session, text, images, files)
+            engine.send(_with_files(text, files), images)
         except EngineBusy:
             raise RequestError("session is busy; wait for the current turn to finish")
         return {}

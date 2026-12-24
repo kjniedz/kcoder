@@ -151,6 +151,17 @@ blocks. If the session's model cannot take images (DeepSeek, Qwen, GLM,
 MiniMax, most Kimi models) a warning sits under the thumbnails and the
 send asks first instead of failing quietly.
 
+**Files in a message.** The paperclip in the composer opens the system's
+file picker; on the phone that is the photo library, the camera or Files.
+Dropping files on the composer does the same. Images attach as above, a
+short text file goes into the message as a chip, and anything else (a PDF,
+a spreadsheet, a zip, a long log; 64 MB each, 12 per message) is attached
+as a file: it is saved with the session (`uploads/` in its folder) when you
+send, and the message tells the model where it is so it can read it. Files
+travel to the Mac in pieces over the same connection as everything else,
+so from the phone they are sealed end to end and the relay cannot read
+them.
+
 **Voice input.** "voice input" in the palette dictates into the
 message; the words land in the input for you to edit, and nothing is ever
 sent by voice. Run it again, or pause, to stop. In the

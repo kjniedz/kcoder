@@ -325,6 +325,24 @@ def main() -> int:
                     check("clear starts a fresh claude process", ok3 and len(turns) >= 3 and turns[-1][1] not in pids and turns[-1][2] == "1",
                           f"turn_end {ok3}; turns.log tail {log_lines[-4:]}")
                     pid3 = int(turns[-1][1]) if turns and turns[-1][1].isdigit() else 0
+                    # a file attached to a message: sent in pieces, saved with the session, named in the message
+                    import base64 as b64mod
+                    blob = bytes(range(256)) * 40
+                    r1 = req("upload_put", sid=sid, name="my report (1).pdf", data=b64mod.b64encode(blob[:6000]).decode())
+                    r2 = req("upload_put", sid=sid, up=r1.get("up"), data=b64mod.b64encode(blob[6000:]).decode(), last=True)
+                    saved = os.path.join(data, "sessions", sid, "uploads", str(r2.get("up")))
+                    r = req("send", sid=sid, text="see the file", files=[r2.get("up"), "../meta.json"])
+                    ok4 = wait_turn_end()
+                    try:
+                        same = open(saved, "rb").read() == blob
+                    except OSError:
+                        same = False
+                    check("a file attached in pieces is saved whole", ok4 and same and str(r2.get("up")).endswith("-my-report-1.pdf") and r2.get("size") == len(blob),
+                          f"turn_end {ok4}; {json.dumps(r1)[:120]} {json.dumps(r2)[:120]} {json.dumps(r)[:120]}")
+                    r = req("upload_put", sid=sid, up="../../token", data="AAAA", last=True)
+                    check("an upload cannot name a path", "error" in r or r.get("ok") is False, json.dumps(r)[:200])
+                    turns = [l.split() for l in open(os.path.join(fake, "turns.log"), encoding="utf-8").read().split("\n") if l.startswith("turn ")]
+                    pid3 = int(turns[-1][1]) if turns and turns[-1][1].isdigit() else pid3
                     r = req("archive", sid=sid)
                     time.sleep(1.5)
                     check("archive ends the claude process", r.get("ok", True) and "error" not in r and not compat.pid_alive(pid3), json.dumps(r)[:200])

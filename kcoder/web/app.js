@@ -575,7 +575,7 @@ function buildChatHtml(store, sid, opts = {}) {
     switch (e.t) {
       case 'user': {
         userTurn++;
-        const imgs = (e.images || []).map((i) => attachmentHtml(sid, i)).join('');
+        const imgs = (e.images || []).map((i) => attachmentHtml(sid, i)).join('') + (e.files || []).map((f) => `<span class="att-label" title="${esc(f)}">📎 ${esc(fileLabel(f))}</span>`).join('');
         out.push(`<div class="msg msg-user" data-turn="${userTurn}" data-i="${idx}"><span class="who">you&gt;</span><div class="bubble">${esc(e.text)}${imgs ? `<div class="images">${imgs}</div>` : ''}</div>` +
           (opts.compact ? '' : `<div class="actions"><button data-act="undo" title="Undo to here: restore the worktree and the conversation to just before this message">↶</button><button data-act="edit" title="Edit and resend">✎</button><button data-act="fork" title="Fork from here">⑂</button><button data-act="copy" title="Copy message">⧉</button></div>`) + `</div>`);
         break;
@@ -738,7 +738,7 @@ function buildTermHtml(store, sid, opts = {}) {
   }
   for (const e of list) {
     switch (e.t) {
-      case 'user': out.push(`<span class="t-you">you&gt;</span> ${esc(e.text)}${(e.images || []).map((i) => ` <span class="t-acc">🖼 ${esc(i)}</span>`).join('')}\n`); break;
+      case 'user': out.push(`<span class="t-you">you&gt;</span> ${esc(e.text)}${(e.images || []).map((i) => ` <span class="t-acc">🖼 ${esc(i)}</span>`).join('')}${(e.files || []).map((f) => ` <span class="t-acc">📎 ${esc(fileLabel(f))}</span>`).join('')}\n`); break;
       case 'assistant_end': out.push(`<span class="t-k">kcoder&gt;</span>\n${esc(e.text)}\n`); break;
       case 'usage': out.push(`<span class="t-dim">✓ ${e.elapsed != null ? Number(e.elapsed).toFixed(1) + 's · ' : ''}${fmtInt(e.input)} in → ${fmtInt(e.output)} out tokens</span>\n`); break;
       case 'tool_call': { out.push(`<span class="t-dim">⚙ ${esc(e.description)}</span>\n`); const live = store.toolLive && store.toolLive[e.id]; if (live) out.push(`<span class="t-dim">${esc(stripAnsi(live)).split('\n').slice(-12).join('\n')}</span>\n`); break; }
@@ -1415,6 +1415,23 @@ function loadUpload(sid, name) {
   upCache.set(key, p);
   p.catch(() => { upCache.delete(key); each((im) => im.replaceWith(Object.assign(document.createElement('span'), { className: 'att-label', textContent: '🖼 ' + name }))); });
 }
+function fileLabel(name) { return String(name).replace(/^\d{13}-[0-9a-f]{6}-/, ''); }   // an attached file as the user named it
+function fmtBytes(n) { return n < 1024 ? n + ' B' : n < 1024 * 1024 ? Math.round(n / 1024) + ' kB' : (n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0) + ' MB'; }
+// A file goes to the Mac in pieces over the socket (sealed end to end through the relay), then the message names it.
+const PUT_PIECE = 256 * 1024, MAX_FILE_BYTES = 64 * 1024 * 1024, MAX_FILES = 12;
+function b64Bytes(u) { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+async function putUpload(sid, blob, name, onProgress) {
+  let up = null, offset = 0;
+  do {
+    const u = new Uint8Array(await blob.slice(offset, offset + PUT_PIECE).arrayBuffer());
+    offset += u.length;
+    const r = await request('upload_put', { sid, name, up, data: b64Bytes(u), last: offset >= blob.size });
+    up = r.up;
+    if (onProgress) onProgress(blob.size ? offset / blob.size : 1);
+  } while (offset < blob.size);
+  return up;
+}
+function dataUrlBlob(url) { const [head, data] = String(url).split(','); const bin = atob(data || ''); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: head.slice(5).split(';')[0] || 'image/png' }); }
 function uploadUrl(sid, name) { return `/uploads/${encodeURIComponent(sid)}/${encodeURIComponent(name)}?token=${encodeURIComponent(state.token || '')}`; }
 function attachmentHtml(sid, name) {
   if (!/\.[a-z0-9]{2,5}$/i.test(name)) return `<span class="att-label">🖼 ${esc(name)}</span>`;   // rebuilt from an old history: no file
@@ -1646,12 +1663,12 @@ function stashDraft(form, key) {
   if (!key && comp.movedTo) return;            // its draft already went to the new session (a handoff); a copy would overwrite what is typed there
   if (key) comp.movedTo = key;
   const k = key || comp.sid;
-  if (!comp.ta.value && !comp.pastes.size && !comp.images.length) { if (!key) state.drafts.delete(k); return; }
-  state.drafts.set(k, { text: comp.ta.value, start: comp.ta.selectionStart, end: comp.ta.selectionEnd, pastes: new Map(comp.pastes), images: comp.images.slice() });
+  if (!comp.ta.value && !comp.pastes.size && !comp.images.length && !comp.files.length) { if (!key) state.drafts.delete(k); return; }
+  state.drafts.set(k, { text: comp.ta.value, start: comp.ta.selectionStart, end: comp.ta.selectionEnd, pastes: new Map(comp.pastes), images: comp.images.slice(), files: comp.files.slice() });
 }
 function stashDraftsOf(sid, key) { for (const form of $$('.composer')) if (form._comp && form._comp.sid === sid) stashDraft(form, key); }
 function restoreDraftsInto(sid) {   // a composer for the session is already on screen (a wall pane): fill it now rather than at its next mount
-  for (const form of $$('.composer')) { const c = form._comp; if (c && c.sid === sid && form.getClientRects().length && !c.ta.value && !c.pastes.size && !c.images.length) { restoreDraft(c); c.ta.dispatchEvent(new Event('input')); return; } }   // on screen only: a hidden view's pane must not swallow it
+  for (const form of $$('.composer')) { const c = form._comp; if (c && c.sid === sid && form.getClientRects().length && !c.ta.value && !c.pastes.size && !c.images.length && !c.files.length) { restoreDraft(c); c.ta.dispatchEvent(new Event('input')); return; } }   // on screen only: a hidden view's pane must not swallow it
 }
 function clearComposerSlot(slot) { if (!slot) return; stashDraft($('.composer', slot)); slot.innerHTML = ''; }
 function restoreDraft(comp) {
@@ -1659,6 +1676,7 @@ function restoreDraft(comp) {
   state.drafts.delete(comp.sid);
   for (const [n, p] of d.pastes) comp.pastes.set(n, p);
   comp.images = d.images.slice();
+  comp.files = (d.files || []).slice();
   comp.ta.value = d.text;
   try { comp.ta.setSelectionRange(d.start, d.end); } catch (e) { /* not focused yet */ }
   renderChips(comp); renderAtts(comp);
@@ -1671,7 +1689,7 @@ function mountComposer(slot, sid, termStyle) {
   const menu = $('.menu', form);
   const chips = $('.chips', form);
   const atts = $('.attachments', form);
-  const comp = { sid, form, ta, menu, chips, atts, pastes: new Map(), images: [], menuItems: [], menuSel: 0, menuKind: null, histIdx: -1, draft: '' };
+  const comp = { sid, form, ta, menu, chips, atts, pastes: new Map(), images: [], files: [], menuItems: [], menuSel: 0, menuKind: null, histIdx: -1, draft: '' };
   if (termStyle) $('.prompt-label', form).hidden = false; else $('.prompt-label', form).hidden = true;
   if (slot.closest('.cpane')) ta.placeholder = 'Message kcoder…  (Enter sends)';
   form._comp = comp;
@@ -1684,6 +1702,11 @@ function mountComposer(slot, sid, termStyle) {
   ta.addEventListener('keydown', (e) => onComposerKey(e, comp));
   // the $ button docks this session's shell under the chat (voice input is the mic button and the palette)
   $('.sh', form).addEventListener('click', (e) => { e.preventDefault(); toggleShellDrawer(form); });
+  // the paperclip opens the system's file picker (on a phone: photo library, camera, or files)
+  const picker = Object.assign(document.createElement('input'), { type: 'file', multiple: true, hidden: true });
+  form.appendChild(picker);
+  picker.addEventListener('change', () => { const files = Array.from(picker.files || []); picker.value = ''; if (files.length) addFiles(comp, files); });
+  $('.attach', form).addEventListener('click', (e) => { e.preventDefault(); picker.click(); });
   ta.addEventListener('paste', (e) => onPaste(e, comp));
   form.addEventListener('drop', (e) => { if (state.dragChat || state.dragPane != null) return; const files = Array.from(e.dataTransfer.files || []); if (files.length) { e.preventDefault(); e.stopPropagation(); addFiles(comp, files); } });
   form.addEventListener('dragover', (e) => { if (!state.dragChat && state.dragPane == null) e.preventDefault(); });
@@ -1768,11 +1791,19 @@ function addChip(comp, text, lines, name) {
 function addFiles(comp, files) {
   for (const f of files) {
     if (f.type.startsWith('image/')) { addImage(comp, f); continue; }
-    if (f.size > 2 * 1024 * 1024) { toast(`${f.name}: too big to attach (2 MB max)`, 'warn'); continue; }
+    if (!f.size) { toast(`${f.name}: an empty file, left out`, 'warn'); continue; }
+    if (f.size > 2 * 1024 * 1024) { addFile(comp, f); continue; }
     const reader = new FileReader();
-    reader.onload = () => { const text = String(reader.result || ''); if (/[\x00-\x08\x0E-\x1F]/.test(text.slice(0, 2000))) { toast(`${f.name}: not a text file`, 'warn'); return; } const body = `--- ${f.name} ---\n${text}`; addChip(comp, body, text.split(/\r\n|\r|\n/).length, f.name); };
+    reader.onload = () => { const text = String(reader.result || ''); if (/[\x00-\x08\x0E-\x1F]/.test(text.slice(0, 2000))) { addFile(comp, f); return; } const body = `--- ${f.name} ---\n${text}`; addChip(comp, body, text.split(/\r\n|\r|\n/).length, f.name); };
     reader.readAsText(f);
   }
+}
+// a file that is not an image or a short text: it is saved on the Mac when the message is sent, and the model is told where
+function addFile(comp, f) {
+  if (f.size > MAX_FILE_BYTES) { toast(`${f.name}: too big to attach (${fmtBytes(MAX_FILE_BYTES)} max)`, 'warn'); return; }
+  if (comp.files.length >= MAX_FILES) { toast(`at most ${MAX_FILES} files per message`, 'warn'); return; }
+  comp.files.push({ name: f.name || 'file', size: f.size, file: f });
+  renderAtts(comp);
 }
 function insertAtCursor(ta, s) { const a = ta.selectionStart, b = ta.selectionEnd; ta.value = ta.value.slice(0, a) + s + ta.value.slice(b); ta.selectionStart = ta.selectionEnd = a + s.length; ta.dispatchEvent(new Event('input')); }
 function renderChips(comp) {
@@ -1797,7 +1828,7 @@ async function prepareImage(file) {
   const w = img.naturalWidth, h = img.naturalHeight; const long = Math.max(w, h);
   const png = /png|gif|bmp|webp/.test(file.type) || !file.type;
   const name = file.name && file.name !== 'image.png' ? file.name : `screenshot-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${png ? 'png' : 'jpg'}`;
-  if (long <= MAX_IMAGE_SIDE && file.size <= 4 * 1024 * 1024) return { name, data_url: dataUrl, w, h, scaled: false };
+  if (long <= MAX_IMAGE_SIDE && file.size <= 4 * 1024 * 1024 && (!file.type || /^image\/(png|jpeg|gif|webp)$/.test(file.type))) return { name, data_url: dataUrl, w, h, scaled: false };
   const k = Math.min(1, MAX_IMAGE_SIDE / long); const cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
   const c = document.createElement('canvas'); c.width = cw; c.height = ch;
   const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, 0, 0, cw, ch);
@@ -1821,11 +1852,12 @@ function modelSeesImages(s) {
   return ok(s.model);
 }
 function renderAtts(comp) {
-  comp.atts.hidden = comp.images.length === 0;
+  comp.atts.hidden = comp.images.length === 0 && comp.files.length === 0;
   const s = state.sessions.get(comp.sid);
   const warn = comp.images.length && s && !modelSeesImages(s) ? `<div class="att-warn">⚠ ${esc(s.model)} can't take images: they are left out</div>` : '';
-  comp.atts.innerHTML = comp.images.map((im, i) => im.pending ? `<span class="attachment pending" title="preparing ${esc(im.name)}…">…</span>` : `<span class="attachment" title="${esc(im.name)}${im.w ? ` · ${im.w}×${im.h}` : ''} · click to view"><img src="${im.data_url}" alt="${esc(im.name)}" data-preview="${im.data_url}" data-name="${esc(im.name)}"><span class="x" data-i="${i}" title="remove">✕</span></span>`).join('') + warn;
-  for (const x of $$('.x', comp.atts)) x.onclick = (e) => { e.stopPropagation(); comp.images.splice(Number(x.dataset.i), 1); renderAtts(comp); };
+  comp.atts.innerHTML = comp.images.map((im, i) => im.pending ? `<span class="attachment pending" title="preparing ${esc(im.name)}…">…</span>` : `<span class="attachment" title="${esc(im.name)}${im.w ? ` · ${im.w}×${im.h}` : ''} · click to view"><img src="${im.data_url}" alt="${esc(im.name)}" data-preview="${im.data_url}" data-name="${esc(im.name)}"><span class="x" data-i="${i}" title="remove">✕</span></span>`).join('') +
+    comp.files.map((f, i) => `<span class="attachment file" title="${esc(f.name)} · ${fmtBytes(f.size)}">📎 <span class="fname">${esc(f.name)}</span><span class="fsize">${f.sent != null ? 'sending ' + Math.round(f.sent * 100) + '%' : fmtBytes(f.size)}</span>${comp.sending ? '' : `<span class="x" data-f="${i}" title="remove">✕</span>`}</span>`).join('') + warn;
+  for (const x of $$('.x', comp.atts)) x.onclick = (e) => { e.stopPropagation(); if (x.dataset.f != null) comp.files.splice(Number(x.dataset.f), 1); else comp.images.splice(Number(x.dataset.i), 1); renderAtts(comp); };
 }
 
 // slash + @ menus
@@ -1900,7 +1932,8 @@ function applyMenu(comp) {
 async function submitComposer(comp) {
   const sid = comp.sid;
   let text = expandAll(comp, comp.ta.value).trim();
-  if (!text && !comp.images.length) return;
+  if (!text && !comp.images.length && !comp.files.length) return;
+  if (comp.sending) return;      // files are still on their way to the Mac
   const s = state.sessions.get(sid);
   if (text.startsWith('/') && /^\/[a-z]+/.test(text)) {
     const handled = await slashCommand(sid, text);
@@ -1918,22 +1951,31 @@ async function submitComposer(comp) {
       const ok = await confirmDialog(`${blind.map((b) => b.model).join(', ')} can't take images`, `${images.length} image${images.length === 1 ? '' : 's'} would be left out. Send the text alone?`);
       if (!ok) return;
       images = [];
-      if (!text) return;
+      if (!text && !comp.files.length) return;
     }
   }
+  const files = comp.files.slice();
   try {
+    comp.sending = true;
     for (const t of targets) {
       const ts = state.sessions.get(t);
       const busy = ts && (ts.status === 'working' || ts.status === 'waiting');
-      const r = await request('send', { sid: t, text, images: images.map((im) => ({ name: im.name, data_url: im.data_url })), queue_if_busy: busy });
+      // files first, in pieces; through the relay images go the same way, so no single frame is large
+      const sentFiles = [];
+      for (const f of files) { f.sent = 0; renderAtts(comp); sentFiles.push(await putUpload(t, f.file, f.name, (k) => { f.sent = k; renderAtts(comp); })); }
+      const sentImages = [];
+      for (const im of images) sentImages.push(RELAY ? { upload: await putUpload(t, dataUrlBlob(im.data_url), im.name) } : { name: im.name, data_url: im.data_url });
+      const r = await request('send', { sid: t, text, images: sentImages, files: sentFiles, queue_if_busy: busy });
       historyFor(t).push(text);
       if (r.queued) toast(`${ts ? ts.name + ': ' : ''}queued as follow-up #${r.position}`, 'ok');
     }
     if (targets.length > 1) toast(`sent to ${targets.length} panes`, 'ok');
+    comp.sending = false;
     resetComposer(comp);
   } catch (e) { toast(e.message, 'err'); }
+  finally { comp.sending = false; for (const f of files) delete f.sent; if (comp.files.length) renderAtts(comp); }
 }
-function resetComposer(comp) { comp.ta.value = ''; comp.pastes.clear(); comp.images = []; comp.histIdx = -1; renderChips(comp); renderAtts(comp); hideMenu(comp); comp.ta.dispatchEvent(new Event('input')); }
+function resetComposer(comp) { comp.ta.value = ''; comp.pastes.clear(); comp.images = []; comp.files = []; comp.histIdx = -1; renderChips(comp); renderAtts(comp); hideMenu(comp); comp.ta.dispatchEvent(new Event('input')); }
 
 async function slashCommand(sid, line) {
   const [cmd, ...rest] = line.split(/\s+/); const arg = rest.join(' ').trim();
