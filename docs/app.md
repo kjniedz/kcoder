@@ -278,6 +278,13 @@ it is waiting on marked. A command shows its output instead. The session stays
 yellow ("2 IN THE BACKGROUND") with a chip per agent until they finish, and a
 finished one shows as done for an hour.
 
+A **workflow** (Claude Code's Workflow tool, several agents under one run) is
+listed the same way, with how many of its agents are at work and what the
+busiest one is doing. Click it for its agents, grouped by phase, each with
+its state and step count; click an agent for its every step. A workflow runs
+inside its session's Claude Code, so it ends if the session is archived or
+kcoder is restarted; Claude Code can pick it up again where it stopped.
+
 When Claude Code sends an agent or a job off in the background and ends its
 turn ("I'll report back when they finish"), the report it writes once the
 work is done lands in the chat as a turn of its own, under "background work

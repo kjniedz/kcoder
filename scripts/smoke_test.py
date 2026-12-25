@@ -82,6 +82,18 @@ FAKE_CLAUDE = textwrap.dedent('''
         trans({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-bg", "content": [{"type": "text", "text": "Async agent launched successfully."}]}]},
                "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "agent1", "description": "Research Nevada parks"}})
         trans({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a1", "name": "WebSearch", "input": {"query": "Henderson skate parks"}}]}}, TR + "/subagents/agent-agent1.jsonl")
+    def workflow():              # a workflow sent off with the Workflow tool: two agents in its own folder, one done
+        wd = TR + "/subagents/workflows/wf_test"
+        trans({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu-wf", "name": "Workflow", "input": {"script": "export const meta = {}"}}]}})
+        trans({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-wf", "content": "Workflow launched in background. Task ID: wftask1"}]},
+               "toolUseResult": {"status": "async_launched", "taskId": "wftask1", "taskType": "local_workflow", "workflowName": "parks-sweep", "runId": "wf_test",
+                                 "summary": "Sweep three states for parks", "transcriptDir": wd}})
+        trans({"type": "launched"}, wd + "/journal.jsonl")
+        trans({"type": "started", "agentId": "wa1", "label": "sweep:nevada", "phase": "Sweep"}, wd + "/journal.jsonl")
+        trans({"type": "started", "agentId": "wa2", "label": "sweep:utah", "phase": "Sweep"}, wd + "/journal.jsonl")
+        trans({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w1", "name": "WebSearch", "input": {"query": "Reno skate parks"}}]}}, wd + "/agent-wa1.jsonl")
+        trans({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w2", "name": "WebSearch", "input": {"query": "Moab skate parks"}}]}}, wd + "/agent-wa2.jsonl")
+        trans({"type": "result", "agentId": "wa2", "result": "two parks"}, wd + "/journal.jsonl")
     def report():                # background work finished after the turn: Claude Code writes a turn of its own
         if mode.get("bg"):
             trans({"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\\n<task-id>agent1</task-id>\\n<status>completed</status>\\n<summary>Agent finished</summary>\\n</task-notification>"})
@@ -101,6 +113,10 @@ FAKE_CLAUDE = textwrap.dedent('''
         out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}, "num_turns": n})
         if mode.get("bg") and n == 1:
             launch()
+        if mode.get("wf") and n == 1:
+            workflow()
+        with open(os.path.join(D, "cwd.log"), "a") as cl:
+            cl.write("%d %s\\n" % (os.getpid(), os.getcwd()))
         if mode.get("report") and n == 1:
             threading.Timer(float(mode["report"].get("after", 2)), report).start()
     out({"type": "system", "subtype": "init", "session_id": "s1", "apiKeySource": "none", "model": mode.get("model", "claude-opus-4-8")})
@@ -424,6 +440,26 @@ def main() -> int:
                         break
                 check("its workflow can be read and it shows as done once Claude Code is notified", steps and "WebSearch" in steps[-1].get("text", "") and steps[-1].get("kind") == "tool" and "detail" in steps[-1] and done.get("summary") == "Agent finished",
                       json.dumps([steps, snap.get("bg_tasks")])[:300])
+                # a workflow (the Workflow tool) is background work too: listed with its agents, each one readable
+                mode(wf=True)
+                sid7 = req("create", cwd=work, title="workflow")["session"]["id"]
+                req("send", sid=sid7, text="sweep the parks with a workflow")
+                wf = {}
+                for _ in range(48):
+                    time.sleep(0.25)
+                    snap = next((s for s in req("attach", sid="*").get("sessions", []) if s.get("id") == sid7), {})
+                    wf = next((t for t in snap.get("bg_tasks") or [] if t.get("kind") == "workflow"), {})
+                    if wf.get("status") == "running" and len(wf.get("agents") or []) == 2 and wf.get("doing") and snap.get("status") == "idle":
+                        break
+                ags = {a.get("label"): a.get("status") for a in wf.get("agents") or []}
+                check("a workflow left running shows in the background with its agents", wf.get("description") == "parks-sweep" and wf.get("status") == "running"
+                      and ags == {"sweep:nevada": "running", "sweep:utah": "completed"} and "sweep:nevada" in (wf.get("doing") or "") and "Reno" in (wf.get("doing") or ""),
+                      json.dumps(wf)[:400])
+                r = req("bg_task", sid=sid7, task="wftask1")
+                r2 = req("bg_task", sid=sid7, task="wftask1", agent="wa2")
+                r3 = req("bg_task", sid=sid7, task="wftask1", agent="../../x")
+                check("a workflow's agents can be opened one by one", len((r.get("task") or {}).get("agents") or []) == 2 and (r2.get("task") or {}).get("status") == "completed"
+                      and "Moab" in json.dumps(r2.get("steps") or []) and "error" in r3, json.dumps([r, r2, r3])[:400])
                 mode(report={"after": 2, "text": "the agent is back: 4 parks confirmed"})
                 req("send", sid=sid5, text="thanks")
                 time.sleep(2)

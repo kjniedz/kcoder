@@ -1,5 +1,6 @@
 """Background work a Claude Code session started and left running: agents sent off with
-run_in_background, and Bash commands backgrounded the same way.
+run_in_background, Bash commands backgrounded the same way, and workflows (the Workflow tool always
+runs in the background: its result names a task id and the folder its agents write to).
 
 Claude Code ends the turn as soon as they are launched ("I'll report back"), so kcoder's own
 turn bookkeeping (open tool calls) loses sight of them. Claude Code writes everything down,
@@ -104,6 +105,8 @@ class Tracker:
                     t["summary"] = t.get("summary") or "Claude Code exited before it finished"
                 elif t["kind"] == "agent":
                     self._agent_now(t)
+                elif t["kind"] == "workflow":
+                    self._workflow_now(t)
         return self.view() != before
 
     def _read_new(self) -> None:
@@ -147,7 +150,15 @@ class Tracker:
                 elif b.get("type") == "tool_result":
                     res = row.get("toolUseResult")
                     launch = self.launches.get(b.get("tool_use_id"))
-                    if launch and isinstance(res, dict):
+                    if isinstance(res, dict) and res.get("taskType") == "local_workflow" and res.get("taskId"):
+                        tid = str(res["taskId"])
+                        if tid not in self.tasks:      # a workflow: several agents under one task, in its own folder
+                            self.tasks[tid] = {"id": tid, "kind": "workflow", "description": str(res.get("workflowName") or "workflow"),
+                                               "command": "", "agent_type": "", "status": "running", "since": _ts(row.get("timestamp")),
+                                               "ended": None, "summary": "", "doing": "", "steps": 0, "active": None, "output_file": None,
+                                               "about": str(res.get("summary") or ""), "run": str(res.get("runId") or ""),
+                                               "dir": str(res.get("transcriptDir") or ""), "agents": []}
+                    elif launch and isinstance(res, dict):
                         tid = res.get("agentId") if res.get("isAsync") else res.get("backgroundTaskId")
                         if tid and tid not in self.tasks:
                             body = b.get("content")
@@ -207,6 +218,38 @@ class Tracker:
             t["doing"] = steps[-1]["text"]
         t["steps"] = _count_tools(p, t)
 
+    def _workflow_now(self, t: dict) -> None:
+        """A running workflow: which of its agents are at work, and what the busiest one is doing."""
+        agents = workflow_agents(t.get("dir") or "")
+        offs = t.setdefault("_offs", {})
+        latest, latest_at, steps = None, 0.0, 0
+        for a in agents:
+            p = workflow_agent_path(t, a["id"])
+            if not p:
+                continue
+            try:
+                mtime = os.path.getmtime(p)
+            except OSError:
+                continue
+            o = offs.setdefault(a["id"], {"steps": 0})
+            if o.get("_mtime") != mtime:
+                o["_mtime"] = mtime
+                o["steps"] = _count_tools(p, o)
+            a["steps"] = o["steps"]
+            a["active"] = mtime
+            steps += o["steps"]
+            if a["status"] == "running" and mtime > latest_at:
+                latest, latest_at = a, mtime
+        t["agents"] = agents
+        t["steps"] = steps
+        if latest is not None:
+            t["active"] = latest_at
+            if t.get("_doing_at") != (latest["id"], latest_at):
+                t["_doing_at"] = (latest["id"], latest_at)
+                last = agent_steps(workflow_agent_path(t, latest["id"]), limit=1)
+                on = sum(1 for a in agents if a["status"] == "running")
+                t["doing"] = f"{on} agent{'' if on == 1 else 's'} at work · {latest['label']}" + (": " + last[-1]["text"] if last else "")
+
     # ---- what clients get ------------------------------------------------------
 
     def view(self) -> list:
@@ -218,10 +261,47 @@ class Tracker:
         for t in sorted(running, key=lambda t: t["since"]) + done[:KEEP_FINISHED]:
             out.append({k: t.get(k) for k in ("id", "kind", "description", "command", "agent_type", "status", "since", "ended",
                                                 "summary", "doing", "steps", "active")})
+            if t["kind"] == "workflow":
+                out[-1]["about"] = t.get("about") or ""
+                out[-1]["agents"] = [{k: a.get(k) for k in ("id", "label", "phase", "status", "steps", "active")} for a in t.get("agents") or []]
         return out
 
     def running(self) -> int:
         return sum(1 for t in self.tasks.values() if t["status"] == "running")
+
+
+_AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def workflow_agents(folder: str) -> list:
+    """The agents of a workflow run, in the order they started, from its journal.jsonl: a "started"
+    line opens one (label, phase), a later line with the same agent id (its result) closes it."""
+    agents: dict = {}
+    try:
+        with open(os.path.join(folder, "journal.jsonl"), encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                aid = row.get("agentId")
+                if not aid or not _AGENT_ID.match(str(aid)):
+                    continue
+                a = agents.setdefault(aid, {"id": aid, "label": "", "phase": "", "status": "running", "steps": 0, "active": None})
+                if row.get("type") == "started":
+                    a.update(label=str(row.get("label") or a["label"] or aid), phase=str(row.get("phase") or a["phase"]), status="running")
+                else:
+                    a["status"] = "failed" if row.get("type") in ("error", "failed") else "completed"
+    except OSError:
+        pass
+    return list(agents.values())
+
+
+def workflow_agent_path(t: dict, aid: str) -> str | None:
+    if not t.get("dir") or not _AGENT_ID.match(str(aid or "")):
+        return None
+    p = os.path.join(t["dir"], f"agent-{aid}.jsonl")
+    return p if os.path.exists(p) else None
 
 
 def _count_tools(path: str, t: dict) -> int:

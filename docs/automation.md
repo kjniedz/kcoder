@@ -86,7 +86,9 @@ Part of the [kcoder guide](../README.md#the-guide).
   forward. Every summary stays readable: the **summary** button on the
   handoff notes in both sessions, or `/handoffs` (`/handoffs all` for every
   session, archived ones included), lists them newest first with a copy
-  button. Turn it off in Settings to summarise in place instead; `/compact` does that on
+  button. While the session has work running in the background (an agent, a
+  command or a workflow Claude Code sent off) the handoff waits, with a note
+  in the chat, because archiving the session would end that work. Turn it off in Settings to summarise in place instead; `/compact` does that on
   demand.
 - **Resilience**: sessions, queues and the window layout survive app crashes,
   daemon restarts and reboots. A session that was mid-turn comes back

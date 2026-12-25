@@ -117,6 +117,7 @@ class Session:
         self._events_file = None
         self.shell = None   # phase 6: attached pty
         engine.sid = self.id          # for the connector-approval hook's command line
+        engine.background_busy = lambda: self.bg.running() > 0   # a handoff would end that work: it waits
         self.pending_review = None
         self.jobs: dict = {}          # background jobs (kcoder.jobs.Job) by id   # a push/commit waiting for approval: {rid, kind, trees, description, ts, future}
         self.preview = None  # running dev server (kcoder.preview.Preview)
@@ -3041,6 +3042,28 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                     "status": "running" if open_call else "completed", "since": (open_call or {}).get("since"), "inturn": True}
         elif task is None:
             raise RequestError("no such background task in this session")
+        elif task["kind"] == "workflow":
+            # a workflow: its agents, or (agent=<id>) one of them step by step like any other agent
+            wview = next((v for v in session.bg.view() if v["id"] == tid), None) or {k: task.get(k) for k in ("id", "kind", "description", "status", "since", "ended", "summary", "about", "agents")}
+            aid = str(req.get("agent") or "")
+            if not aid:
+                if task["status"] != "running":      # ended: the agents as the journal left them, none still at work
+                    agents = await asyncio.get_running_loop().run_in_executor(None, bgmod.workflow_agents, task.get("dir") or "")
+                    for a in agents:
+                        if a["status"] == "running":
+                            a["status"] = "stopped"
+                    wview = dict(wview, agents=agents)
+                return {"task": wview}
+            path = bgmod.workflow_agent_path(task, aid)
+            if not path:
+                raise RequestError("this agent has not written anything yet")
+            meta = bgmod.agent_meta(session.bg, "", path)
+            a = next((x for x in (wview.get("agents") or task.get("agents") or []) if x.get("id") == aid), {})
+            status = a.get("status") or "completed"
+            if status == "running" and task["status"] != "running":
+                status = "stopped"
+            view = {"id": tid, "kind": "agent", "description": a.get("label") or meta.get("description") or "agent", "status": status,
+                    "since": None, "ended": None, "summary": "", "workflow": task.get("description") or "workflow", "agent": aid}
         else:
             view = next((v for v in session.bg.view() if v["id"] == tid), None) or {k: task.get(k) for k in ("id", "kind", "description", "status", "since", "ended", "summary")}
             path = session.bg.agent_path(tid) if task["kind"] == "agent" else None

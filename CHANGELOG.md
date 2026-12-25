@@ -5,6 +5,13 @@ is in `git log`.
 
 ## Unreleased
 
+- Workflows Claude Code sends off show in the background tab like agents do:
+  the session goes yellow, and the workflow opens to its agents and their
+  steps.
+- Writing a handoff summary no longer restarts the session's Claude Code. It
+  used to, in the wrong folder, which ended any background agent or workflow
+  and could make the summary come back empty. A handoff now also waits while
+  background work is running.
 - Attach files to a message: a paperclip in the composer opens the file
   picker (photo library, camera or Files on the phone). PDFs, spreadsheets
   and other files up to 64 MB are saved on the Mac and the model is told

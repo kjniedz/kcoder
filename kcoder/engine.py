@@ -123,6 +123,8 @@ RETRY_MAX_SECONDS = 30.0
 # history is summarised before the next turn.
 DEFAULT_COMPACT_AT = 150_000
 
+SUMMARY_WAIT_SECONDS = float(os.environ.get("KCODER_SUMMARY_WAIT") or 300)   # a second read for a summary that came back empty
+
 COMPACT_PROMPT = """We are about to compact this conversation to free up context. Write a
 thorough handoff summary for a fresh instance of yourself that will continue
 the work with no other memory. Do not use any tools. Include, in markdown:
@@ -197,6 +199,10 @@ class _CaptureHooks:
         for piece in it:
             self._check_interrupt()
             self.text += piece or ""
+
+    def reset_text(self):
+        """What was read so far was not the answer (Claude Code was reporting on background work first)."""
+        self.text = ""
 
     def usage(self, i, o, **kw):
         self.usage_in += int(i or 0)
@@ -698,7 +704,23 @@ class Engine:
                     time.sleep(0.25)
 
     def _due_for_compaction(self) -> bool:
-        return bool(self.compact_at) and self.last_input_tokens >= self.compact_at and len(self.messages) >= 4
+        if not (bool(self.compact_at) and self.last_input_tokens >= self.compact_at and len(self.messages) >= 4):
+            return False
+        busy = getattr(self, "background_busy", None)
+        try:
+            waiting = bool(busy and busy())
+        except Exception:  # noqa: BLE001
+            waiting = False
+        if waiting:
+            # agents, commands or a workflow Claude Code left running belong to this session's process:
+            # a handoff archives the session and would end them, so it waits until they are done
+            if not getattr(self, "_handoff_waits", False):
+                self._handoff_waits = True
+                self.emit("notice", text=f"Context is at {self.last_input_tokens:,} tokens. The handoff to a fresh session waits until "
+                                         "the background work here has finished, so that work is not cut off.")
+            return False
+        self._handoff_waits = False
+        return True
 
     def _maybe_compact(self) -> None:
         if self._due_for_compaction():
@@ -734,10 +756,31 @@ class Engine:
         """One model call that writes the handoff summary of the history so far (no tools)."""
         hooks = _CaptureHooks(self._check_interrupt)
         hooks.claude_account = getattr(self, "claude_account", None)     # the summary runs on the session's own Claude account
+        # The same folder, trust, session id and environment as the session's turns. Claude Code keys its
+        # process on these: with anything else the summary restarted the session's Claude process in the
+        # daemon's folder, which ended whatever that process had running in the background and left a
+        # "stopped" report in the queue whose (empty) result was then read as the summary.
+        hooks.cwd = self.cwd
+        hooks.trust = self.trust
+        hooks.sid = getattr(self, "sid", None)
+        hooks.session_env = self.session_env
         temp = list(self.messages) + [{"role": "user", "content": COMPACT_PROMPT}]
         model = self.turn_model or (routing.model_for(self.provider, "large") if self.model == routing.AUTO else self.model)
         self.backend.run_turn(temp, model, self.system_prompt(), hooks)
         self._check_interrupt()      # stopped as the summary finished: nothing is handed off or compacted
+        if not hooks.text.strip() and getattr(self.backend, "process_alive", False) and hasattr(self.backend, "continue_turn"):
+            # Claude Code closed a turn of its own first (a report on background work that ended as the
+            # question went in): the answer to the question is the next result, so read that one
+            deadline = time.monotonic() + SUMMARY_WAIT_SECONDS
+            check = self._check_interrupt
+
+            def bounded():
+                check()
+                if time.monotonic() > deadline:
+                    raise RuntimeError("no summary came back")
+            hooks._check_interrupt = bounded
+            self.backend.continue_turn(temp, model, hooks)
+            self._check_interrupt()
         summary = hooks.text.strip()
         if not summary:
             raise RuntimeError("empty summary")

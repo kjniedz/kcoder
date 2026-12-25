@@ -1252,6 +1252,10 @@ html[data-phone] .sk-row { grid-template-columns: 1fr; } html[data-phone] .sk-ac
 .bgtask-d .body { gap: 8px; }
 .wf-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .wf-sum .spacer { flex: 1; }
+.wf-about { margin: 4px 0 8px; font-size: 12px; color: var(--fg-dim); }
+.wf-agent { display: block; width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--line); border-radius: 0; padding: 6px 2px; cursor: pointer; font: inherit; font-size: 12px; }
+.wf-agent:hover { background: var(--bg-3); }
+.wf-agent.on b { color: var(--accent-text); }
 .wf-sum .err { color: var(--red); }
 .wf-sum button { padding: 1px 8px; font-size: 11px; }
 .wf-tag { background: var(--bg-3); border-radius: 3px; padding: 1px 6px; font-size: 11px; color: var(--fg-dim); }

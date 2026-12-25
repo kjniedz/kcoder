@@ -890,6 +890,7 @@ function setLayout(which) {
 // a session whose turn is over but whose background job (kcoder job run) is still going: not idle, not working
 // (or an agent / command Claude Code left running in the background and will report on: bg_tasks)
 function bgRunning(s) { return (s.bg_tasks || []).filter((t) => t.status === 'running'); }
+function bgKind(t) { return t.kind === 'agent' ? 'agent' : t.kind === 'workflow' ? 'workflow' : 'command'; }
 function jobsRunning(s) { return (s.jobs || []).some((j) => j.status === 'running' || j.status === 'stopping') || bgRunning(s).length > 0; }
 function paneStatus(s) {
   if (s.status === 'paused') return 'paused';
@@ -964,7 +965,7 @@ function renderPaneChrome(pane, s, num) {
     (s.queue && s.queue.length ? `<span title="queued tasks">▶ ${s.queue.length} queued</span>` : '') +
     (git ? `<span class="git-line" title="git">${esc(git.branch || '')}${git.dirty ? ` <span class="dirty">±${git.dirty}</span>` : ''}${git.ahead ? ` ↑${git.ahead}` : ''}</span>` : '') +
     `<span class="spacer"></span>` +
-    (st === 'waiting' ? `<span class="waiting">WAITING ON YOU</span>` : st === 'paused' ? `<span class="waiting">PAUSED</span>` : st === 'job' ? (bgRunning(s).length && !(s.jobs || []).some((j) => j.status === 'running' || j.status === 'stopping') ? `<span class="jobl" title="${esc(bgRunning(s).map((t) => (t.kind === 'agent' ? 'agent: ' : 'command: ') + t.description).join('\n'))}&#10;Claude reports back in this chat when they finish">${bgRunning(s).length} IN THE BACKGROUND</span>` : `<span class="jobl" title="a background job is still running; the agent gets its output when it ends">BACKGROUND JOB</span>`) : st === 'capped' ? `<span>paused (cap)</span>` : st === 'error' ? `<span class="waiting errlabel">ERROR</span><button data-err="${esc(s.id)}" title="what happened, send again, copy a report">details</button>` : '') +
+    (st === 'waiting' ? `<span class="waiting">WAITING ON YOU</span>` : st === 'paused' ? `<span class="waiting">PAUSED</span>` : st === 'job' ? (bgRunning(s).length && !(s.jobs || []).some((j) => j.status === 'running' || j.status === 'stopping') ? `<span class="jobl" title="${esc(bgRunning(s).map((t) => bgKind(t) + ': ' + t.description).join('\n'))}&#10;Claude reports back in this chat when they finish">${bgRunning(s).length} IN THE BACKGROUND</span>` : `<span class="jobl" title="a background job is still running; the agent gets its output when it ends">BACKGROUND JOB</span>`) : st === 'capped' ? `<span>paused (cap)</span>` : st === 'error' ? `<span class="waiting errlabel">ERROR</span><button data-err="${esc(s.id)}" title="what happened, send again, copy a report">details</button>` : '') +
     `<span>${age(s.last_activity)} ago</span>`;
   // approval bar
   const bar = $('.approval-bar', pane);
@@ -2668,13 +2669,13 @@ function bgStepHtml(x, open, live) {
   return `<details class="wf-step tool${x.error ? ' err' : ''}${running && live ? ' now' : ''}" data-i="${x.i}"${open ? ' open' : ''}><summary><span class="wf-t dim">${esc(when)}</span><span class="wf-ic">${esc(BG_ICONS[x.name] || '•')}</span><b class="wf-name">${esc(x.name || 'tool')}</b><span class="wf-title">${esc(title.split('\n')[0])}</span><span class="wf-took">${running ? (live ? '<span class="wf-live">working</span>' : '') : x.error ? '✗ ' + esc(took) : esc(took)}</span></summary>
     <div class="wf-body"><div class="label-h">input</div><pre class="wf-pre">${esc(x.detail || '')}</pre>${x.done ? `<div class="label-h">${x.error ? 'error' : 'result'}${x.size > 0 ? ` <span class="dim">· ${x.size.toLocaleString()} characters</span>` : ''}</div><pre class="wf-pre${x.error ? ' err' : ''}">${esc(x.result || '(empty)')}</pre>` : `<div class="help plain">${live ? 'waiting for this to come back…' : 'no result was written.'}</div>`}</div></details>`;
 }
-async function bgTaskDialog(sid, tid, inturn = false) {
-  const key = sid + ':' + tid;
+async function bgTaskDialog(sid, tid, inturn = false, agent = '') {
+  const key = sid + ':' + tid + (agent ? ':' + agent : '');
   const again = state.dialog === 'bgtask' && state.bgOpen === key && state.bgWf && state.bgWf.key === key;
   const wf = again ? state.bgWf : { key, steps: [], prompt: '', open: new Set() };
   const from = again ? (() => { const k = wf.steps.findIndex((x) => x.kind === 'tool' && !x.done); return k >= 0 ? k : wf.steps.length; })() : 0;
   let r;
-  try { r = await request('bg_task', inturn ? { sid, tool: tid, from } : { sid, task: tid, from }); } catch (e) { if (!again) toast(e.message, 'err'); return; }
+  try { r = await request('bg_task', inturn ? { sid, tool: tid, from } : agent ? { sid, task: tid, agent, from } : { sid, task: tid, from }); } catch (e) { if (!again) toast(e.message, 'err'); return; }
   if (again && (state.dialog !== 'bgtask' || state.bgOpen !== key)) return;     // closed while asking
   const t = r.task || {}; const on = t.status === 'running';
   const when = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
@@ -2684,7 +2685,9 @@ async function bgTaskDialog(sid, tid, inturn = false) {
   for (const x of tools) tally[x.name] = (tally[x.name] || 0) + 1;
   const errs = tools.filter((x) => x.error).length;
   const meta = r.meta || {};
-  const head = `<p class="help plain">${t.kind === 'agent' ? `An agent Claude sent off ${t.inturn ? 'inside its turn' : 'in the background'}` : 'A command Claude sent off in the background'}${meta.agentType ? ' (' + esc(meta.agentType) + ')' : ''}. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; ${t.inturn ? 'Claude carries on when it finishes.' : 'Claude reports back in the chat when it finishes.'}` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`;
+  const head = t.workflow ? `<p class="help plain"><button data-x="wf-back" title="back to the workflow's agents">‹ ${esc(t.workflow)}</button> One agent of this workflow${meta.workflowPhase ? ' (' + esc(meta.workflowPhase) + ')' : ''}: ${on ? 'at work now.' : t.status === 'completed' ? 'finished.' : 'ended (' + esc(t.status) + ').'}</p>`
+    : t.kind === 'workflow' ? `<p class="help plain">A workflow Claude sent off in the background: several agents, each with its own task. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; Claude reports back in the chat when it finishes. It runs inside this session, so it ends if the session is archived or kcoder is restarted.` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`
+    : `<p class="help plain">${t.kind === 'agent' ? `An agent Claude sent off ${t.inturn ? 'inside its turn' : 'in the background'}` : 'A command Claude sent off in the background'}${meta.agentType ? ' (' + esc(meta.agentType) + ')' : ''}. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; ${t.inturn ? 'Claude carries on when it finishes.' : 'Claude reports back in the chat when it finishes.'}` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`;
   let body;
   if (t.kind === 'agent') {
     const tallyHtml = Object.entries(tally).sort((a, b) => b[1] - a[1]).map(([n, c]) => `<span class="wf-tag">${esc(n)} ${c}</span>`).join('');
@@ -2692,6 +2695,12 @@ async function bgTaskDialog(sid, tid, inturn = false) {
       ${wf.prompt ? `<details class="wf-prompt"${wf.open.has('p') ? ' open' : ''} data-i="p"><summary>what it was asked <span class="dim">· ${wf.prompt.length.toLocaleString()} characters</span></summary><div class="md">${renderMarkdown(wf.prompt)}</div></details>` : ''}
       <div class="label-h">workflow <span class="dim">· every step, oldest first; open one for its input and what came back</span></div>
       <div class="wf" id="bg-steps">${wf.steps.map((x) => bgStepHtml(x, wf.allOpen || wf.open.has(String(x.i)), on)).join('') || '<div class="empty-line">nothing written yet.</div>'}${on ? '<div class="wf-step tail"><span class="spin">◐</span> still working</div>' : ''}</div>`;
+  } else if (t.kind === 'workflow') {
+    const ags = t.agents || []; const live = ags.filter((a) => a.status === 'running').length; let phase = null;
+    const mark = (a) => a.status === 'running' ? '<span class="spin">◐</span>' : a.status === 'completed' ? '✓' : '✗';
+    body = head + (t.about ? `<p class="wf-about">${esc(t.about)}</p>` : '') +
+      `<div class="wf-sum"><span><b>${ags.length}</b> agent${ags.length === 1 ? '' : 's'} so far</span><span>${live} at work</span><span>${ags.filter((a) => a.status === 'completed').length} finished</span><span>${ags.reduce((n, a) => n + (a.steps || 0), 0)} tool calls</span></div>
+      <div class="wf" id="bg-steps">${ags.map((a) => { const h = a.phase && a.phase !== phase ? `<div class="label-h">${esc(a.phase)}</div>` : ''; phase = a.phase || phase; return h + `<button class="wf-agent${a.status === 'running' ? ' on' : ''}" data-wfagent="${esc(a.id)}" title="see every step of this agent">${mark(a)} <b>${esc(a.label || a.id)}</b><span class="dim">${a.steps ? ` · ${a.steps} step${a.steps === 1 ? '' : 's'}` : ''}${a.status === 'running' ? '' : ' · ' + esc(a.status)}</span></button>`; }).join('') || '<div class="empty-line">no agent has started yet.</div>'}</div>`;
   } else body = head + `${t.command ? `<code class="dim">${esc(t.command)}</code>` : ''}<pre class="joblog" id="bg-steps">${esc(r.output || '(no output yet)')}</pre>`;
   let d;
   if (!again) {
@@ -2700,8 +2709,10 @@ async function bgTaskDialog(sid, tid, inturn = false) {
     d.addEventListener('click', (e) => {
       const x = e.target.closest('[data-x]'); if (!x) return;
       if (x.dataset.x === 'close') closeDialog();
+      else if (x.dataset.x === 'wf-back') { closeDialog(); bgTaskDialog(sid, tid); }
       else if (x.dataset.x === 'wf-all') { const w = state.bgWf; w.allOpen = !w.allOpen; w.open.clear(); for (const el of $$('#bg-steps details.wf-step')) el.open = w.allOpen; x.textContent = w.allOpen ? 'collapse all' : 'expand all'; }
     });
+    d.addEventListener('click', (e) => { const a = e.target.closest('[data-wfagent]'); if (a) { closeDialog(); bgTaskDialog(sid, tid, false, a.dataset.wfagent); } });
     d.addEventListener('toggle', (e) => { const el = e.target; if (!el.matches || !el.matches('details[data-i]')) return; const w = state.bgWf; if (!w) return; if (el.open) w.open.add(el.dataset.i); else w.open.delete(el.dataset.i); }, true);
   } else {
     const box = $('#bg-steps'); const atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 8; const top = box ? box.scrollTop : 0;
@@ -2711,7 +2722,7 @@ async function bgTaskDialog(sid, tid, inturn = false) {
   state.bgOpen = key;
   if (!again) { const box = $('#bg-steps'); if (box) box.scrollTop = box.scrollHeight; }
   clearTimeout(state._bgTimer);
-  if (on) state._bgTimer = setTimeout(() => { if (state.dialog === 'bgtask' && state.bgOpen === key) bgTaskDialog(sid, tid, inturn); }, 3000);
+  if (on) state._bgTimer = setTimeout(() => { if (state.dialog === 'bgtask' && state.bgOpen === key) bgTaskDialog(sid, tid, inturn, agent); }, 3000);
 }
 document.addEventListener('click', (e) => { const c = e.target.closest('.chip[data-bgtask]'); if (!c) return; const pane = c.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); bgTaskDialog(sid, c.dataset.bgtask); } }, true);
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (!b) return; const pane = b.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); jobDialog(sid, Number(b.dataset.job)); } }, true);
@@ -3100,7 +3111,7 @@ async function setupDialog(pid) {
 function paneChips(s) {
   let h = '';
   for (const j of (s.jobs || []).filter((j) => j.status === 'running' || j.status === 'stopping')) h += `<span class="chip job" data-job="${j.id}" title="background job: ${esc(j.cmd)} (click for output, stop)">▶ ${esc(j.name.slice(0, 28))} · ${fmtElapsed((Date.now() / 1000 - j.started) * 1000)}</span>`;
-  for (const t of bgRunning(s)) h += `<span class="chip job" data-bgtask="${esc(t.id)}" title="${t.kind === 'agent' ? 'agent' : 'command'} Claude left running: ${esc(t.description)}${t.doing ? '&#10;now: ' + esc(t.doing.slice(0, 200)) : ''}&#10;(click to see what it is doing)">⤷ ${esc((t.description || '').slice(0, 28))} · ${fmtElapsed((Date.now() / 1000 - t.since) * 1000)}</span>`;
+  for (const t of bgRunning(s)) h += `<span class="chip job" data-bgtask="${esc(t.id)}" title="${bgKind(t)} Claude left running: ${esc(t.description)}${t.doing ? '&#10;now: ' + esc(t.doing.slice(0, 200)) : ''}&#10;(click to see what it is doing)">⤷ ${esc((t.description || '').slice(0, 28))} · ${fmtElapsed((Date.now() / 1000 - t.since) * 1000)}</span>`;
   const ins = s.instructions || [];
   h += `<span class="chip" data-act="instructions" title="${ins.length ? 'instruction file(s) loaded for every turn: ' + esc(ins.join(', ')) + (s.rules ? ' · ' + s.rules + ' plain-English rule' + (s.rules === 1 ? '' : 's') + ' enforced as checks' : '') + ' (click to edit)' : 'no instruction file in this repo (click to create KCODER.md)'}">${ins.length ? '📄 ' + esc(ins[0]) + (ins.length > 1 ? ' +' + (ins.length - 1) : '') + (s.rules ? ' · ' + s.rules + ' rule' + (s.rules === 1 ? '' : 's') : '') : '📄 none'}</span>`;
   if (s.issue && s.issue.url) h += `<a class="chip" href="${esc(s.issue.url)}" target="_blank" rel="noopener" title="GitHub issue this session works on: ${esc(s.issue.title || '')}. The PR says Closes #${esc(s.issue.number)} and links back.">◉ #${esc(s.issue.number)}</a>`;
@@ -4121,7 +4132,7 @@ const liveJob = (j) => j.status === 'running' || j.status === 'stopping';
 const isAgentCall = (d) => d && (d.name === 'Task' || d.name === 'Agent');
 function bgCounts() {
   let jobs = 0, agents = 0;
-  for (const s of state.sessions.values()) { if (s.archived) continue; for (const j of (s.jobs || [])) if (liveJob(j)) jobs++; if (s.status === 'working' || s.status === 'waiting') { agents++; for (const d of (s.doing || [])) if (isAgentCall(d)) agents++; } for (const t of bgRunning(s)) { if (t.kind === 'agent') agents++; else jobs++; } }
+  for (const s of state.sessions.values()) { if (s.archived) continue; for (const j of (s.jobs || [])) if (liveJob(j)) jobs++; if (s.status === 'working' || s.status === 'waiting') { agents++; for (const d of (s.doing || [])) if (isAgentCall(d)) agents++; } for (const t of bgRunning(s)) { if (t.kind === 'agent') agents++; else if (t.kind === 'workflow') agents += Math.max(1, (t.agents || []).filter((a) => a.status === 'running').length); else jobs++; } }
   return { jobs, agents };
 }
 function renderBackgroundView() {
@@ -4140,7 +4151,7 @@ function renderBackgroundView() {
     const cur = doing.length ? doing[doing.length - 1] : null;
     const bgs = s.bg_tasks || []; const bgr = bgRunning(s); subs += bgr.length;
     const what = s.status === 'waiting' ? '<i>waiting for your answer</i>' : !busy(s) ? `<i>turn over · ${bgr.length} left running in the background; Claude reports back here when they finish</i>` : cur ? `<code>${esc(cur.description || cur.name)}</code>` : '<i>thinking</i>';
-    const bgLine = (t) => { const on = t.status === 'running'; return `<button class="sub bgt${on ? '' : ' done'}" data-bgtask="${esc(t.id)}" title="see its whole workflow">⤷ ${t.kind === 'agent' ? 'agent' : 'command'}: ${esc(t.description || t.id)} · ${on ? el(t.since) : esc(t.status === 'completed' ? '✓ done' : '✗ ' + t.status)}${on && t.steps ? ` · ${t.steps} step${t.steps === 1 ? '' : 's'}` : ''}${on && t.doing ? `<span class="now">${esc(t.doing.split('\n')[0].slice(0, 140))}</span>` : ''}</button>`; };
+    const bgLine = (t) => { const on = t.status === 'running'; return `<button class="sub bgt${on ? '' : ' done'}" data-bgtask="${esc(t.id)}" title="see its whole workflow">⤷ ${bgKind(t)}: ${esc(t.description || t.id)} · ${on ? el(t.since) : esc(t.status === 'completed' ? '✓ done' : '✗ ' + t.status)}${on && t.steps ? ` · ${t.steps} step${t.steps === 1 ? '' : 's'}` : ''}${on && t.doing ? `<span class="now">${esc(t.doing.split('\n')[0].slice(0, 140))}</span>` : ''}</button>`; };
     return `<tr data-sid="${s.id}"><td>${label(s)}<div class="dim">${proj(s)}${s.active_model ? ' · ' + esc(s.active_model) : ''}</div></td><td class="what">${what}${tasks.length || bgs.length ? '<div class="subs">' + tasks.map((t) => `<button class="sub bgt" data-bgtask="${esc(t.id)}" data-inturn="1" title="see its whole workflow">⤷ agent: ${esc((t.description || 'Task').replace(/^Task: /, '') || 'subagent')} · ${el(t.since)}</button>`).join('') + bgs.map(bgLine).join('') + '</div>' : ''}</td><td class="num">${el(startOf(s))}</td><td class="act">${busy(s) ? `<button data-interrupt="${s.id}" title="interrupt this turn (esc)">■</button>` : ''}</td></tr>`;
   });
   const jobs = [];

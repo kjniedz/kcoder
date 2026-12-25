@@ -1277,6 +1277,8 @@ class ClaudeCodeBackend:
                             raise failure
                         hooks.notice(f"Claude Code: {d.get('subtype')}: {str(d.get('result') or '')[:500]}")
                     if after_result is not None:     # that was Claude Code's own report; now the message this turn carries
+                        if hasattr(hooks, "reset_text"):
+                            hooks.reset_text()        # a summary must not begin with that report
                         after_result()
                         after_result = None
                         got_result = False
