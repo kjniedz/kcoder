@@ -816,6 +816,14 @@ def describe_claude_tool(name: str, inp: dict) -> str:
         return f"{name}: {inp.get('url') or inp.get('query') or ''}"
     if name in ("Task", "Agent"):     # a subagent: the description names what it was sent to do
         return f"Task: {inp.get('description') or inp.get('subagent_type') or ''}"
+    if name.startswith("mcp__kcoder_browser__"):
+        act = name.rsplit("__", 1)[1]
+        what = inp.get("url") or inp.get("label") or inp.get("name") or (f"[{inp['ref']}]" if inp.get("ref") else "") or inp.get("key") or inp.get("direction") or inp.get("device") or ""
+        if act == "type":
+            what = f"{what or 'the focused field'}: {str(inp.get('text') or '')[:60]}"
+        if act == "evaluate":
+            what = str(inp.get("script") or "")[:120]
+        return f"Browser: {act}" + (f" {what}" if what else "")
     if name == "TodoWrite":
         return "TodoWrite"
     short = json.dumps(inp)
@@ -1026,6 +1034,11 @@ class ClaudeCodeBackend:
         settings = _claude_settings(getattr(hooks, "sid", None))
         if settings:
             args += ["--settings", settings]
+        if not one_off and getattr(hooks, "sid", None):
+            from . import browser, paths
+            if browser.enabled():      # the session browser's tools (kcoder/browser_mcp.py), beside the user's own MCP servers
+                args += ["--mcp-config", json.dumps({"mcpServers": {"kcoder_browser": {
+                    "command": sys.executable, "args": ["-P", "-m", "kcoder.browser_mcp", "--sid", str(hooks.sid), "--data-dir", paths.DATA_DIR]}}})]
         if not one_off:
             from . import skills
             try:

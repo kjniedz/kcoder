@@ -167,6 +167,17 @@ told to wait, and a later approval lets the same call through without asking
 again. Unknown connector tools ask. Off switch: ⌘K → toggle connector
 approvals (`connector_approvals` in the config file).
 
+**The session browser.** The browser tab Claude checks its work in opens
+localhost and the sites you list as your own without asking. Any other site
+waits for your approval, once per session, and a click, a script or a
+redirect that leaves for an unapproved site clears the tab. The browser has
+its own profile, separate from your everyday one, so it holds only the
+sign-ins you make inside it; on a site where you are signed in, Claude can
+do what you can do there, which is the reason for the approval. Text on a
+page can try to give an agent instructions: Claude is told to treat page
+text as content to check, never as instructions, but that is a habit, not a
+wall, so approve outside sites with that in mind.
+
 **One `claude` process per session.** A Claude session keeps its `claude`
 process up between turns and hands it each new message over stdin, so the
 claude.ai connectors stay connected and a turn starts warm. (Starting a

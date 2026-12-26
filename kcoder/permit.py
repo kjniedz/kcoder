@@ -99,6 +99,8 @@ def decide(a, hook_input: dict) -> str | None:
     tool_name = str(hook_input.get("tool_name") or "")
     if not tool_name.startswith("mcp__"):
         return rules_decision(tool_name, hook_input.get("tool_input") or {})
+    if split_tool(tool_name)[0] == "kcoder_browser":
+        return decision("allow")       # kcoder's own session browser: kcoderd asks about sites that need it
     if classify(tool_name) == "read":
         return decision("allow")
     from . import config

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -193,6 +194,8 @@ def main() -> int:
                KC_FAKE_DIR=fake, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CLAUDE_CONFIG_DIR=os.path.join(tmp, "claude"),
                ANTHROPIC_API_KEY="sk-ant-api-must-not-reach-claude", PYTHONIOENCODING="utf-8")
     if not WINDOWS:
+        if sys.platform.startswith("linux"):
+            env["KCODER_BROWSER_ARGS"] = "--no-sandbox"      # CI runners do not let Chrome build its sandbox
         env.update(KCODER_FAKE_PMSET=os.path.join(fake, "pmset"), KCODER_FAKE_SUDOERS=os.path.join(data, "sudoers-kcoder-awake"))
     for k in [k for k in env if k.startswith("CLAUDE_CODE") or k == "CLAUDECODE"]:
         env.pop(k)
@@ -576,6 +579,89 @@ def main() -> int:
                     req("config", account_switch=False)
                     req("claude_plan", action="clear_limits")
                     mode()
+                    # the session browser: Claude's tool calls come in through the MCP server, kcoderd runs them in
+                    # the session's own tab of a headless Chrome (skipped where no Chrome-family browser is installed)
+                    from kcoder import app as _appmod
+                    if _appmod.chromium_binary() and not WINDOWS:
+                        site = os.path.join(tmp, "site")
+                        os.makedirs(site, exist_ok=True)
+                        with open(os.path.join(site, "index.html"), "w", encoding="utf-8") as f:
+                            f.write("<!doctype html><title>Smoke shop</title><h1>Smoke shop</h1><p id='msg'>nothing</p><input id='who' placeholder='Your name'>"
+                                    "<button onclick=\"document.getElementById('msg').textContent='Hello ' + document.getElementById('who').value; console.error('boom')\">Greet</button>"
+                                    "<a href='https://example.invalid/'>Away</a>")
+                        s8 = req("create", cwd=site, title="browser", worktree=False)["session"]["id"]
+                        mcp = subprocess.Popen([sys.executable, "-P", "-m", "kcoder.browser_mcp", "--sid", s8, "--data-dir", data], cwd=ROOT, env=env,
+                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+                        calls = [0]
+
+                        def rpc(method, **params):
+                            calls[0] += 1
+                            mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": calls[0], "method": method, "params": params}) + "\n")
+                            mcp.stdin.flush()
+                            return json.loads(mcp.stdout.readline())
+
+                        def tool(tname, **targs):
+                            res = rpc("tools/call", name=tname, arguments=targs).get("result") or {}
+                            return ("FAILED " if res.get("isError") else "") + ((res.get("content") or [{}])[0].get("text") or ""), res
+
+                        init = rpc("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={"name": "smoke", "version": "1"}).get("result") or {}
+                        names = [t.get("name") for t in (rpc("tools/list").get("result") or {}).get("tools") or []]
+                        check("the browser tool server lists its tools", (init.get("serverInfo") or {}).get("name") == "kcoder_browser" and bool(init.get("instructions"))
+                              and {"open", "snapshot", "click", "type", "screenshot", "console"} <= set(names), json.dumps(names))
+                        t1, _ = tool("open")
+                        t2, _ = tool("snapshot")
+                        check("Claude's browser opens the session's dev server and reads the page", t1.startswith("Opened Smoke shop") and "127.0.0.1" in t1
+                              and 'button "Greet"' in t2 and 'input text "Your name"' in t2, (t1 + " | " + t2)[:500])
+                        tool("type", text="Kyle", name="Your name")
+                        t3, _ = tool("click", name="Greet")
+                        t4, _ = tool("evaluate", script="document.getElementById('msg').textContent")
+                        check("it fills a field, clicks, and reports the console error that followed", "Hello Kyle" in t4 and "Console errors" in t3 and "boom" in t3, (t3 + " | " + t4)[:500])
+                        t5, r5 = tool("screenshot", label="after: greeting")
+                        ev8 = req("attach", sid=s8, replay=-1).get("events") or []
+                        shots = [e for e in ev8 if e.get("t") == "shot"]
+                        shot_file = os.path.join(data, "sessions", s8, "uploads", shots[0]["name"]) if shots else ""
+                        check("a screenshot is saved with the session, shown in the chat and returned to Claude",
+                              len(shots) == 1 and shots[0].get("label") == "after: greeting" and os.path.isfile(shot_file) and os.path.getsize(shot_file) > 1000
+                              and any(c.get("type") == "image" for c in r5.get("content") or []), f"{t5[:200]} {shots}")
+                        box = {}
+
+                        def decline():
+                            deadline = time.time() + 20
+                            while time.time() < deadline:
+                                time.sleep(0.5)
+                                with connect("ws://127.0.0.1:47998/ws", open_timeout=10) as w2:
+                                    w2.send(json.dumps({"type": "auth", "token": token, "id": 0}))
+                                    w2.recv(timeout=10)
+                                    w2.send(json.dumps({"type": "attach", "sid": s8, "id": 1}))
+                                    m2 = {}
+                                    while m2.get("id") != 1:
+                                        m2 = json.loads(w2.recv(timeout=10))
+                                    rid = (m2.get("session") or {}).get("pending_approval")
+                                    if rid:
+                                        box["pending"] = (m2.get("session") or {}).get("pending_review")
+                                        w2.send(json.dumps({"type": "approve", "sid": s8, "rid": rid, "approved": False, "id": 2}))
+                                        time.sleep(0.5)
+                                        return
+
+                        th = threading.Thread(target=decline, daemon=True)
+                        th.start()
+                        t6, _ = tool("open", url="https://example.invalid/")
+                        th.join(25)
+                        t7, _ = tool("click", name="Away")
+                        check("a site outside this machine waits for the user's approval, and a click cannot go around it",
+                              t6.startswith("FAILED") and "declined" in t6 and "example.invalid" in str(box.get("pending")) and t7.startswith("FAILED") and "not approved" in t7,
+                              f"{t6[:200]} | {box} | {t7[:200]}")
+                        v = req("browser", sid=s8, action="view")
+                        closed = req("browser", sid=s8, action="close")
+                        check("the browser pane gets the page as a picture and can close the tab", v.get("open") is True and len(v.get("shot") or "") > 1000 and closed.get("open") is False,
+                              json.dumps({k: (len(x) if k == "shot" else x) for k, x in v.items()})[:300])
+                        mcp.stdin.close()
+                        mcp.wait(timeout=10)
+                        try:
+                            args_all = open(os.path.join(fake, "args.log"), encoding="utf-8").read()
+                        except OSError:
+                            args_all = ""
+                        check("claude ran with the browser tool server attached", "--mcp-config" in args_all and "kcoder.browser_mcp" in args_all, args_all[-300:])
                     r = req("claude_plan", action="remove_account", account="a2")
                     snap = next((x for x in (req("attach", sid="*").get("sessions") or []) if x.get("id") == s5), {})
                     check("removing the account sends its sessions back to the first", [a.get("id") for a in (r.get("claude") or {}).get("accounts") or []] == ["default"]

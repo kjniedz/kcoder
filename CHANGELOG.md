@@ -5,6 +5,12 @@ is in `git log`.
 
 ## Unreleased
 
+- A browser Claude can drive, to check its own work: each session has its own
+  tab where Claude opens the page, clicks through it, reads console errors
+  and failed requests, and takes screenshots. The screenshots land in the
+  chat and beside a push waiting for review. Watch or take over in the new
+  browser view of a pane (◎). Sites outside localhost and your own sites ask
+  first. Needs Chrome, Edge, Brave or Chromium on the Mac.
 - After signing in to a different Claude account, the plan meters no longer
   keep the old account's numbers: a 5-hour limit the new plan does not have
   goes away on the first turn.

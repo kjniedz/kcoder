@@ -252,6 +252,38 @@ In the inbox: <kbd>↑</kbd>/<kbd>↓</kbd> move, yes / no answer and the
 selection moves on, <kbd>↩</kbd> opens a question, the changes view or the
 error details, and an "approve all" button answers every approval at once.
 
+## The session browser
+
+Every Claude session has a browser tab of its own, so Claude can check its
+work on anything with a web page and not stop at the code. After a change it
+opens the page (this project's dev server by default, started if needed),
+reads it, clicks and types through the flow, reads the console errors and
+failed requests, and takes screenshots. Each screenshot lands in the chat
+with a label ("before", "after: the new signup form"), and the session's
+latest screenshots sit beside a push that waits for your review and at the
+top of the changes view, so you approve having seen the page. On the phone
+too.
+
+Open the tab yourself from the session's menu (**Browser**) or by cycling
+the pane view to ◎. The pane shows what the tab shows. Click the picture,
+type, or scroll and it goes to the page, so you can take over at any point,
+for example to sign in by hand; the box under the page types into it from a
+phone. The bar has back, reload, an address field (empty opens the dev
+server), desktop or phone size, a camera to save a screenshot of your own,
+and close.
+
+It runs on the Chrome, Edge, Brave or Chromium installed on the Mac, without
+a window, with a profile of its own in kcoder's data folder: nothing from
+your everyday browser is in it, and what you sign in to there stays signed
+in for every session. A tab closes after half an hour unused.
+
+**Sites.** Pages on this machine (localhost) open by themselves, and so do
+the sites listed under **Your own sites** in settings. Any other site waits
+for your yes, like a tool approval, once per session; a link or a redirect
+that leaves for an unapproved site clears the tab. An address you type
+yourself counts as your yes. **Browser for Claude** in settings turns the
+tools off.
+
 ## Background
 
 The **background** tab is the one place to see what is running: every

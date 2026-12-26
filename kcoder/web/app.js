@@ -599,7 +599,7 @@ function buildChatHtml(store, sid, opts = {}) {
         const decided = approvals.has(e.id) || results.has(e.id);
         const sess = state.sessions.get(sid);
         const live = !decided && sess && sess.pending_approval === e.id;
-        if (live) out.push(`<div class="approval${e.kind === 'review' ? ' review' : e.kind === 'connector' ? ' connector' : ''}" data-rid="${esc(e.id)}"><span>${e.kind === 'review' ? 'Review' : e.kind === 'connector' ? 'Connector' : 'Allow'}</span><code>${esc(e.description)}</code>${e.kind === 'review' ? '<button data-act="changes" title="see the diff first">review changes</button>' : ''}<button class="primary" data-act="approve">${e.kind === 'review' ? 'approve' : 'yes'} <kbd>y</kbd></button><button class="danger" data-act="decline">${e.kind === 'review' ? 'decline' : 'no'} <kbd>n</kbd></button></div>`);
+        if (live) out.push(`<div class="approval${e.kind === 'review' ? ' review' : e.kind === 'connector' ? ' connector' : ''}" data-rid="${esc(e.id)}"><span>${e.kind === 'review' ? 'Review' : e.name === 'browser' ? 'Browser' : e.kind === 'connector' ? 'Connector' : 'Allow'}</span><code>${esc(e.name === 'browser' ? String(e.description || '').replace(/^Browser: /, '') : e.description)}</code>${e.kind === 'review' ? shotStripHtml(sid, 4) + '<button data-act="changes" title="see the diff first">review changes</button>' : ''}<button class="primary" data-act="approve">${e.kind === 'review' ? 'approve' : 'yes'} <kbd>y</kbd></button><button class="danger" data-act="decline">${e.kind === 'review' ? 'decline' : 'no'} <kbd>n</kbd></button></div>`);
         break;
       }
       case 'usage':
@@ -612,6 +612,7 @@ function buildChatHtml(store, sid, opts = {}) {
       case 'system': out.push(`<div class="note">${esc(e.text)}${e.kind === 'handoff' ? ` <button data-handoffs="${esc(sid)}" title="the handoff summary this session started from, to read or copy">summary</button>` : ''}</div>`); break;
       case 'compaction': out.push(`<div class="note marker">✂ context compacted here (${e.messages_before} messages → summary)</div>`); break;
       case 'compaction_start': out.push(`<div class="note">✂ compacting context (${fmtInt(e.tokens)} tokens)…</div>`); break;
+      case 'shot': out.push(`<div class="note shot"><span>📷 ${esc(e.label || 'screenshot')}${e.by === 'you' ? ' · taken by you' : ''}${e.title || e.url ? ` <span class="dim">· ${esc(e.title || e.url)}${e.mobile ? ' · phone' : ''}</span>` : ''}</span><div class="images">${attachmentHtml(sid, e.name)}</div></div>`); break;
       case 'handoff_start': out.push(`<div class="note">⇢ context at ${fmtInt(e.tokens)} tokens - writing the handoff summary for a fresh session…</div>`); break;
       case 'handoff': out.push(`<div class="note marker">⇢ ${esc(e.text || '')} <button data-open="${esc(e.to)}">open ${esc(e.name)}</button>${e.summary ? ` <button data-handoffs="${esc(sid)}" title="the handoff summary written here, to read or copy">summary</button>` : ''}</div>`); break;
       case 'queue': out.push(`<div class="note">▶ queued task started (${e.remaining} left): ${esc(e.started)}</div>`); break;
@@ -755,6 +756,7 @@ function buildTermHtml(store, sid, opts = {}) {
       case 'info': case 'system': case 'git': case 'job': out.push(`<span class="t-dim">${esc(e.text || '')}</span>\n`); break;
       case 'compaction': out.push(`<span class="t-dim">✂ compacted ${e.messages_before} messages into a summary</span>\n`); break;
       case 'compaction_start': out.push(`<span class="t-dim">✂ context at ${fmtInt(e.tokens)} tokens - compacting…</span>\n`); break;
+      case 'shot': out.push(`<span class="t-dim">📷 screenshot: ${esc(e.label || '')}${e.url ? ' · ' + esc(e.url) : ''}</span>\n`); break;
       case 'handoff_start': out.push(`<span class="t-dim">⇢ context at ${fmtInt(e.tokens)} tokens - writing the handoff summary…</span>\n`); break;
       case 'handoff': out.push(`<span class="t-dim">⇢ ${esc(e.text || '')}</span>\n`); break;
       case 'queue': out.push(`<span class="t-dim">▶ next queued task (${e.remaining} left): ${esc(e.started)}</span>\n`); break;
@@ -956,7 +958,7 @@ function renderPaneChrome(pane, s, num) {
   chips.innerHTML = paneChips(s);
   $('.window-pin', pane).classList.toggle('on', state.pins.includes(s.id));
   const pv = paneViewOf(s.id);
-  $('.view-toggle', pane).textContent = pv === 'term' ? '▤' : pv === 'shell' ? '$' : pv === 'preview' ? '▶' : '☰';
+  $('.view-toggle', pane).textContent = pv === 'term' ? '▤' : pv === 'shell' ? '$' : pv === 'preview' ? '▶' : pv === 'browser' ? '◎' : '☰';
   const u = s.usage || {};
   const ctx = s.context_tokens || 0;
   const git = state.gitInfo.get(s.id);
@@ -1010,6 +1012,7 @@ function renderPaneBody(pane, sid) {
   const focused = pane.classList.contains('focused');
   if (pv === 'shell') { body.className = 'pane-body shell-box'; ensureShell(sid, body); return; }
   if (pv === 'preview') { body.className = 'pane-body preview-box'; renderPreviewPane(body, sid); return; }
+  if (pv === 'browser') { body.className = 'pane-body browser-box'; renderBrowserPane(body, sid); return; }
   if (pv === 'term') {
     body.className = 'pane-body term';
     body.innerHTML = buildTermHtml(store, sid, { tail: focused ? 0 : 40 });
@@ -1232,14 +1235,14 @@ function pinPaneBody(pane) {
 async function phonePaneMenu(sid) {
   const s = state.sessions.get(sid); if (!s) return;
   const pv = paneViewOf(sid);
-  const VIEWS = { chat: 'chat', term: 'terminal', shell: 'shell', preview: 'preview' };
+  const VIEWS = { chat: 'chat', term: 'terminal', shell: 'shell', preview: 'preview', browser: 'browser (the page Claude checks its work in)' };
   const items = [];
   if (s.status === 'working' || s.status === 'waiting') items.push(['interrupt', '■ Interrupt']);
   items.push(['queue', '+ Add a follow-up task'], ['trust', `Trust: ${s.trust || 'read'}…`], ['view', `View: ${VIEWS[pv] || 'chat'}…`]);
   if (claudeAccounts().length > 1 && isClaudeSession(s)) items.push(['account', `Account: ${accountLabel(s.account)}…`]);
   if (s.project && s.project.git) items.push(['git', 'Git status'], ['pull', '⇣ Pull']);
   if (s.worktree) items.push(['changes', (s.needs_review ? '⚑ ' : '') + 'Review changes'], ['merge', '⇤ Merge into the project'], ['pr', 'Open a PR'], ['discard', 'Discard this work']);
-  items.push(['preview', '▶ Preview'], ['instructions', 'Instructions file'], ['export', 'Export'], ['archive', 'Archive']);
+  items.push(['preview', '▶ Preview'], ['browser', '◎ Browser' + (s.browser ? ' · ' + (s.browser.title || s.browser.url || '').slice(0, 30) : '')], ['instructions', 'Instructions file'], ['export', 'Export'], ['archive', 'Archive']);
   const k = await chooseDialog(s.name, items);
   if (!k) return;
   if (k === 'trust') { const t = await chooseDialog('Trust', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything'], ['dry', 'dry run - plan and diff only, changes nothing']]); if (t) { try { await request('set', { sid, trust: t }); } catch (e) { toast(e.message, 'err'); } } return; }
@@ -1254,7 +1257,7 @@ function togglePhoneFull(on) {
   for (const b of $$('.pane-title .full')) b.classList.toggle('on', want);
 }
 function cyclePaneView(sid) {
-  const order = ['chat', 'term', 'shell', 'preview'];
+  const order = ['chat', 'term', 'shell', 'preview', 'browser'];
   const cur = paneViewOf(sid);
   const next = order[(order.indexOf(cur) + 1) % order.length];
   setPaneView(sid, next);
@@ -1306,6 +1309,7 @@ async function handleAction(el, sid) {
         toast('plan is being carried out', 'ok'); break;
       }
       case 'preview': { if (state.view !== 'wall') setView('wall'); setPaneView(sid, 'preview'); focusPane(sid); break; }
+      case 'browser': { if (state.view !== 'wall') setView('wall'); setPaneView(sid, 'browser'); focusPane(sid); break; }
       case 'preview-start': { toast('starting the dev server…'); const r = await request('preview', { sid, action: 'start' }); toast(`preview on ${r.preview.url}`, 'ok'); renderSession(sid); break; }
       case 'preview-stop': await request('preview', { sid, action: 'stop' }); renderSession(sid); break;
       case 'instructions': instructionsDialog(sid); break;
@@ -2838,6 +2842,8 @@ async function settingsDialog() {
     ${chk('auto_publish', cfg.auto_publish === true, 'Auto-publish local folders to GitHub', 'a private repo is created and pushed for folders with no remote')}
     ${chk('ci_autofix', cfg.ci_autofix !== false, 'Auto-fix on CI failure', 'a red check on a session\'s PR sends the failing log to that session; its fix is pushed through the usual review gate (at most three rounds per PR)')}
     ${(state.claude || {}).accounts_supported ? chk('account_switch', cfg.account_switch === true, 'Automatic account switch', 'when a session reaches a plan limit and another of your Claude accounts is signed in and free, the session moves there and the message runs again (off: the session waits for the reset). Still plan only, never credits. Anthropic\'s terms do not cover this in so many words, so it is your call') : ''}
+    ${chk('browser', cfg.browser !== false, 'Browser for Claude', 'Claude sessions get a browser tab of their own to check their work: open the page, click through it, read console errors, take screenshots for the chat and the review. It runs on the Chrome installed on this Mac, with its own profile. Applies from a session\'s next turn')}
+    <label class="setting"><span>Your own sites <span class="help">sites Claude's browser may open without asking, beside localhost: one name each, subdomains included (example.com, staging.example.dev). Any other site waits for your yes, once per session</span></span><input type="text" data-set="browser_sites" spellcheck="false" autocapitalize="off" placeholder="example.com, staging.example.dev" value="${esc((cfg.browser_sites || []).join(', '))}"></label>
     ${chk('handoff', cfg.handoff !== false, 'Automatic handoff', 'at the compaction point the session writes a handoff summary and continues as a fresh session in the same worktree (off: the history is summarised in place)')}
     <label class="setting"><span>Claude plan price (USD / month) <span class="help">the stats page's "paid for itself" badges compare API-equivalent usage with it</span></span><input type="number" min="0" step="1" data-set="plan_price_usd" value="${Number(cfg.plan_price_usd == null ? 200 : cfg.plan_price_usd)}"></label>
     <div class="label-h">weekly plan limit</div>
@@ -2859,7 +2865,7 @@ async function settingsDialog() {
     const k = el.dataset.set;
     try {
       if (k === 'sound') { if (state.sound !== el.checked) toggleSound(); return; }
-      const fields = k.startsWith('conditions_') ? { [k]: el.type === 'checkbox' ? el.checked : el.value } : k === 'routing_enabled' ? { routing_enabled: el.checked } : k === 'fun' ? { fun: el.checked } : k === 'auto_publish' ? { auto_publish: el.checked } : k === 'connector_approvals' ? { connector_approvals: el.checked } : k === 'handoff' ? { handoff: el.checked } : k === 'account_switch' ? { account_switch: el.checked } : k === 'ci_autofix' ? { ci_autofix: el.checked } : k === 'plan_price_usd' ? { plan_price_usd: Number(el.value) } : k === 'daily_cap_usd' ? { daily_cap_usd: Number(el.value) || 0 } : k === 'quota_shift' ? { quota_shift: el.checked } : k === 'quota_limit_tokens' ? { quota_limit_tokens: Number(el.value) || 0 } : k === 'quota_reset_weekday' || k === 'quota_reset_hour' ? { [k]: Number(el.value) } : { [k]: el.value };
+      const fields = k.startsWith('conditions_') ? { [k]: el.type === 'checkbox' ? el.checked : el.value } : k === 'routing_enabled' ? { routing_enabled: el.checked } : k === 'fun' ? { fun: el.checked } : k === 'auto_publish' ? { auto_publish: el.checked } : k === 'connector_approvals' ? { connector_approvals: el.checked } : k === 'handoff' ? { handoff: el.checked } : k === 'account_switch' ? { account_switch: el.checked } : k === 'browser' ? { browser: el.checked } : k === 'ci_autofix' ? { ci_autofix: el.checked } : k === 'plan_price_usd' ? { plan_price_usd: Number(el.value) } : k === 'daily_cap_usd' ? { daily_cap_usd: Number(el.value) || 0 } : k === 'quota_shift' ? { quota_shift: el.checked } : k === 'quota_limit_tokens' ? { quota_limit_tokens: Number(el.value) || 0 } : k === 'quota_reset_weekday' || k === 'quota_reset_hour' ? { [k]: Number(el.value) } : { [k]: el.value };
       const r = await request('config', fields); state.config = r.config; if (k === 'fun') applyFun(); toast('saved', 'ok');
     } catch (err) { toast(err.message, 'err'); }
   });
@@ -3168,7 +3174,7 @@ function hunkHtml(h, i, accepted) {
 async function changesDialog(sid) {
   const s = state.sessions.get(sid) || {};
   const d = openDialog(`<h2>changes · ${esc(s.name || sid)}<span class="help" id="ch-status"></span><span class="spacer"></span><button data-x="allow" title="add a secret-scan allowlist entry for a false positive">allowlist…</button><button data-x="refresh">refresh</button><button data-x="close">✕</button></h2>
-    <div class="body changes"><div class="ch-files"></div><div class="ch-diff"><div class="empty-row">loading…</div></div></div>
+    ${sessionShots(sid).length ? `<div class="ch-shots"><span class="help">what Claude saw in the browser</span>${shotStripHtml(sid, 8)}</div>` : ''}<div class="body changes"><div class="ch-files"></div><div class="ch-diff"><div class="empty-row">loading…</div></div></div>
     <div class="foot"><span class="help" id="ch-policy"></span><span class="spacer" style="flex:1"></span>${s.worktree ? '<button data-x="pr">open draft PR</button><button data-x="merge">merge</button>' : ''}<button class="primary" data-x="approve">approve</button></div>`, 'changes');
   d.classList.add('wide');
   const accepted = new Set(); let data = null;
@@ -3291,6 +3297,90 @@ async function instructionsDialog(sid) {
 }
 
 // ---- live preview pane ----
+// ---- the session browser: the tab Claude checks its work in (kcoder/browser.py). The pane shows what the tab
+// shows, a picture at a time; a click, a key or the wheel goes to the page, so the user can take over. ----
+const browserPolls = new Map();
+function sessionShots(sid) { const st = state.events.get(sid); return st ? st.list.filter((e) => e.t === 'shot' && e.name) : []; }
+function shotStripHtml(sid, n) {
+  const shots = sessionShots(sid).slice(-n);
+  return shots.length ? `<div class="shot-strip" title="screenshots Claude took in this session's browser">${shots.map((e) => `<figure>${attachmentHtml(sid, e.name)}<figcaption>${esc(e.label || '')}</figcaption></figure>`).join('')}</div>` : '';
+}
+function renderBrowserPane(body, sid) {
+  if (!body.querySelector('.br-bar')) {
+    body.innerHTML = `<div class="br-bar"><button data-br="back" title="back">←</button><button data-br="reload" title="reload">↻</button><input class="br-url" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="address · empty opens this project's dev server"><button data-br="go" class="primary">open</button><button data-br="device" title="desktop or phone size">📱</button><button data-br="shot" title="save a screenshot to the chat">📷</button><button data-br="close" title="close this tab">✕</button></div>
+      <div class="br-status help"></div>
+      <div class="br-view" tabindex="0"><img class="br-img" alt="the page in this session's browser tab" draggable="false" hidden><div class="br-empty"></div></div>
+      <div class="br-type"><input type="text" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="type into the page · Enter sends"><button data-br="enter" title="press Enter in the page">⏎</button><button data-br="tab" title="press Tab in the page">⇥</button></div>`;
+    const view = $('.br-view', body), img = $('.br-img', body), urlEl = $('.br-url', body), typeEl = $('.br-type input', body);
+    const st = { seq: null, n: 0, busy: false, w: 1280, h: 800, mobile: false, open: false };
+    body._br = st;
+    const show = (r) => {
+      st.open = !!r.open; const empty = $('.br-empty', body), status = $('.br-status', body);
+      img.hidden = !r.open; empty.hidden = !!r.open; $('.br-type', body).hidden = !r.open;
+      for (const b of $$('[data-br="back"],[data-br="reload"],[data-br="device"],[data-br="shot"],[data-br="close"]', body)) b.disabled = !r.open;
+      if (!r.open) {
+        status.textContent = '';
+        empty.innerHTML = r.available === false ? '<b>The session browser needs Chrome, Edge, Brave or Chromium on the Mac.</b><br>Install one and it works from the next turn.'
+          : `<b>No page is open in this session's tab yet.</b><br>Claude opens one when it checks its work: it loads the page, clicks through it, reads the console and takes screenshots that land in the chat.<br>To look yourself, type an address above, or press open for this project's dev server.${r.enabled === false ? '<br><br>Browser for Claude is turned off in settings, so Claude has no browser tools right now.' : ''}`;
+        return;
+      }
+      st.seq = r.seq; st.w = r.width; st.h = r.height; st.mobile = !!r.mobile;
+      if (r.shot) img.src = 'data:image/jpeg;base64,' + r.shot;
+      img.classList.toggle('mobile', st.mobile);
+      if (document.activeElement !== urlEl) urlEl.value = r.url === 'about:blank' ? '' : r.url;
+      const bits = [r.title || r.url];
+      if (r.status && r.status >= 400) bits.push('HTTP ' + r.status);
+      if (r.errors) bits.push(`${r.errors} console error${r.errors === 1 ? '' : 's'}`);
+      if (r.failed) bits.push(`${r.failed} failed request${r.failed === 1 ? '' : 's'}`);
+      status.textContent = bits.join(' · '); status.title = r.problems || ''; status.classList.toggle('warn', !!(r.errors || r.failed));
+    };
+    const act = async (action, extra) => {
+      try { show(await request('browser', { sid, action, ...(extra || {}) })); } catch (e) { toast(e.message, 'err'); }
+    };
+    const poll = async () => {
+      if (st.busy || document.hidden || !body.isConnected) return;
+      st.busy = true; st.n++;
+      try { show(await request('browser', { sid, action: 'view', seq: st.seq, fresh: st.n % 3 === 0 })); } catch {} finally { st.busy = false; }
+    };
+    body._brPoll = poll;
+    const point = (e) => { const r = img.getBoundingClientRect(); return { x: Math.round((e.clientX - r.left) / r.width * st.w), y: Math.round((e.clientY - r.top) / r.height * st.h) }; };
+    img.addEventListener('click', (e) => { view.focus({ preventScroll: true }); act('mouse', point(e)); });
+    let wheel = 0, wheelAt = null, wheelT = null;
+    view.addEventListener('wheel', (e) => {
+      if (!st.open) return; e.preventDefault(); wheel += e.deltaY; wheelAt = point(e);
+      if (!wheelT) wheelT = setTimeout(() => { const dy = wheel; wheel = 0; wheelT = null; act('scroll', { dy, ...wheelAt }); }, 120);
+    }, { passive: false });
+    let typed = '', typedT = null;
+    const flush = () => { const t = typed; typed = ''; typedT = null; if (t) act('text', { text: t }); };
+    view.addEventListener('keydown', (e) => {
+      if (!st.open || e.metaKey || e.ctrlKey || e.altKey) return;
+      const special = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
+      if (e.key.length === 1) { e.preventDefault(); e.stopPropagation(); typed += e.key; clearTimeout(typedT); typedT = setTimeout(flush, 160); }
+      else if (special.includes(e.key)) { e.preventDefault(); e.stopPropagation(); clearTimeout(typedT); const t = typed; typed = ''; (async () => { if (t) await act('text', { text: t }); await act('key', { key: e.key }); })(); }
+    });
+    typeEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key !== 'Enter') return; e.preventDefault(); const t = typeEl.value; typeEl.value = ''; if (t) act('text', { text: t }); else act('key', { key: 'Enter' }); });
+    urlEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); urlEl.blur(); act('open', { url: urlEl.value.trim() }); } });
+    body.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-br]'); if (!b) return;
+      const k = b.dataset.br;
+      if (k === 'go') { toast(urlEl.value.trim() ? 'opening…' : 'opening this project\'s dev server…'); await act('open', { url: urlEl.value.trim() }); }
+      else if (k === 'device') await act('viewport', { mobile: !st.mobile });
+      else if (k === 'shot') { const label = await promptDialog('Screenshot', 'A few words on what it shows. It is saved to this session\'s chat.', 'page'); if (label) { await act('shot', { label }); toast('screenshot saved to the chat', 'ok'); } }
+      else if (k === 'enter' || k === 'tab') await act('key', { key: k === 'enter' ? 'Enter' : 'Tab' });
+      else await act(k);
+    });
+    show({ open: false, available: true });
+  }
+  if (!browserPolls.has(sid)) {
+    browserPolls.set(sid, setInterval(() => {
+      const b = $(`.pane[data-sid="${sid}"] .browser-box`);
+      if (!b || !b._brPoll) { clearInterval(browserPolls.get(sid)); browserPolls.delete(sid); return; }
+      b._brPoll();
+    }, RELAY ? 2500 : 1000));
+    if (body._brPoll) body._brPoll();
+  }
+}
+
 const previewPolls = new Map();
 function renderPreviewPane(body, sid) {
   const s = state.sessions.get(sid) || {};

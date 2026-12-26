@@ -57,6 +57,7 @@ from . import preview as previewmod
 from . import phone as phonemod
 from . import awake as awakemod
 from . import bgtasks as bgmod
+from . import browser as browsermod
 from . import schedules as schedmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
@@ -84,7 +85,7 @@ PERSISTED_EVENTS = {       # streamed text deltas are rebuilt from assistant_end
     "turn_start", "assistant_start", "assistant_end", "usage", "tool_call",
     "approval_request", "approval_result", "tool_result", "notice", "info",
     "error", "status", "turn_end", "user", "system", "retry", "compaction_start",
-    "compaction", "history_reset", "queue", "git", "fallback", "job", "handoff", "handoff_start",
+    "compaction", "history_reset", "queue", "git", "fallback", "job", "handoff", "handoff_start", "shot",
 }
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -163,6 +164,8 @@ class Session:
         m["active_model"] = self.engine.active_label()
         m["fallback"] = self.meta.get("fallback")
         m["preview"] = self.preview.info() if self.preview is not None else None
+        tab = browsermod.chrome.tabs.get(self.id)
+        m["browser"] = {"url": tab.url, "title": tab.title} if tab is not None else None
         m["deploy"] = self.manager.deploy_summary(root)
         return m
 
@@ -642,15 +645,20 @@ class Manager:
                 grants.append({"key": pr["key"], "until": time.time() + 600, "description": pr["description"][:200]})
                 session.meta["tool_grants"] = grants[-20:]
         self._record(session, {"t": "approval_result", "ts": time.time(), "id": pr["rid"], "approved": bool(approved)})
-        self._record(session, {"t": "system", "ts": time.time(), "text": (f"connector: {pr['description'][:120]} " if verb == "connector" else f"review: {verb} ") + ('approved' if approved else 'declined') + (f" ({reason})" if reason else "")})
+        self._record(session, {"t": "system", "ts": time.time(), "text": (f"{pr['description'].split(' (')[0][:120]}: " if pr.get("name") == "browser" else f"connector: {pr['description'][:120]} " if verb == "connector" else f"review: {verb} ") + ('approved' if approved else 'declined') + (f" ({reason})" if reason else "")})
         fut = pr.get("future")
         if fut is not None and not fut.done():
             fut.set_result({"approved": bool(approved), "reason": reason})
         else:
             # the hook stopped waiting: close the loop with a message to the session
             if verb == "connector":
-                text = (f"Your connector request ({pr['description'][:200]}) was approved in kcoder. Do it again now; it will go through without asking." if approved
-                        else f"Your connector request ({pr['description'][:200]}) was declined in kcoder{(': ' + reason) if reason else ''}. Do not retry it; ask what the user would like instead.")
+                if pr.get("name") == "browser":
+                    site = pr["description"].split(" (")[0].replace("Browser: open ", "")
+                    text = (f"The user approved {site} for this session's browser. Open it again now; it goes through without asking." if approved
+                            else f"The user declined opening {site} in the session browser{(': ' + reason) if reason else ''}. Do not retry; ask what they would like instead.")
+                else:
+                  text = (f"Your connector request ({pr['description'][:200]}) was approved in kcoder. Do it again now; it will go through without asking." if approved
+                          else f"Your connector request ({pr['description'][:200]}) was declined in kcoder{(': ' + reason) if reason else ''}. Do not retry it; ask what the user would like instead.")
             else:
                 text = (f"Your git {verb} was approved in kcoder. Run the same git {verb} again now." if approved
                         else f"Your git {verb} was declined in kcoder{(': ' + reason) if reason else ''}. Do not {verb}; ask what should change.")
@@ -782,6 +790,10 @@ class Manager:
         for session in self.sessions.values():
             if session.preview is not None:
                 session.preview.stop()
+        try:
+            browsermod.chrome.stop()          # the session browser and every tab in it
+        except Exception:  # noqa: BLE001
+            pass
         if self.phone is not None:
             self.phone.stop()
         try:
@@ -998,6 +1010,8 @@ class Manager:
             if session.preview is not None:
                 session.preview.stop()
                 session.preview = None
+            if session.id in browsermod.chrome.tabs:
+                threading.Thread(target=browsermod.chrome.close, args=(session.id,), daemon=True).start()
             if session.shell is not None:
                 try:
                     session.shell.close()
@@ -1060,6 +1074,9 @@ class Manager:
         except Exception as exc:  # noqa: BLE001
             self._record(old, {"t": "error", "ts": time.time(), "text": f"handoff failed, continuing here: {exc}"})
             return
+        if meta.get("browser_sites"):
+            new.meta["browser_sites"] = list(meta["browser_sites"])     # sites approved for the work stay approved
+        browsermod.chrome.move(sid, new.id)                               # and its browser tab goes along, page and all
         if info:                       # the worktree moves to the new session
             meta.pop("worktree", None)
             new.meta["worktree"] = info
@@ -1854,6 +1871,18 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if "account_switch" in req:
             manager.cfg["account_switch"] = bool(req["account_switch"])
             config.save({"account_switch": bool(req["account_switch"])})
+        if "browser" in req:
+            manager.cfg["browser"] = bool(req["browser"])
+            config.save({"browser": bool(req["browser"])})
+        if "browser_sites" in req:
+            raw = req["browser_sites"] if isinstance(req["browser_sites"], list) else re.split(r"[\s,]+", str(req["browser_sites"] or ""))
+            sites = []
+            for x in raw:
+                c = browsermod.clean_site(x)
+                if c and c not in sites:
+                    sites.append(c)
+            manager.cfg["browser_sites"] = sites[:100]
+            config.save({"browser_sites": sites[:100]})
         if "handoff" in req:
             manager.cfg["handoff"] = bool(req["handoff"])
             config.save({"handoff": bool(req["handoff"])})
@@ -2689,6 +2718,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         return {"preview": session.preview.info() if session.preview is not None else None,
                 "detected": previewmod.detect(engine.cwd)}
 
+    if t == "browser":
+        return await _browser_request(manager, client, session, req)
+
     if t == "changes":
         info = session.meta.get("worktree")
         if not info or not wt.is_attached(info):
@@ -2850,8 +2882,8 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
               "kind": "connector" if kind == "connector" else "review", "input": req.get("input") if kind == "connector" else {"trees": trees}}
         manager._record(session, ev)
         manager.broadcast_sessions()
-        manager.notify(f"{session.meta['name']} asks to {'use a connector' if kind == 'connector' else kind}", desc[:200], session.id)
-        manager.phone_push(f"{session.meta['name']} asks to {'use a connector' if kind == 'connector' else kind}", desc, "?open=inbox", f"approval:{rid}")
+        manager.notify(f"{session.meta['name']} asks to {'open a site in its browser' if name == 'browser' else 'use a connector' if kind == 'connector' else kind}", desc[:200], session.id)
+        manager.phone_push(f"{session.meta['name']} asks to {'open a site in its browser' if name == 'browser' else 'use a connector' if kind == 'connector' else kind}", desc, "?open=inbox", f"approval:{rid}")
         try:
             result = await asyncio.wait_for(asyncio.shield(fut), timeout=max(1, min(int(req.get("wait") or 90), 600)))
         except asyncio.TimeoutError:
@@ -3161,6 +3193,243 @@ def _truncate_events(session: Session, turn: int) -> None:
     session.rewrite_events(events[:cut])
 
 
+# ---- the session browser (kcoder/browser.py): Claude's tool calls and the browser pane ----
+
+def _browser_sites(manager: Manager, session: Session) -> list:
+    return list(manager.cfg.get("browser_sites") or []) + list(session.meta.get("browser_sites") or [])
+
+
+def _browser_grant(session: Session, url: str) -> None:
+    host = browsermod.host_of(url)
+    sites = [x for x in (session.meta.get("browser_sites") or []) if x != host]
+    if host:
+        session.meta["browser_sites"] = (sites + [host])[-50:]
+        session.save_meta()
+
+
+async def _browser_site_ok(manager: Manager, client, session: Session, url: str) -> str | None:
+    """None when Claude may open this address in the session's tab; otherwise what to tell it.
+    A site outside this machine and the user's own sites waits for the user's yes, once per session."""
+    if browsermod.site_allowed(url, _browser_sites(manager, session)):
+        return None
+    host = browsermod.host_of(url)
+    if not host or not url.lower().startswith(("http://", "https://")):
+        return "Only http and https pages open in the session browser."
+    reply = await _dispatch(manager, client, {"type": "review_wait", "sid": session.id, "kind": "connector", "name": "browser", "key": "site:" + host, "wait": 240,
+                                              "description": f"Browser: open {host} ({url[:160]}). Claude's browser asks before any site that is not on this machine or in your own sites.",
+                                              "input": {"url": url[:500]}})
+    if reply.get("approved"):
+        _browser_grant(session, url)
+        return None
+    if reply.get("pending"):
+        return (f"The user has not answered kcoder's request to open {host} yet. Do not retry on your own: say it is waiting in the kcoder inbox and carry on "
+                "with what does not need that site. When they approve it, kcoder tells you to open it again.")
+    return f"The user declined opening {host} in the session browser" + (f": {reply.get('reason')}" if reply.get("reason") else "") + ". Do not retry; ask what they would like instead."
+
+
+async def _browser_dev_url(manager: Manager, session: Session, path: str = "") -> str:
+    """The address of this session's dev server, started if it is not running."""
+    loop = asyncio.get_running_loop()
+    fresh = session.preview is None or not session.preview.alive()
+    try:
+        info = await loop.run_in_executor(None, manager.preview_start, session)
+    except (ValueError, previewmod.PreviewError) as exc:
+        raise RequestError(f"{exc} Pass a url to open something else.")
+    if fresh:
+        if not await loop.run_in_executor(None, session.preview.wait_ready, 60.0):
+            tail = previewmod.tail_log(session.preview.log_path, 15)
+            manager.preview_stop(session, "did not start")
+            raise RequestError("the dev server did not answer within 60s:\n" + tail[-800:])
+        session.meta["preview"] = session.preview.info()
+        manager._record(session, {"t": "system", "ts": time.time(), "text": f"preview: {info['label']} on {info['url']}"})
+        manager.broadcast_sessions()
+    session.meta["last_activity"] = time.time()
+    return info["url"].rstrip("/") + ("/" + path.lstrip("/") if path else "/")
+
+
+def _browser_save_shot(manager: Manager, session: Session, tab, png: bytes, label: str, by: str = "claude") -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:40] or "page"
+    name = f"shot-{int(time.time() * 1000)}-{slug}.png"
+    updir = os.path.join(session.dir, "uploads")
+    os.makedirs(updir, exist_ok=True)
+    path = os.path.join(updir, name)
+    with open(path, "wb") as f:
+        f.write(png)
+    manager._record(session, {"t": "shot", "ts": time.time(), "name": name, "label": label[:160], "url": tab.url[:500], "title": tab.title[:160],
+                              "mobile": tab.mobile, "by": by})
+    return path
+
+
+async def _browser_agent(manager: Manager, client, session: Session, action: str, args: dict) -> dict:
+    """One tool call from Claude Code (kcoder/browser_mcp.py). Always answers with text; `failed` marks an error."""
+    br = browsermod
+    loop = asyncio.get_running_loop()
+
+    def run(fn, *a, **kw):
+        return loop.run_in_executor(None, lambda: fn(*a, **kw))
+
+    def fail(text: str) -> dict:
+        return {"text": text, "failed": True}
+
+    if not br.enabled(manager.cfg):
+        return fail("The session browser is turned off in kcoder's settings, or no Chrome-family browser is installed on this machine.")
+    session.meta["last_activity"] = time.time()
+    try:
+        if action == "open":
+            url = str(args.get("url") or "").strip()
+            if not url or url.startswith("/"):
+                url = await _browser_dev_url(manager, session, url)
+            url = br.normalize_url(url)
+            no = await _browser_site_ok(manager, client, session, url)
+            if no:
+                return fail(no)
+            had = session.id in br.chrome.tabs
+            tab = await run(br.chrome.tab, session.id)
+            nav = await run(tab.navigate, url)
+            if not had:
+                manager.broadcast_sessions()
+            if nav.get("error"):
+                return fail(f"{url} did not load: {nav['error']}." + (" Nothing answers at that address; if it is the dev server, check its log." if "REFUSED" in nav["error"] else ""))
+            text = "Opened " + br.page_line(tab)
+        else:
+            tab = br.chrome.tab(session.id, create=False)
+            if tab is None:
+                return fail("No page is open in this session's browser yet. Use open first.")
+            before = (len(tab.console), len(tab.network))
+            text = ""
+            if action == "snapshot":
+                return {"text": br.snapshot_text(await run(tab.snapshot))}
+            if action == "console":
+                return {"text": br.page_line(tab) + "\n" + (br.problems_text(tab, 40) or "No console errors, warnings or failed requests since the page was opened.")}
+            if action == "screenshot":
+                label = str(args.get("label") or "page").strip() or "page"
+                png = await run(tab.capture, bool(args.get("full_page")))
+                path = _browser_save_shot(manager, session, tab, png, label)
+                return {"text": f"Screenshot \"{label}\" of {br.page_line(tab)} is saved and shown to the user. File: {path}", "image": path}
+            if action == "click":
+                if not args.get("ref") and not args.get("name"):
+                    return fail("Give ref (a number from the last snapshot) or name.")
+                text = "Clicked " + await run(tab.click, args.get("ref"), args.get("name"))
+            elif action == "type":
+                what = await run(tab.type, str(args.get("text") or ""), args.get("ref"), args.get("name"), bool(args.get("submit")))
+                text = f"Filled {what}" + (" and pressed Enter" if args.get("submit") else "")
+            elif action == "press":
+                await run(tab.press, str(args.get("key") or ""))
+                text = f"Pressed {br.key_name(str(args.get('key') or ''))}"
+            elif action == "scroll":
+                d = str(args.get("direction") or "down")
+                if d in ("top", "bottom"):
+                    await run(tab.evaluate, "window.scrollTo(0, 0)" if d == "top" else "window.scrollTo(0, document.documentElement.scrollHeight)")
+                else:
+                    px = abs(int(args.get("pixels") or tab.size[1] * 0.8))
+                    await run(tab.scroll, px if d == "down" else -px)
+                text = f"Scrolled {d}"
+            elif action == "evaluate":
+                out = await run(tab.evaluate, str(args.get("script") or ""))
+                text = "Result:\n" + (out if len(out) <= 6000 else out[:6000] + f"\n… ({len(out) - 6000} more characters)")
+            elif action == "viewport":
+                await run(tab.viewport, str(args.get("device") or "desktop") == "phone")
+                text = f"The tab is now {'a phone (390 x 844, touch)' if tab.mobile else 'a desktop window (1280 x 800)'}"
+            elif action == "back":
+                text = "Went back" if await run(tab.back) else "There is no earlier page in this tab"
+            elif action == "reload":
+                await run(tab.reload)
+                before = (0, 0)
+                text = "Reloaded"
+            else:
+                return fail(f"unknown browser action: {action}")
+            if action != "evaluate":
+                text += ". Now on " + br.page_line(tab)
+            else:
+                text += "\nPage: " + br.page_line(tab)
+            if (len(tab.console), len(tab.network)) != before or action == "reload":
+                probs = br.problems_text(tab)
+                if probs:
+                    text += "\n" + probs
+            # wherever a click or a script took the tab, it must be a page Claude may be on
+            if not br.site_allowed(tab.url, _browser_sites(manager, session)):
+                host = br.host_of(tab.url) or tab.url[:80]
+                await run(tab.navigate, "about:blank")
+                return fail(f"That went to {host}, a site the user has not approved for this session, so the tab was cleared. Use open with the address if the task needs that site; the user is asked first.")
+            return {"text": text}
+        # after open
+        if not br.site_allowed(tab.url, _browser_sites(manager, session)):
+            host = br.host_of(tab.url) or tab.url[:80]
+            await run(tab.navigate, "about:blank")
+            return fail(f"{url} redirected to {host}, a site the user has not approved for this session, so the tab was cleared. Open that address directly if the task needs it; the user is asked first.")
+        probs = br.problems_text(tab)
+        return {"text": text + "\n" + (probs or "No console errors or failed requests while it loaded.")}
+    except br.BrowserError as exc:
+        return fail(str(exc))
+    except RequestError as exc:
+        return fail(str(exc))
+
+
+async def _browser_request(manager: Manager, client, session: Session, req: dict) -> dict:
+    br = browsermod
+    action = str(req.get("action") or "view")
+    if req.get("agent"):
+        return await _browser_agent(manager, client, session, action, req.get("args") if isinstance(req.get("args"), dict) else {})
+    # the browser pane: the user watching, or taking over
+    loop = asyncio.get_running_loop()
+
+    def run(fn, *a, **kw):
+        return loop.run_in_executor(None, lambda: fn(*a, **kw))
+
+    if not br.available():
+        return {"open": False, "available": False}
+    try:
+        tab = br.chrome.tab(session.id, create=False)
+        if action == "open":
+            url = str(req.get("url") or "").strip()
+            if not url:
+                url = await _browser_dev_url(manager, session)
+            url = br.normalize_url(url)
+            if not br.site_allowed(url, _browser_sites(manager, session)):
+                _browser_grant(session, url)      # the user typed it: that is their yes for this session
+            had = tab is not None
+            tab = await run(br.chrome.tab, session.id)
+            nav = await run(tab.navigate, url)
+            if not had:
+                manager.broadcast_sessions()
+            if nav.get("error"):
+                raise RequestError(f"{url} did not load: {nav['error']}")
+        elif action == "close":
+            if await run(br.chrome.close, session.id):
+                manager.broadcast_sessions()
+            return {"open": False, "available": True}
+        elif tab is None:
+            return {"open": False, "available": True, "enabled": br.enabled(manager.cfg)}
+        elif action == "mouse":
+            await run(tab.mouse_click, float(req.get("x") or 0), float(req.get("y") or 0))
+        elif action == "scroll":
+            await run(tab.scroll, float(req.get("dy") or 0), req.get("x"), req.get("y"))
+        elif action == "key":
+            await run(tab.press, str(req.get("key") or ""))
+        elif action == "text":
+            await run(tab.type, str(req.get("text") or ""))
+        elif action == "back":
+            await run(tab.back)
+        elif action == "reload":
+            await run(tab.reload)
+        elif action == "viewport":
+            await run(tab.viewport, bool(req.get("mobile")))
+        elif action == "shot":
+            png = await run(tab.capture, bool(req.get("full_page")))
+            _browser_save_shot(manager, session, tab, png, str(req.get("label") or "page")[:160] or "page", by="you")
+        elif action != "view":
+            raise RequestError(f"unknown browser action: {action}")
+        tab.used = time.time()
+        if action in ("mouse", "key", "text", "back") and not br.site_allowed(tab.url, _browser_sites(manager, session)):
+            _browser_grant(session, tab.url)      # the user clicked their way there
+        out = {"open": True, "available": True, **tab.info(), "problems": br.problems_text(tab, 20)}
+        if req.get("seq") != tab.seq or action != "view" or req.get("fresh"):
+            out["shot"] = base64.b64encode(await run(tab.capture, False, "jpeg", 55)).decode("ascii")
+        return out
+    except br.BrowserError as exc:
+        raise RequestError(str(exc))
+
+
 def _session(manager: Manager, sid) -> Session:
     if not sid:
         raise RequestError("missing sid")
@@ -3424,7 +3693,7 @@ async def _handle(ws, manager: Manager, token: str) -> None:
 # request types answered beside the connection, and the group whose members wait for each other per session
 _SLOW_REQUESTS = {"recap": "recap", "brief": "brief", "clone": "clone", "preview": "preview", "deploys": "deploys",
                   "pull": "git", "merge": "git", "pr": "git", "job_wait": "job_wait", "review_wait": "review_wait",
-                  "search": "search", "wrapped": "stats", "stats_full": "stats", "handoffs": "handoffs", "export": "export"}
+                  "search": "search", "browser": "browser", "wrapped": "stats", "stats_full": "stats", "handoffs": "handoffs", "export": "export"}
 
 
 async def _answer(manager, client, ws, req: dict, lock=None) -> None:
@@ -3653,6 +3922,11 @@ async def _preview_loop(manager: Manager) -> None:
                 manager.preview_stop(session, "the dev server exited")
             elif not session.engine.busy and time.time() - float(session.meta.get("last_activity") or 0) > idle_s:
                 manager.preview_stop(session, f"idle for {int(idle_s // 60)} minutes")
+        if browsermod.chrome.tabs:
+            busy = {s_.id for s_ in manager.sessions.values() if s_.engine.busy}
+            gone = await asyncio.get_running_loop().run_in_executor(None, browsermod.chrome.reap, busy)
+            if gone:
+                manager.broadcast_sessions()
 
 
 async def _pr_loop(manager: Manager) -> None:
