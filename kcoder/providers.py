@@ -846,6 +846,171 @@ def _starts_reply(line: str) -> bool:
         return False
     return isinstance(d, dict) and d.get("type") in ("stream_event", "assistant")
 
+
+class _HeldIn:
+    """stdin of a held claude process: whole lines go to the holder, which writes them on."""
+
+    def __init__(self, proc: "HeldProc"):
+        self._proc = proc
+        self._buf = ""
+
+    def write(self, text: str) -> None:
+        self._buf += text
+        while "\n" in self._buf:
+            line, _, self._buf = self._buf.partition("\n")
+            self._proc.send(b"I" + line.encode("utf-8") + b"\n")
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self._proc.send(b"C\n")
+
+
+class _HeldLines:
+    def __init__(self) -> None:
+        self.q: queue.Queue = queue.Queue()
+
+    def __iter__(self):
+        while True:
+            line = self.q.get()
+            if line is None:
+                return
+            yield line
+
+
+class HeldProc:
+    """A claude process that a holder keeps (kcoder/holder.py), with the parts of Popen the backend
+    uses. The holder outlives kcoderd, so the process, and the background work inside it, does too."""
+
+    def __init__(self, record: dict, folder: str):
+        import socket
+        self.record = record
+        self.folder = folder
+        self.pid = int(record["claude_pid"])
+        self.returncode: int | None = None
+        self.detached = False
+        self._done = threading.Event()
+        self._wlock = threading.Lock()
+        self._sock = socket.create_connection(("127.0.0.1", int(record["port"])), timeout=5)
+        self._sock.settimeout(None)
+        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._sock.sendall(str(record["token"]).encode() + b"\n")
+        self.stdin = _HeldIn(self)
+        self.stdout = _HeldLines()
+        self.stderr = _HeldLines()
+        threading.Thread(target=self._read, daemon=True, name="kcoder-held-claude").start()
+
+    def send(self, frame: bytes) -> None:
+        with self._wlock:
+            try:
+                self._sock.sendall(frame)
+            except OSError as exc:
+                raise BrokenPipeError(str(exc)) from exc
+
+    def _read(self) -> None:
+        try:
+            for raw in self._sock.makefile("rb"):
+                kind = raw[:1]
+                if kind == b"O":
+                    self.stdout.q.put(raw[1:].decode("utf-8", "replace"))
+                elif kind == b"E":
+                    self.stderr.q.put(raw[1:].decode("utf-8", "replace"))
+                elif kind == b"X":
+                    try:
+                        self.returncode = int(raw[1:].strip() or 0)
+                    except ValueError:
+                        self.returncode = 1
+                    break
+        except (OSError, ValueError):
+            pass
+        if self.returncode is None and not self.detached:
+            self.returncode = -1          # the holder is gone, and claude (its stdin closed) with it
+        self.stdout.q.put(None)
+        self.stderr.q.put(None)
+        self._done.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        if not self._done.wait(timeout):
+            raise subprocess.TimeoutExpired("claude", timeout)
+        return self.returncode
+
+    def terminate(self) -> None:
+        try:
+            self.send(b"K\n")
+        except OSError:
+            pass
+
+    kill = terminate
+
+    def detach(self) -> None:
+        """Let go without ending it: the holder keeps claude, and what it writes, for the next kcoderd."""
+        self.detached = True
+        try:
+            self._sock.shutdown(2)
+        except OSError:
+            pass
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def holding() -> bool:
+    """Whether session claude processes run under a holder (not on Windows; KCODER_HOLD=off or
+    config hold_claude false turns it off)."""
+    if compat.WINDOWS or os.environ.get("KCODER_HOLD", "").lower() in ("off", "0", "no"):
+        return False
+    try:
+        from . import config
+        return config.load().get("hold_claude", True) is not False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def hold_dir(sid) -> str | None:
+    from . import paths
+    return os.path.join(paths.SESSIONS_DIR, str(sid), "claude") if sid else None
+
+
+def _spawn_held(args: list, cwd: str, env: dict, folder: str, key: str) -> HeldProc:
+    """Start claude under a holder and connect to it."""
+    import select
+    from . import holder
+    holder.stop(folder)                    # one left from before holds a process this session no longer uses
+    os.makedirs(folder, exist_ok=True)
+    args = list(args)
+    args[0] = claude_path() or CLAUDE_BIN
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # so the holder imports this kcoder
+    p = subprocess.Popen([sys.executable, "-m", "kcoder.holder"], cwd=here, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, **compat.detached())
+    threading.Thread(target=p.wait, daemon=True).start()      # reaped when it ends
+    try:
+        p.stdin.write((json.dumps({"args": args, "cwd": cwd, "dir": folder, "key": key}) + "\n").encode())
+        p.stdin.close()
+        ready, _, _ = select.select([p.stdout], [], [], 25)
+        line = p.stdout.readline() if ready else b""
+        record = json.loads(line) if line.strip() else {"error": "the holder did not answer"}
+        if record.get("error"):
+            raise RuntimeError(record["error"])
+        return HeldProc(record, folder)
+    except Exception:
+        compat.terminate(p.pid)
+        raise
+    finally:
+        try:
+            p.stdout.close()
+        except OSError:
+            pass
+
+
 _live_backends: "set[ClaudeCodeBackend]" = set()
 _live_lock = threading.Lock()
 _reaper_started = False
@@ -901,7 +1066,7 @@ class ClaudeCodeBackend:
         self.provider = provider
         self.session_id: str | None = None   # Claude Code's own session, persisted by the daemon
         self._proc = None                    # the long-lived claude process, if one is up
-        self._proc_key: tuple | None = None  # the launch arguments it was started with
+        self._proc_key: str | None = None    # the launch arguments it was started with (a hash)
         self._proc_session: str | None = None   # the Claude session it holds
         self._proc_model: str | None = None  # the model its init message named (plan default sessions)
         self._proc_lines: queue.Queue | None = None
@@ -953,8 +1118,64 @@ class ClaudeCodeBackend:
             except subprocess.TimeoutExpired:
                 pass
 
-    def _spawn(self, args: list, cwd: str, env: dict, watch: bool = False):
-        proc = _spawn_claude(args, cwd, env=env)
+    def detach(self) -> bool:
+        """kcoderd is stopping while this session has background work running: leave the process with
+        its holder, for the next kcoderd to pick up (adopt). False when there is nothing to leave."""
+        proc = self._proc
+        if not isinstance(proc, HeldProc) or proc.poll() is not None:
+            return False
+        self._proc = None
+        self._proc_key = self._proc_session = self._proc_model = None
+        self._proc_lines = None
+        with _live_lock:
+            _live_backends.discard(self)
+        proc.detach()
+        return True
+
+    def adopt(self, folder: str | None) -> bool:
+        """Pick up the claude process an earlier kcoderd left with its holder: connect, and read on
+        from what it wrote meanwhile (a report on finished background work starts a turn as usual)."""
+        from . import holder
+        if not folder or self._proc is not None:
+            return False
+        record = holder.read_record(folder)
+        if not record:
+            return False
+        if not holding() or not self.session_id or not compat.pid_alive(int(record.get("claude_pid") or 0)):
+            holder.stop(folder)
+            return False
+        try:
+            proc = HeldProc(record, folder)
+        except (OSError, KeyError, ValueError) as exc:
+            logging.getLogger("kcoderd").warning("claude: could not pick up the process in %s: %s", folder, exc)
+            holder.stop(folder)
+            return False
+        self._proc = proc              # before the readers start: an unprompted report checks `proc is self._proc`
+        self._proc_key = str(record.get("key") or "")
+        self._proc_session = self.session_id
+        self._proc_model = None
+        self._proc_used = time.monotonic()
+        self._bg_until = time.monotonic() + CLAUDE_BACKGROUND_SECONDS
+        _, self._proc_lines, self._proc_err = self._readers(proc, watch=True)
+        with _live_lock:
+            _live_backends.add(self)
+        _start_reaper()
+        return True
+
+    def _spawn(self, args: list, cwd: str, env: dict, watch: bool = False, hold: tuple | None = None):
+        proc = None
+        if hold and hold[0] and holding():
+            try:
+                proc = _spawn_held(args, cwd, env, hold[0], hold[1])
+            except Exception as exc:  # noqa: BLE001 - the plain way still works
+                logging.getLogger("kcoderd").warning("claude: no holder (%s); starting it directly", exc)
+        if proc is None:
+            proc = _spawn_claude(args, cwd, env=env)
+        if watch:
+            self._proc = proc          # before the readers start (see adopt)
+        return self._readers(proc, watch)
+
+    def _readers(self, proc, watch: bool = False):
         lines: queue.Queue = queue.Queue()
         err: list = []
 
@@ -1049,12 +1270,14 @@ class ClaudeCodeBackend:
             if agents:
                 args += ["--agents", agents]
         args += list(getattr(hooks, "claude_args", None) or [])
+        args = _args_as_files(args)
         cwd = getattr(hooks, "cwd", None) or os.getcwd()
         env = _claude_env()
         if getattr(hooks, "session_env", None):
             env.update({k: v for k, v in hooks.session_env().items() if v})
         env.update(accounts.env(account))      # an added account: its own Claude Code folder, so its own sign-in
-        key = (tuple(args), cwd, tuple(sorted(env.items())))
+        import hashlib
+        key = hashlib.sha256(json.dumps([args, cwd, sorted(env.items())]).encode()).hexdigest()
 
         reused = False
         carry = False
@@ -1081,7 +1304,7 @@ class ClaudeCodeBackend:
                 spawn_args = list(args)
                 if self.session_id:
                     spawn_args += ["--resume", self.session_id]
-                proc, lines, err = self._spawn(spawn_args, cwd, env, watch=True)
+                proc, lines, err = self._spawn(spawn_args, cwd, env, watch=True, hold=(hold_dir(getattr(hooks, "sid", None)), key))
                 self._proc, self._proc_lines, self._proc_err = proc, lines, err
                 self._proc_key = key
                 self._proc_session = self.session_id
@@ -1369,6 +1592,46 @@ class ClaudeCodeBackend:
                 raise RuntimeError(f"Claude Code was stopped from outside this turn ({'SIGKILL' if code in (137, -9) else 'SIGTERM'}, exit {code}): "
                                    "another kcoderd instance, a kill command, or the system ended it. Nothing was re-run; send the message again.")
             raise RuntimeError(f"claude exited with {code}: {err[-600:] or 'no output'}")
+
+
+# flag -> (the flag that takes a file instead, the file's ending)
+_FILE_FLAGS = {"--append-system-prompt": ("--append-system-prompt-file", ".txt"), "--system-prompt": ("--system-prompt-file", ".txt"),
+               "--settings": ("--settings", ".json"), "--mcp-config": ("--mcp-config", ".json")}
+
+
+def _args_as_files(args: list) -> list:
+    """On Windows `claude` is often a .cmd shim (an npm install), and cmd.exe cuts a command line at
+    its first newline: everything after the first line of the system prompt was lost, the settings
+    with kcoder's approval hook and the --agents file among it, and JSON arguments lost their quotes.
+    So there the long values go in as files, which Claude Code takes for each of these flags.
+    (KCODER_ARG_FILES=1 does the same anywhere, for tests.)"""
+    if not (compat.WINDOWS or os.environ.get("KCODER_ARG_FILES") == "1"):
+        return args
+    import hashlib
+    from . import paths
+    folder = os.path.join(paths.DATA_DIR, "claude-args")
+    out = []
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        swap = _FILE_FLAGS.get(flag)
+        if swap and i + 1 < len(args):
+            value = str(args[i + 1])
+            try:
+                os.makedirs(folder, exist_ok=True)
+                path = os.path.join(folder, hashlib.sha256(value.encode("utf-8")).hexdigest()[:20] + swap[1])
+                if not os.path.exists(path):
+                    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+                        f.write(value)
+                    os.replace(path + ".tmp", path)
+                out += [swap[0], path]
+            except OSError:
+                out += [flag, value]
+            i += 2
+            continue
+        out.append(flag)
+        i += 1
+    return out
 
 
 def _prompt_text(msg: dict) -> str:

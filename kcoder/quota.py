@@ -33,7 +33,7 @@ from . import paths, routing
 WEEK = 7 * 86400
 WARN_LEVELS = (0.75, 0.9)
 WARN_PATH = os.path.join(paths.DATA_DIR, "quota-warned.json")
-_cache: dict = {"at": 0.0, "status": None, "key": None}
+_cache: dict = {}            # account (None: the default one) -> {"at", "status", "key"}
 STATUS_TTL = 15.0
 
 
@@ -68,9 +68,10 @@ def estimate_window(cfg: dict | None = None, now: float | None = None) -> tuple[
     return start.timestamp(), (start + dt.timedelta(days=7)).timestamp()
 
 
-def _plan_rows_since(start: float) -> list:
+def _plan_rows_since(start: float, account: str | None = None) -> list:
+    """Plan turns since `start` on that Claude account (rows from before accounts carry none: the default one)."""
     from . import stats
-    return [r for r in stats.usage_rows() if r.get("plan") and float(r.get("ts") or 0) >= start]
+    return [r for r in stats.usage_rows() if r.get("plan") and float(r.get("ts") or 0) >= start and (r.get("account") or None) == account]
 
 
 def _daily(rows: list, start: float, end: float, now: float) -> list:
@@ -89,19 +90,23 @@ def _daily(rows: list, start: float, end: float, now: float) -> list:
     return out
 
 
-def status(cfg: dict | None = None, now: float | None = None, fresh: bool = False) -> dict:
-    """Everything the meter shows. Cached for a few seconds; `fresh` recomputes."""
+def status(cfg: dict | None = None, now: float | None = None, fresh: bool = False, account: str | None = None) -> dict:
+    """Everything the meter shows, for one Claude account (None: the default one). Cached for a few
+    seconds; `fresh` recomputes."""
+    from . import accounts
+    account = accounts.normalize(account)
     now = now or time.time()
     key = json.dumps(_cfg(cfg), sort_keys=True)
-    if not fresh and _cache["status"] is not None and _cache["key"] == key and now - _cache["at"] < STATUS_TTL:
-        return dict(_cache["status"])
-    out = compute(cfg, now)
-    _cache.update(at=now, status=out, key=key)
+    hit = _cache.get(account)
+    if not fresh and hit and hit["key"] == key and now - hit["at"] < STATUS_TTL:
+        return dict(hit["status"])
+    out = compute(cfg, now, account)
+    _cache[account] = {"at": now, "status": out, "key": key}
     return dict(out)
 
 
 def invalidate() -> None:
-    _cache["status"] = None
+    _cache.clear()
 
 
 FABLE = "seven_day_overage_included"     # Claude Code's name for the weekly Fable window
@@ -126,7 +131,7 @@ def _forecast(start: float, end: float, util: float, now: float) -> dict:
     return out
 
 
-def compute(cfg: dict | None = None, now: float | None = None) -> dict:
+def compute(cfg: dict | None = None, now: float | None = None, account: str | None = None) -> dict:
     """The meter follows the weekly Fable limit while Claude Code reports one, with
     the all-models week alongside (`week`); otherwise the all-models week, or an
     estimate. Quota shift always goes by the all-models week: a cheaper model
@@ -136,9 +141,10 @@ def compute(cfg: dict | None = None, now: float | None = None) -> dict:
     now = now or time.time()
     q = _cfg(cfg)
     out: dict = {"source": "none", "limit": "seven_day", "label": "weekly limit", "shift_enabled": q["shift"], "shift_active": False,
-                 "limit_tokens": q["limit_tokens"], "reset_weekday": q["reset_weekday"], "reset_hour": q["reset_hour"], "now": now}
+                 "limit_tokens": q["limit_tokens"], "reset_weekday": q["reset_weekday"], "reset_hour": q["reset_hour"], "now": now,
+                 "account": account or "default"}
     try:
-        usage = plan_usage()
+        usage = plan_usage(account)
     except Exception:  # noqa: BLE001
         usage = []
     live = {u.get("limit"): u for u in usage if not u.get("stale") and u.get("resets_at")}
@@ -152,7 +158,7 @@ def compute(cfg: dict | None = None, now: float | None = None) -> dict:
         end = float(prov["resets_at"])
         start = end - WEEK
         util = max(0.0, min(1.0, float(prov.get("utilization") or 0.0)))
-        rows = _plan_rows_since(start)
+        rows = _plan_rows_since(start, account)
         if prov is fable:
             rows = [r for r in rows if normalize_model(r.get("model")) == "fable"]
             out.update(limit=FABLE, label=_LIMIT_LABEL.get(FABLE, "weekly Fable limit"))
@@ -160,12 +166,12 @@ def compute(cfg: dict | None = None, now: float | None = None) -> dict:
                    source_label="from Claude Code's rate-limit reports, updated on every turn")
     elif q["limit_tokens"] > 0:
         start, end = est_start, est_end
-        rows = _plan_rows_since(start)
+        rows = _plan_rows_since(start, account)
         used = _tokens(rows)
         out.update(source="estimate", utilization=used / q["limit_tokens"], window_start=start, resets_at=end, used_tokens=used,
                    source_label=f"estimated from token history against your limit of {q['limit_tokens']:,} tokens a week (Settings)")
     else:
-        rows = _plan_rows_since(est_start)
+        rows = _plan_rows_since(est_start, account)
         out.update(window_start=est_start, resets_at=est_end, used_tokens=_tokens(rows),
                    source_label="no report from Claude Code yet; set a weekly token limit in Settings for an estimate")
         out["daily"] = _daily(rows, est_start, est_end, now)
@@ -200,7 +206,9 @@ def check_warnings(st: dict | None = None) -> str | None:
     st = st or status()
     if st.get("source") == "none" or st.get("utilization") is None:
         return None
-    key = f"{st['source']}:{int(st['window_start'])}" + (":fable" if st.get("limit") == FABLE else "")
+    acct = st.get("account") if st.get("account") not in (None, "default") else ""
+    mine = f"{acct}|" if acct else ""       # each account is warned on its own; the default one keeps the old key
+    key = mine + f"{st['source']}:{int(st['window_start'])}" + (":fable" if st.get("limit") == FABLE else "")
     data = _load_warned()
     done = set(float(x) for x in data.get(key) or [])
     util = float(st["utilization"])
@@ -215,7 +223,8 @@ def check_warnings(st: dict | None = None) -> str | None:
     try:
         paths.ensure_data_dir()
         with open(WARN_PATH + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({key: sorted(done)}, f)
+            keep = {k: v for k, v in data.items() if (k.partition("|")[0] if "|" in k else "") != acct}   # the other accounts' windows
+            json.dump({**keep, key: sorted(done)}, f)
         os.replace(WARN_PATH + ".tmp", WARN_PATH)
     except OSError:
         pass
@@ -230,10 +239,10 @@ def check_warnings(st: dict | None = None) -> str | None:
     return msg
 
 
-def shift_model(provider, model: str, text: str, context_tokens: int, cfg: dict | None = None) -> str | None:
+def shift_model(provider, model: str, text: str, context_tokens: int, cfg: dict | None = None, account: str | None = None) -> str | None:
     """The cheaper model a pinned turn should use while the quota shift is
-    active, or None to leave it alone."""
-    st = status(cfg)
+    active on the session's Claude account, or None to leave it alone."""
+    st = status(cfg, account=account)
     if not st.get("shift_active"):
         return None
     tiers = routing.tiers_for(provider, cfg)

@@ -314,8 +314,12 @@ A **workflow** (Claude Code's Workflow tool, several agents under one run) is
 listed the same way, with how many of its agents are at work and what the
 busiest one is doing. Click it for its agents, grouped by phase, each with
 its state and step count; click an agent for its every step. A workflow runs
-inside its session's Claude Code, so it ends if the session is archived or
-kcoder is restarted; Claude Code can pick it up again where it stopped.
+inside its session's Claude Code. On the Mac and Linux that process outlives
+kcoderd, so agents, backgrounded commands and workflows keep running through
+a restart or an update, and their report still arrives. Archiving a session
+with work running waits for it: the session shows "archives when done" and
+goes by itself; archive it again to stop the work and archive now. Deleting
+a session, or stopping its turn, still ends its background work.
 
 When Claude Code sends an agent or a job off in the background and ends its
 turn ("I'll report back when they finish"), the report it writes once the

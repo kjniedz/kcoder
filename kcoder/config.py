@@ -42,6 +42,7 @@ DEFAULTS = {
     "daily_cap_usd": 0,        # 0 = no cap; sessions pause when today's spend reaches it
     "compact_at": 150000,      # compact history when the last prompt reached this many tokens
     "handoff": True,           # at that point: write the handoff summary and continue in a fresh session (False: compact in place)
+    "hold_claude": True,       # a session's claude process runs under a keeper (holder.py) so background work outlives a kcoderd restart
     "account_switch": False,   # at a plan limit, move the session to another of the user's Claude accounts that is free (off: wait for the reset)
     "worktrees": True,         # every session in a git repo gets its own worktree + branch
     "review_required": "push", # push | commit | none - when the changes view must have approved the work

@@ -5,6 +5,27 @@ is in `git log`.
 
 ## Unreleased
 
+- Background agents, backgrounded commands and workflows keep running through
+  a kcoder restart or update (Mac and Linux): the session's Claude Code
+  process now outlives kcoderd, and its report still arrives in the chat.
+- Archiving a session that has work running in the background waits for that
+  work: the session is marked "archives when done" and goes by itself.
+  Archive it again to stop the work and archive now.
+- A background job that ends after its session was archived or deleted no
+  longer brings the session back; archiving or deleting stops its jobs.
+- The phone loads the new app right after an update. It could keep running
+  the old scripts for up to an hour.
+- With more than one Claude account, the weekly meter in the status bar is
+  the one of the session in front, and the quota shift and the 75% and 90%
+  warnings go by each session's own account.
+- `/compact` between turns shows the session as working and can be stopped.
+- On the phone, the first tap after the Mac wakes no longer fails, and a
+  token the Mac refuses shows a "scan again" page instead of retrying for
+  ever.
+- Adding or removing a connector no longer holds up every session while
+  Claude Code works.
+- Windows: the system prompt and the settings reach Claude Code whole when
+  `claude` is a `.cmd` shim. Everything after the first line used to be cut.
 - A browser Claude can drive, to check its own work: each session has its own
   tab where Claude opens the page, clicks through it, reads console errors
   and failed requests, and takes screenshots. The screenshots land in the

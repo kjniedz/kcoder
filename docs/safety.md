@@ -188,6 +188,16 @@ process is replaced when the model, effort, trust level or system prompt
 changes, when the history is cleared or rewound, if it died, or after 30
 minutes without a turn; `kcoder daemon stop` and archiving a session end it.
 
+On the Mac and Linux the process does not belong to `kcoderd` directly: a
+small keeper process (`kcoder/holder.py`) starts it and passes its input and
+output over a loopback port that needs a per-process token. When `kcoderd`
+stops while a session has work running in the background, that session's
+`claude` stays up with its keeper and the next `kcoderd` connects to it
+again; everything else is closed as before. A keeper nobody connects to for
+six hours, or whose session was deleted, stops its `claude` and exits.
+`KCODER_HOLD=off` (or `"hold_claude": false` in the config) starts `claude`
+directly, as before. Windows always does.
+
 **Daemon security.** `kcoderd` can run shell commands, so it treats every
 other app and web page on the machine as hostile: the CLI talks to it over a
 user-only Unix socket, the app over `127.0.0.1` only, with Host and Origin

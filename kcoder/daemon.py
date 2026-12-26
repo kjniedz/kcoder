@@ -73,6 +73,7 @@ from . import deploys as deploysmod
 from . import wrapped as wrappedmod
 from . import recap as recapmod
 from . import search as searchmod
+from . import providers as providersmod
 from .providers import close_all_claude, plan_usage as providers_plan_usage, claude_auth as providers_claude_auth
 from .errors import RequestError
 from .engine import DEFAULT_COMPACT_AT, TRUST_LEVELS, Engine, EngineBusy
@@ -123,6 +124,11 @@ class Session:
         self.jobs: dict = {}          # background jobs (kcoder.jobs.Job) by id   # a push/commit waiting for approval: {rid, kind, trees, description, ts, future}
         self.preview = None  # running dev server (kcoder.preview.Preview)
         self.bg = bgmod.Tracker()   # agents and commands Claude Code left running in the background (_bgtasks_loop)
+        self.closed = False         # archived or deleted: nothing that ends later (a job, a thread) may write it back to disk
+
+    def background_work(self) -> int:
+        """Things still running in the background: Claude Code's agents, commands and workflows, and kcoder jobs."""
+        return self.bg.running() + sum(1 for j in self.jobs.values() if j.status == "running")
 
     @property
     def meta_path(self) -> str:
@@ -170,17 +176,21 @@ class Session:
         return m
 
     def save_meta(self) -> None:
+        if self.closed:
+            return
         os.makedirs(self.dir, exist_ok=True)
         data = self.snapshot()
         _atomic_write(self.meta_path, json.dumps(data, indent=2))
         self.manager.chats[self.id] = data
 
     def save_messages(self) -> None:
+        if self.closed:
+            return
         os.makedirs(self.dir, exist_ok=True)
         _atomic_write(os.path.join(self.dir, "messages.json"), json.dumps(self.engine.messages))
 
     def append_event(self, event: dict) -> None:
-        if event["t"] not in PERSISTED_EVENTS:
+        if event["t"] not in PERSISTED_EVENTS or self.closed:
             return
         os.makedirs(self.dir, exist_ok=True)
         if self._events_file is None:
@@ -466,6 +476,7 @@ class Manager:
             "daily_cap_usd": self.daily_cap(),
             "cap_reached": self.cap_reached(),
             "quota": self._quota_summary(),
+            "quotas": self._quota_summaries(),
             "version": __version__,
             "update": self._update_summary(),
             "restarting": self.restarting,
@@ -534,27 +545,44 @@ class Manager:
             self.loop.run_in_executor(None, self.deploy_refresh, root)
         pending[root] = self.loop.call_later(delay, fire)
 
-    def _quota_summary(self) -> dict:
+    def _quota_summary(self, account: str | None = None) -> dict:
         """The weekly meter for the status bar (the daily series stays out of the sessions frame)."""
         try:
-            st = quotamod.status(self.cfg)
+            st = quotamod.status(self.cfg, account=account)
         except Exception as exc:  # noqa: BLE001
             log.warning("quota status failed: %s", exc)
             return {"source": "none"}
         st.pop("daily", None)
         return st
 
-    def _quota_warn(self) -> None:
-        """After usage or a plan report: say so once per window at 75% and 90%."""
+    def _quota_summaries(self) -> dict:
+        """The same meter for every added Claude account a live session runs on: each account has its
+        own week, and the status bar shows the one of the session in front."""
+        out = {}
+        for s in self.sessions.values():
+            acct = getattr(s.engine, "claude_account", None)
+            if acct and acct not in out:
+                out[acct] = self._quota_summary(acct)
+        return out
+
+    def _quota_warn(self, account: str | None = None) -> None:
+        """After usage or a plan report: say so once per window at 75% and 90%, for the account it was on."""
         try:
             quotamod.invalidate()
-            msg = quotamod.check_warnings(quotamod.status(self.cfg, fresh=True))
+            msg = quotamod.check_warnings(quotamod.status(self.cfg, fresh=True, account=account))
         except Exception as exc:  # noqa: BLE001
             log.warning("quota warning failed: %s", exc)
             return
         if msg:
-            self.broadcast_raw(json.dumps({"type": "notice", "title": "Weekly plan limit", "body": msg}))
-            self.notify("Weekly plan limit", msg)
+            title = "Weekly plan limit"
+            if account:
+                try:
+                    who = providers_claude_auth(account=account).get("email") or account
+                except Exception:  # noqa: BLE001
+                    who = account
+                title += f" · {who}"
+            self.broadcast_raw(json.dumps({"type": "notice", "title": title, "body": msg}))
+            self.notify(title, msg)
 
     def _update_summary(self) -> dict:
         now = time.time()
@@ -598,6 +626,21 @@ class Manager:
 
     def on_job_end(self, session: Session, job) -> None:
         """Runs on the event loop when a job's process exits."""
+        if session.closed or self.sessions.get(session.id) is not session:
+            # its session was archived or deleted meanwhile: nothing here may bring it back. An archived
+            # chat keeps the job's end in its saved list; that is all.
+            for fut in job.waiters:
+                if not fut.done():
+                    fut.set_result(True)
+            job.waiters = []
+            meta = self.chats.get(session.id)
+            if meta is not None and meta.get("archived") and os.path.isdir(session.dir):
+                meta["jobs"] = jobsmod.jobs_info(session)
+                try:
+                    _atomic_write(os.path.join(session.dir, "meta.json"), json.dumps(meta, indent=2))
+                except OSError:
+                    pass
+            return
         session.meta["jobs"] = jobsmod.jobs_info(session)
         session.save_meta()
         self.broadcast_sessions()      # the background tab lists every job by its snapshot
@@ -814,7 +857,16 @@ class Manager:
             if t is not None and t.is_alive():
                 t.join(max(0.05, deadline - time.monotonic()))
             session.meta.pop("turn_pid", None)
-        close_all_claude()                # the sessions' long-lived claude processes
+        for session in self.sessions.values():
+            # background work (agents, workflows) lives inside the session's claude process: that one stays
+            # with its holder and the next kcoderd picks it up (ClaudeCodeBackend.adopt)
+            detach = getattr(session.engine.backend, "detach", None)
+            try:
+                if detach and session not in busy and session.bg.running() and detach():
+                    log.info("session %s: its claude process stays up for %d background task(s)", session.id, session.bg.running())
+            except Exception as exc:  # noqa: BLE001
+                log.warning("session %s: could not leave its claude process running: %s", session.id, exc)
+        close_all_claude()                # the other sessions' long-lived claude processes
         for session in self.sessions.values():
             if session.shell is not None:
                 try:
@@ -861,8 +913,8 @@ class Manager:
         engine.scope = (meta.get("worktree") or {}).get("path")
         engine.before_turn = lambda idx, sid=sid: self._checkpoint(sid, idx)
         engine.router = lambda text, ctx, prov=provider: routing.pick(prov, text, ctx, self.cfg)
-        # the weekly meter and its forecast are the default account's: a session on an added account is left alone
-        engine.quota_shift = lambda model, text, ctx, prov=provider: None if getattr(engine, "claude_account", None) else quotamod.shift_model(prov, model, text, ctx, self.cfg)
+        # by the weekly meter and forecast of the Claude account the session runs on
+        engine.quota_shift = lambda model, text, ctx, prov=provider: quotamod.shift_model(prov, model, text, ctx, self.cfg, account=getattr(engine, "claude_account", None))
         engine.fallback_candidates = lambda tier, sid=sid: self.fallbacks(sid, tier)
         if provider.kind == "claude":
             engine.next_account = lambda model, tried: self.next_account(model, tried)
@@ -874,6 +926,12 @@ class Manager:
         session = Session(self, meta, engine)
         self.sessions[sid] = session
         self.chats[sid] = meta
+        if provider.kind == "claude" and hasattr(backend, "adopt"):
+            try:       # a claude process the last kcoderd left running for its background work
+                if backend.adopt(providersmod.hold_dir(sid)):
+                    log.info("session %s: picked up its running claude process (pid %s)", sid, getattr(backend._proc, "pid", "?"))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("session %s: could not pick up its claude process: %s", sid, exc)
         return session
 
     def create(self, *, cwd: str, provider: str, model: str | None, name: str | None,
@@ -1001,10 +1059,27 @@ class Manager:
         self.broadcast_chats()
         return session
 
-    def archive(self, sid: str, delete: bool = False) -> None:
+    def archive(self, sid: str, delete: bool = False, force: bool = False) -> int:
+        """Archive (or delete) a chat. A session with work still running in the background is not
+        archived at once: that work lives in the session (its claude process, its worktree), so the
+        session is marked and archives itself when the work is done (_bgtasks_loop). Archiving it a
+        second time, `force`, or deleting, stops the work. Returns how many things it waits for."""
         session = self.sessions.get(sid)
         meta = self.chats.get(sid)
+        if session is not None and not delete and not force and not session.meta.get("archive_when_done"):
+            n = session.background_work()
+            if n:
+                session.meta["archive_when_done"] = time.time()
+                session.save_meta()
+                self._record(session, {"t": "system", "ts": time.time(), "kind": "archive_wait",
+                                       "text": f"{n} thing{'' if n == 1 else 's'} still running in the background: this session archives itself when "
+                                               f"{'it finishes' if n == 1 else 'they finish'}. Archive it again to stop that work and archive now."})
+                self.broadcast_sessions()
+                return n
         if session is not None:
+            session.meta.pop("archive_when_done", None)
+            for job in session.jobs.values():      # its jobs end with it (their folder may be about to go)
+                job.stop()
             if session.engine.busy:
                 session.engine.interrupt()
             if session.preview is not None:
@@ -1020,6 +1095,7 @@ class Manager:
             session.save_messages()
             meta = session.snapshot()
             session.close_files()
+            session.closed = True
             _close_backend(session.engine)
             del self.sessions[sid]
         if meta is None:
@@ -1053,6 +1129,23 @@ class Manager:
         self.broadcast_sessions()
         self.broadcast_chats()
         self.loop.create_task(self.schedule_tasks())
+        return 0
+
+    def archive_done(self) -> None:
+        """Sessions archived while work ran in the background: archive the ones whose work is done
+        (and whose report on it, a turn Claude Code starts by itself, has been written)."""
+        now = time.time()
+        for session in list(self.sessions.values()):
+            if not session.meta.get("archive_when_done") or session.engine.busy or session.background_work():
+                continue
+            ended = [float(t.get("ended") or 0) for t in session.bg.tasks.values()] + [float(j.ended or 0) for j in session.jobs.values()]
+            if ended and now - max(ended) < ARCHIVE_GRACE:
+                continue               # the report on what just finished is about to start
+            try:
+                self._record(session, {"t": "system", "ts": now, "text": "its background work is done: archived"})
+                self.archive(session.id, force=True)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("archive of %s after its background work: %s", session.id, exc)
 
     # -- automatic handoff -----------------------------------------------
 
@@ -1120,7 +1213,7 @@ class Manager:
                 self.loop.call_later(1.0, finish)
                 return
             try:
-                self.archive(sid)
+                self.archive(sid, force=True)
             except Exception as exc:  # noqa: BLE001
                 log.warning("handoff: archive of %s failed: %s", sid, exc)
         self.loop.call_later(0.5, finish)
@@ -1378,7 +1471,7 @@ class Manager:
             self.today["cost"] += event["cost"]
             self.today["calls"] += 1
             self._log_usage(session, event)
-            self._quota_warn()
+            self._quota_warn(getattr(session.engine, "claude_account", None))
         elif t == "plan":
             share = session.meta.get("plan_share") or {}     # a saved None is a missing one
             session.meta["plan_share"] = share
@@ -1391,7 +1484,7 @@ class Manager:
             if acct:                 # a report from an added account: its own meters, beside the default account's
                 frame.update(account=acct, account_usage=providers_plan_usage(acct))
             self.broadcast_raw(json.dumps(frame))
-            self._quota_warn()
+            self._quota_warn(acct)
         elif t == "account":
             # the automatic account switch moved the session at a plan limit
             session.meta["account"] = accountsmod.normalize(event.get("account"))
@@ -1536,6 +1629,7 @@ class Manager:
                 "cost": event.get("cost", 0.0),
                 "api_equivalent": event.get("api_equivalent", 0.0),
                 "plan": bool(event.get("plan")),
+                **({"account": session.engine.claude_account} if getattr(session.engine, "claude_account", None) else {}),   # an added Claude account: its own week
             }) + "\n")
             self._usage_file.flush()
             self._hdr_at = 0
@@ -2129,16 +2223,17 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             url = str(req.get("url") or "").strip()
             if not name or not re.match(r"^https?://\S+$", url):
                 return {"error": "a name and an http(s) URL are needed"}
-            code, out = run(["add", "--transport", "http", "--scope", "user", name, url])
+            # off the event loop, like the listing: `claude mcp` can take seconds, and every session stood still meanwhile
+            code, out = await asyncio.get_running_loop().run_in_executor(None, run, ["add", "--transport", "http", "--scope", "user", name, url])
             if code:
                 return {"error": out[-300:] or "claude mcp add failed"}
         elif action == "remove":
             name = str(req.get("name") or "").strip()
             if not name or name.startswith("claude.ai "):
                 return {"error": "claude.ai connectors are removed on claude.ai, under Settings > Connectors"}
-            code, out = run(["remove", "--scope", "user", name])
+            code, out = await asyncio.get_running_loop().run_in_executor(None, run, ["remove", "--scope", "user", name])
             if code:
-                code, out = run(["remove", name])
+                code, out = await asyncio.get_running_loop().run_in_executor(None, run, ["remove", name])
             if code:
                 return {"error": out[-300:] or "claude mcp remove failed"}
         rows, err = await asyncio.get_running_loop().run_in_executor(None, listing)
@@ -2147,7 +2242,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
     if t == "quota":
         # the weekly plan limit meter in full (the daily series of the window included)
         loop = asyncio.get_running_loop()
-        data = await loop.run_in_executor(None, quotamod.status, manager.cfg, None, True)
+        data = await loop.run_in_executor(None, quotamod.status, manager.cfg, None, True, accountsmod.normalize(req.get("account")))
         return {"quota": data}
 
     if t == "handoffs":
@@ -2609,9 +2704,13 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 raise RequestError("empty name")
             return {"session": manager.update_chat_meta(sid, name=name)}
         if t in ("archive", "close"):
-            manager.archive(sid)
-            return {}
+            return {"waiting": manager.archive(sid, force=bool(req.get("force")))}
         if t == "unarchive":
+            live = manager.sessions.get(sid)
+            if live is not None and live.meta.pop("archive_when_done", None):     # undo of an archive that was still waiting
+                live.save_meta()
+                manager._record(live, {"t": "system", "ts": time.time(), "text": "stays open: it no longer archives itself when its background work finishes"})
+                manager.broadcast_sessions()
             return {"session": manager.resume(sid).snapshot()}
         if t == "delete":
             manager.archive(sid, delete=True)
@@ -2975,8 +3074,10 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
     if t == "compact":
         if engine.busy:
             raise RequestError("session is busy")
-        import threading
-        threading.Thread(target=_compact_thread, args=(session,), daemon=True).start()
+        try:       # as a turn would: the session shows working and stop reaches it; what was queued meanwhile goes next
+            engine.compact_now(done=lambda sid=session.id: manager.loop.call_soon_threadsafe(manager._advance_queue, sid))
+        except EngineBusy:
+            raise RequestError("session is busy")
         return {}
 
     if t == "set":
@@ -3167,13 +3268,6 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         return {"job": job.info(), "done": job.status not in ("running", "stopping"), "tail": job.tail_text(int(req.get("lines") or 60))}
 
     raise RequestError(f"unknown request type: {t}")
-
-
-def _compact_thread(session: Session) -> None:
-    try:
-        session.engine.compact()
-    except Exception as exc:  # noqa: BLE001
-        session.engine.emit("notice", text=f"compaction failed: {exc}")
 
 
 def _truncate_events(session: Session, turn: int) -> None:
@@ -3561,10 +3655,23 @@ def _web_hash() -> str:
     return h.hexdigest()[:10]
 
 
+_PHONE_VERSIONED = re.compile(r"^/v/[0-9a-f]{6,40}(/.*)$")
+
+
 def _phone_file(path: str, token: str) -> tuple:
-    """A web app file for a phone, through the tunnel: the same files the loopback listener serves."""
+    """A web app file for a phone, through the tunnel: the same files the loopback listener serves.
+
+    The relay lets a phone keep scripts and styles for an hour, by URL, so after an update a phone ran
+    the old app.js for up to that long. The page (never cached) therefore names them under
+    v/<hash of the web files>/: new files are new URLs, fetched at once, and the hash is dropped here."""
+    m = _PHONE_VERSIONED.match(path)
+    if m:
+        path = m.group(1)
     r = _serve_static(SimpleNamespace(path=path), token)
     body = bytes(r.body or b"")
+    if r.status_code == 200 and path.partition("?")[0].rstrip("/") in ("", "/index.html"):
+        tag = _web_hash().encode()
+        body = re.sub(rb'\b(href|src)="(?![a-z]+:|/|#|v/)([^"?#]+\.(?:js|css))"', lambda x: x.group(1) + b'="v/' + tag + b"/" + x.group(2) + b'"', body)
     # The phone's page carries no manifest: a Home Screen install on the iPhone keeps its own storage, so the
     # pairing has to ride in the URL iOS saves, and that is the page's own URL (fragment and all) only when
     # there is no manifest start_url to take its place. apple-mobile-web-app-capable still opens it standalone.
@@ -4017,6 +4124,9 @@ async def _deploy_loop(manager: Manager) -> None:
             pass
 
 
+ARCHIVE_GRACE = float(os.environ.get("KCODER_ARCHIVE_GRACE") or 45)   # seconds between the end of background work and the archive that waited for it
+
+
 def _bgtasks_scan(manager: Manager) -> bool:
     changed = False
     for session in list(manager.sessions.values()):
@@ -4044,6 +4154,7 @@ async def _bgtasks_loop(manager: Manager) -> None:
         try:
             if await loop.run_in_executor(None, _bgtasks_scan, manager):
                 manager.broadcast_sessions()
+            manager.archive_done()
         except Exception as exc:  # noqa: BLE001
             log.warning("background tasks: %s", exc)
         try:

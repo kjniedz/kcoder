@@ -437,6 +437,15 @@ class Phone:
             self._channels[ch] = local
             self._pumps[ch] = self.loop.create_task(self._pump(ch, local))
             self._set_phones()
+            # The relay opens a channel for a new phone, and again for every phone that waited through a
+            # tunnel reconnect (the Mac slept and woke). That phone's socket never closed, so it believes it
+            # is signed in, but this local connection is new and knows nothing of it: its first tap came
+            # back "unauthorized". Every channel therefore starts with a hello, and a phone that gets one
+            # on a socket it already signed in on signs in again (a new phone ignores it).
+            try:
+                await self._send({"op": "msg", "ch": ch, "data": self._seal(json.dumps({"type": "hello"}))})
+            except Exception as exc:  # noqa: BLE001
+                log.debug("phone: hello on %s: %s", ch, exc)
         elif op == "msg" and ch:
             local = self._channels.get(ch)
             if local is None:

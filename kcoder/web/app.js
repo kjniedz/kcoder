@@ -190,7 +190,8 @@ function readToken() {
   const m = location.hash.match(/token=([^&]+)/);
   const k = location.hash.match(/key=([^&]+)/);
   if (k) { localStorage.setItem(PKEY, decodeURIComponent(k[1])); phoneKey = null; }
-  if (m) localStorage.setItem(PTOK, decodeURIComponent(m[1]));
+  let bad = null; try { bad = sessionStorage.getItem('kcoder.badtoken'); } catch {}
+  if (m && decodeURIComponent(m[1]) !== bad) localStorage.setItem(PTOK, decodeURIComponent(m[1]));   // not the one the Mac just refused
   if (RELAY) phoneHomeScreen(); else if (m) history.replaceState(null, '', location.pathname + location.search);
   return localStorage.getItem(PTOK);
 }
@@ -232,6 +233,7 @@ async function connect() {
     state.pending.clear();
     // what happens while disconnected is not replayed: each log stays on screen and is read again on reconnect
     for (const [, st] of state.events) { st.loaded = false; st.partial = false; }
+    if (state.authRejected) return;      // the token was refused: the gate is up, and trying again would only be refused again
     if (e.code === 4410 && RELAY) { localStorage.removeItem(PKEY); localStorage.removeItem(PTOK); tokenGate('This Mac no longer shares with phones under this link (the phone was turned off or set up again on the Mac). Scan the new QR code.'); return; }
     if (e.code === 4401 && RELAY) { localStorage.removeItem(PKEY); tokenGate('The pairing changed on the Mac. Scan the new QR code from kcoder on the Mac.'); return; }
     if (e.code === 4401) { localStorage.removeItem(PTOK); tokenGate('That token was rejected.'); return; }
@@ -314,10 +316,27 @@ function syncUiState() {
 }
 function send(type, fields = {}) { if (state.ws && state.ws.readyState === 1) wsSend(JSON.stringify({ type, ...fields })); }
 
+// The Mac did not take the token. Over the relay the token also sits in the page's address (a Home Screen
+// app has no other storage), so connecting again read the same token back and was refused again, for ever:
+// the refused one is remembered for this visit, taken out of the address, and nothing reconnects until a
+// new QR code brings a new one.
+function tokenRejected() {
+  state.authRejected = true;
+  try { sessionStorage.setItem('kcoder.badtoken', state.token || ''); } catch {}
+  localStorage.removeItem(PTOK);
+  if (RELAY && /token=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+  tokenGate(RELAY ? 'The Mac did not accept this phone\'s token: it was replaced on the Mac. Scan the QR code again from kcoder on the Mac.' : 'Unauthorized.');
+}
 async function onFrame(msg) {
+  if (msg.type === 'hello') {
+    // the Mac's side of this connection is new (its tunnel reconnected, after a sleep) while this socket
+    // stayed open: sign in again, quietly, before the next tap goes out unsigned
+    if (RELAY && state.connected) { state.connected = false; setConn('wait'); for (const [, p] of state.pending) p.reject(new Error('reconnecting')); state.pending.clear(); for (const [, st] of state.events) { st.loaded = false; st.partial = false; } wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0, via: 'phone' })); }
+    return;
+  }
   if (msg.type === 'reply') {
     if (msg.id === 0) {
-      if (!msg.ok) { localStorage.removeItem(PTOK); tokenGate('Unauthorized.'); return; }
+      if (!msg.ok) { tokenRejected(); return; }
       state.connected = true; setConn('on');
       handleVersion(msg);
       await onConnected();
@@ -810,7 +829,7 @@ function renderStatusBar() {
     `<button class="status-item" data-go="stats:tokens" title="tokens today · open stats"><b>${fmtTokens(tokens)}</b> tokens<span class="ph-x"> today</span></button>`,
     `<button class="status-item" data-go="stats:commits" title="commits today · open stats"><b>${st.commits_today || 0}</b> commit${st.commits_today === 1 ? '' : 's'}<span class="ph-x"> today</span></button>`,
   ];
-  const qm = quotaItemHtml(st.quota); if (qm) items.push(qm);
+  const qm = quotaItemHtml(quotaInFront()); if (qm) items.push(qm);
   const bg = bgCounts(); if (bg.jobs || bg.agents) items.push(`<button class="status-item" data-go="background" title="${bg.jobs} background job${bg.jobs === 1 ? '' : 's'} running · ${bg.agents} agent${bg.agents === 1 ? '' : 's'} at work · open the background tab">▶ ${bg.jobs ? `<b>${bg.jobs}</b> job${bg.jobs === 1 ? '' : 's'}` : ''}${bg.jobs && bg.agents ? ' · ' : ''}${bg.agents ? `<b>${bg.agents}</b> agent${bg.agents === 1 ? '' : 's'}` : ''}</button>`);
   const ph = st.phone || {};
   if (ph.enabled && !RELAY) items.push(`<button class="status-item${ph.connected ? '' : ' warn'}" data-phone="1" title="${ph.connected ? `the relay is connected · ${ph.phones || 0} phone${ph.phones === 1 ? '' : 's'} on now · click to pair or manage` : 'the relay is not connected · click for details'}">📱 ${ph.connected ? (ph.phones ? `${ph.phones} on` : 'ready') : 'off'}</button>`);
@@ -837,6 +856,16 @@ function quotaPace(q) {
   return '';
 }
 function quotaLevelClass(q) { return !q ? '' : q.level === 'full' || q.level === 'warn90' ? 'bad' : q.level === 'warn75' || (q.forecast_reliable && !q.on_track) ? 'warn' : ''; }
+// the weekly meter of the Claude account the session in front runs on (each account has its own week)
+function quotaInFront() {
+  const st = state.stats || {}, s = state.sessions.get(state.focus || state.sid);
+  return (s && s.account && s.account !== 'default' && (st.quotas || {})[s.account]) || st.quota;
+}
+function quotaAccountName(q) {
+  if (!q || !q.account || q.account === 'default') return '';
+  const a = (((state.claude || {}).accounts) || []).find((x) => x.id === q.account);
+  return (a && (a.email || a.label)) || q.account;
+}
 function quotaItemHtml(q) {
   if (!q || q.source === 'none') return '';
   const pct = Math.round((q.utilization || 0) * 100);
@@ -844,7 +873,8 @@ function quotaItemHtml(q) {
   const pace = quotaPace(q);
   const src = q.source === 'provider' ? 'from Claude Code' : 'estimate';
   const fable = q.limit === 'seven_day_overage_included';
-  const title = `${q.label || 'weekly plan limit'} · ${pct}% used (${src})${q.resets_at ? ' · resets ' + quotaWhen(q.resets_at) : ''}${pace ? '\n' + pace : ''}${q.week ? `\nweekly limit, all models: ${Math.round(q.week.utilization * 100)}%` : ''}${q.shift_active ? '\nquota shift on: small turns run on the cheaper model' : ''}\nclick for the full meter`;
+  const who = quotaAccountName(q);
+  const title = `${who ? who + ' · ' : ''}${q.label || 'weekly plan limit'} · ${pct}% used (${src})${q.resets_at ? ' · resets ' + quotaWhen(q.resets_at) : ''}${pace ? '\n' + pace : ''}${q.week ? `\nweekly limit, all models: ${Math.round(q.week.utilization * 100)}%` : ''}${q.shift_active ? '\nquota shift on: small turns run on the cheaper model' : ''}\nclick for the full meter`;
   return `<button class="status-item quota ${quotaLevelClass(q)}" data-go="stats:quota" title="${esc(title)}"><span class="ph-x">${fable ? 'fable ' : ''}wk </span>${bar} <b>${pct}%</b>${q.resets_at ? ` <span class="dim">· resets ${esc(quotaWhen(q.resets_at))}</span>` : ''}${q.forecast_reliable && !q.on_track && q.utilization < 1 ? ` <span class="hit">· hits limit ${esc(quotaWhen(q.forecast_hit))}</span>` : ''}${q.shift_active ? ' <span class="shift" title="quota shift: small turns go to the cheaper model while the forecast says the limit runs out early">⇣ cheaper models</span>' : ''}</button>`;
 }
 
@@ -1218,6 +1248,7 @@ function wireDrag(pane, sid) {
 function focusPane(sid) {
   state.focus = sid;
   if (!sid) togglePhoneFull(false);
+  renderStatusBar();      // the weekly meter is the one of this session's Claude account
   if (sid) { state.sid = sid; localStorage.setItem('kcoder.sid', sid); loadEvents(sid, -1); const s = state.sessions.get(sid); if (s && s.project && s.project.git && !state.gitInfo.has(sid)) gitStatus(sid, false).catch(() => {}); }
   renderWall();
   if (sid) { const pane = $(`.pane[data-sid="${sid}"]`); if (pane) { renderPaneChrome(pane, state.sessions.get(sid), state.order.indexOf(sid) + 1); renderPaneBody(pane, sid); fitShell(sid); focusComposer(); if (isPhone()) { const f = $('.composer', pane); if (f && f._comp) f._comp.grow(); pinPaneBody(pane); } } }
@@ -1495,7 +1526,7 @@ $('#btn-archived').addEventListener('click', () => { localStorage.setItem('kcode
 function chatItemHtml(c) {
   const live = state.sessions.get(c.id);
   const st = c.archived ? 'archived' : (live ? (live.status === 'idle' && jobsRunning(live) ? 'job' : live.status) : c.status);
-  const label = st === 'working' ? 'running' : st === 'waiting' ? (live && live.pending_approval ? 'needs approval' : 'needs you') : st === 'error' ? 'error' : st === 'job' ? 'in the background' : st === 'idle' && live ? 'idle' : '';
+  const label = st === 'working' ? 'running' : st === 'waiting' ? (live && live.pending_approval ? 'needs approval' : 'needs you') : st === 'error' ? 'error' : live && live.archive_when_done ? 'archives when done' : st === 'job' ? 'in the background' : st === 'idle' && live ? 'idle' : '';
   const inPane = state.layout.panes.indexOf(c.id);
   return `<div class="chat-item${c.archived ? ' archived' : ''}${c.id === state.sid ? ' current' : ''}${inPane >= 0 ? ' in-pane' : ''}" data-sid="${c.id}" draggable="true" title="${esc(c.name)} · ${esc(c.model || '')} · drag onto a pane"><span class="dot ${st}"></span><span class="title">${c.pinned ? '<span class="pin">📌 </span>' : ''}${esc(c.title || c.name)}</span>${st === 'working' ? `<span class="badge working">${statusLineHtml(c.id, true)}</span>` : st === 'error' ? `<button class="badge error" data-err="${c.id}" title="what happened, send again, copy a report">error · details</button>` : label ? `<span class="badge ${st}">${label}</span>` : ''}${inPane >= 0 ? `<span class="pane-no" title="open in pane ${inPane + 1}">${inPane + 1}</span>` : ''}<span class="age">${age(c.last_activity)}</span>${c.archived ? '' : `<button class="arch" data-archive="${c.id}" title="archive this chat (undo on the toast; it stays searchable and comes back from show archived)">✕</button>`}</div>`;
 }
@@ -1504,8 +1535,13 @@ async function archiveChat(sid) {
   const c = state.chats.find((x) => x.id === sid) || state.sessions.get(sid); if (!c) return false;
   const live = state.sessions.get(sid);
   if (live && live.status === 'working' && !(await confirmDialog(`Archive ${c.title || c.name}?`, 'It is still running: archiving interrupts the turn. Cancel to let it finish first.'))) return false;
-  try { await request('archive', { sid }); } catch (e) { toast(e.message, 'err'); return false; }
+  let res;
+  try { res = await request('archive', { sid }); } catch (e) { toast(e.message, 'err'); return false; }
   if (state.focus === sid) focusPane(null);
+  if (res && res.waiting) {     // work is still running in its background: it archives itself when that is done
+    toast(`${c.title || c.name} archives itself when its background work finishes (${res.waiting} running)`, 'ok', { label: 'archive now', run: () => request('archive', { sid, force: true }).catch((e) => toast(e.message, 'err')) });
+    return true;
+  }
   toast(`archived ${c.title || c.name}`, 'ok', { label: 'undo', run: () => request('unarchive', { sid }).catch((e) => toast(e.message, 'err')) });
   return true;
 }
@@ -2690,7 +2726,7 @@ async function bgTaskDialog(sid, tid, inturn = false, agent = '') {
   const errs = tools.filter((x) => x.error).length;
   const meta = r.meta || {};
   const head = t.workflow ? `<p class="help plain"><button data-x="wf-back" title="back to the workflow's agents">‹ ${esc(t.workflow)}</button> One agent of this workflow${meta.workflowPhase ? ' (' + esc(meta.workflowPhase) + ')' : ''}: ${on ? 'at work now.' : t.status === 'completed' ? 'finished.' : 'ended (' + esc(t.status) + ').'}</p>`
-    : t.kind === 'workflow' ? `<p class="help plain">A workflow Claude sent off in the background: several agents, each with its own task. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; Claude reports back in the chat when it finishes. It runs inside this session, so it ends if the session is archived or kcoder is restarted.` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`
+    : t.kind === 'workflow' ? `<p class="help plain">A workflow Claude sent off in the background: several agents, each with its own task. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; Claude reports back in the chat when it finishes. It keeps running through a kcoder restart, and a session archived meanwhile waits for it.` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`
     : `<p class="help plain">${t.kind === 'agent' ? `An agent Claude sent off ${t.inturn ? 'inside its turn' : 'in the background'}` : 'A command Claude sent off in the background'}${meta.agentType ? ' (' + esc(meta.agentType) + ')' : ''}. ${on ? `Running${t.since ? ` for <b class="el" data-since="${t.since}">${esc(fmtElapsed((Date.now() / 1000 - t.since) * 1000))}</b>` : ''}; ${t.inturn ? 'Claude carries on when it finishes.' : 'Claude reports back in the chat when it finishes.'}` : `${t.status === 'completed' ? 'Finished' : 'Ended (' + esc(t.status) + ')'}${t.ended ? ' at ' + esc(when(t.ended)) : ''}.${t.summary ? ' ' + esc(t.summary) : ''}`}</p>`;
   let body;
   if (t.kind === 'agent') {

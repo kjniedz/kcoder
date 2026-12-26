@@ -440,6 +440,37 @@ class Engine:
                 self._set_status(STATUS_ERROR if result == "error" else STATUS_IDLE)
             self.emit("turn_end", result=result, elapsed=round(time.monotonic() - self._turn_started, 2))
 
+    def compact_now(self, done=None) -> None:
+        """/compact between turns. It runs like a turn, on a thread with the session marked working,
+        so the stop button reaches it (it used to run outside any turn, where nothing could stop it).
+        `done` is called when it is over. Raises EngineBusy if a turn is running."""
+        with self._lock:
+            if self.busy:
+                raise EngineBusy("a turn is already running")
+            self._interrupt.clear()
+            self._set_status(STATUS_WORKING)
+            self._thread = threading.Thread(target=self._run_compact, args=(done,), daemon=True, name="kcoder-compact")
+            self._thread.start()
+
+    def _run_compact(self, done) -> None:
+        self._turn_started = time.monotonic()
+        self.turn_started_at = time.time()
+        self.turn_in = self.turn_out = 0
+        try:
+            self.compact()
+        except Interrupted:
+            self.emit("notice", text="stopped: the context was not compacted")
+        except Exception as exc:  # noqa: BLE001
+            self.emit("notice", text=f"compaction failed: {exc}")
+        finally:
+            with self._lock:
+                self._set_status(STATUS_IDLE)
+            if done is not None:
+                try:
+                    done()
+                except Exception:  # noqa: BLE001
+                    pass
+
     def approve(self, request_id: str, approved: bool) -> bool:
         """Answer a pending approval. Returns False if no such request is pending."""
         pending = self._pending

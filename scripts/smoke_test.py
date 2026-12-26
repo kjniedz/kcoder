@@ -669,6 +669,134 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             check("websocket session + terminal", False, f"{type(exc).__name__}: {exc}")
 
+        if not WINDOWS:
+            # background work outlives a kcoderd restart: the session's claude process stays with its holder
+            # (kcoder/holder.py) and the next kcoderd picks it up; a report written meanwhile still arrives
+            def rpc(ws):
+                def req(t, **kw):
+                    rid = str(time.time())
+                    ws.send(json.dumps({"type": t, "id": rid, **kw}))
+                    deadline = time.time() + 30
+                    while time.time() < deadline:
+                        m = json.loads(ws.recv(timeout=30))
+                        if m.get("type") == "reply" and m.get("id") == rid:
+                            return m
+                    return {}
+                return req
+
+            def snap_of(req, sid):
+                return next((x for x in req("attach", sid="*").get("sessions", []) if x.get("id") == sid), {})
+
+            def starts():
+                try:
+                    return open(os.path.join(fake, "turns.log"), encoding="utf-8").read().count("start ")
+                except OSError:
+                    return -1
+            try:
+                mode(wf=True, report={"after": 20, "text": "the sweep is back after the restart"})
+                with connect("ws://127.0.0.1:47998/ws", open_timeout=10, max_size=64 * 1024 * 1024) as ws:
+                    req = rpc(ws)
+                    req("auth", token=token)
+                    sid8 = req("create", cwd=work, title="restart")["session"]["id"]
+                    req("send", sid=sid8, text="sweep, and keep going through a restart")
+                    before = {}
+                    for _ in range(40):
+                        time.sleep(0.25)
+                        before = snap_of(req, sid8)
+                        if before.get("status") == "idle" and any(t.get("status") == "running" for t in before.get("bg_tasks") or []):
+                            break
+                held = os.path.exists(os.path.join(data, "sessions", sid8, "claude", "holder.json"))
+                n0 = starts()
+                kc("daemon", "stop")
+                code, out = kc("daemon", "start")
+                with connect("ws://127.0.0.1:47998/ws", open_timeout=10, max_size=64 * 1024 * 1024) as ws:
+                    req = rpc(ws)
+                    req("auth", token=token)
+                    after = snap_of(req, sid8)
+                    ev8 = os.path.join(data, "sessions", sid8, "events.jsonl")
+                    got = ""
+                    for _ in range(140):
+                        time.sleep(0.25)
+                        got = open(ev8, encoding="utf-8").read()
+                        if "back after the restart" in got:
+                            break
+                    time.sleep(1)
+                    req("send", sid=sid8, text="and again")
+                    time.sleep(2)
+                    n1 = starts()
+                    check("background work outlives a kcoderd restart, and its report still arrives", held and code == 0
+                          and any(t.get("status") == "running" for t in after.get("bg_tasks") or []) and "back after the restart" in got and n1 == n0,
+                          json.dumps([held, code, after.get("bg_tasks"), n0, n1])[:400] + got[-200:])
+                    # archiving a session with work running waits for the work; a second archive stops it
+                    r = req("archive", sid=sid8)
+                    waiting = snap_of(req, sid8)
+                    r2 = req("archive", sid=sid8)
+                    time.sleep(0.5)
+                    check("archiving a session with background work waits for it; archiving again stops it", int(r.get("waiting") or 0) >= 1
+                          and bool(waiting.get("archive_when_done")) and not snap_of(req, sid8), json.dumps([r, waiting.get("archive_when_done"), r2])[:300])
+                    # a job that ends after its session is gone leaves it gone
+                    mode()
+                    sid9 = req("create", cwd=work, title="job then delete")["session"]["id"]
+                    sid10 = req("create", cwd=work, title="job then archive")["session"]["id"]
+                    for x in (sid9, sid10):
+                        req("job_start", sid=x, cmd="sleep 2", name="nap")
+                    req("delete", sid=sid9)
+                    req("archive", sid=sid10, force=True)
+                    time.sleep(4)
+                    try:
+                        m10 = json.load(open(os.path.join(data, "sessions", sid10, "meta.json"), encoding="utf-8"))
+                    except (OSError, ValueError):
+                        m10 = {}
+                    check("a job ending after its session was deleted or archived does not bring the session back",
+                          not os.path.exists(os.path.join(data, "sessions", sid9)) and m10.get("archived") is True and not snap_of(req, sid10),
+                          json.dumps([os.path.exists(os.path.join(data, "sessions", sid9)), m10.get("archived"), m10.get("jobs")])[:300])
+                    # /compact between turns runs as working, and stop reaches it
+                    mode(tool={"sleep": 20})
+                    sid11 = req("create", cwd=work, title="compact")["session"]["id"]
+                    mode()
+                    for text in ("one", "two"):
+                        req("send", sid=sid11, text=text)
+                        time.sleep(1.5)
+                    req("config", effort="high")      # other launch arguments: the summary runs in a new process, the slow one
+                    mode(tool={"sleep": 20})
+                    req("compact", sid=sid11)
+                    time.sleep(2)
+                    during = snap_of(req, sid11).get("status")
+                    stopped = req("interrupt", sid=sid11).get("interrupted")
+                    time.sleep(2)
+                    ev11 = open(os.path.join(data, "sessions", sid11, "events.jsonl"), encoding="utf-8").read()
+                    check("/compact between turns can be stopped", during == "working" and stopped is True and snap_of(req, sid11).get("status") == "idle"
+                          and "the context was not compacted" in ev11 and '"compaction"' not in ev11, json.dumps([during, stopped])[:200] + ev11[-300:])
+                    req("config", effort="medium")
+                    mode()
+            except Exception as exc:  # noqa: BLE001
+                check("background work outlives a kcoderd restart, and its report still arrives", False, f"{type(exc).__name__}: {exc}")
+        # the weekly meter and the quota shift go by the Claude account
+        qa = subprocess.run([sys.executable, "-c", "import json, time; from kcoder import quota, providers, accounts\n"
+                             "providers.claude_auth = lambda refresh=False, account=None: {'email': (account or 'default') + '@example.com'}\n"
+                             "from kcoder import paths; paths.ensure_data_dir()\n"
+                             "accounts.normalize = lambda a: a if a == 'a2' else None\n"
+                             "now = time.time()\n"
+                             "providers.record_plan_usage('seven_day', 0.10, now + 6 * 86400, 'allowed', None)\n"
+                             "providers.record_plan_usage('seven_day', 0.95, now + 5 * 86400, 'allowed', 'a2')\n"
+                             "d = quota.status({}, fresh=True); a = quota.status({}, fresh=True, account='a2')\n"
+                             "print(json.dumps([d['account'], round(d['utilization'], 2), d['shift_active'], a['account'], round(a['utilization'], 2), a['shift_active']]))"],
+                            cwd=work, env=dict(env, KCODER_DATA_DIR=os.path.join(tmp, "quota-data")), capture_output=True, text=True, timeout=60)
+        try:
+            qv = json.loads((qa.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            qv = []
+        check("each Claude account has its own weekly meter and quota shift", qv == ["default", 0.1, False, "a2", 0.95, True], (qa.stdout or "")[-200:] + (qa.stderr or "")[-300:])
+        # a phone's scripts and styles are named under a hash of the web files, so an update is a new URL
+        pf = subprocess.run([sys.executable, "-c", "import json, re; from kcoder import daemon as d\n"
+                             "st, ct, body = d._phone_file('/', 't'); h = d._web_hash()\n"
+                             "print(json.dumps([st, ('v/' + h + '/app.js').encode() in body, d._phone_file('/v/' + h + '/app.js', 't')[0], d._phone_file('/v/zz/app.js', 't')[0], len(re.findall(rb'src=.app\\.js', body))]))"],
+                            cwd=work, env=env, capture_output=True, text=True, timeout=60)
+        try:
+            pv = json.loads((pf.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            pv = []
+        check("a phone's page names its scripts under a hash of the web files", pv == [200, True, 200, 404, 0], (pf.stdout or "")[-200:] + (pf.stderr or "")[-300:])
         code, out = kc("uninstall", "--dry-run")
         check("uninstall dry run", code == 0 and ("Remove-Item" in out if WINDOWS else "rm -rf" in out), out[-300:])
     finally:
