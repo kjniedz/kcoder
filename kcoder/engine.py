@@ -280,6 +280,7 @@ class Engine:
         self.on_handoff = None         # callback(summary, text, image_paths): start a fresh session instead of compacting in place
         self._last_send = ("", [])
         self.fallback_candidates = None  # callback(tier) -> [(provider, backend, model), ...]
+        self.next_account = None       # callback(model, tried) -> (account or None, email) or None: another Claude account of the user's to move to at a plan limit
         self.active = None             # (provider, backend, model) while running on a fallback provider
         self.fallback_since = 0.0
         self.fallback_reason = None
@@ -545,7 +546,14 @@ class Engine:
         self.emit("turn_start", model=model, tier=tier, **({"shifted_from": shifted_from} if shifted_from else {}))
         result = "ok"
         try:
-            self._run_turn_with_fallback(turn_start, model, tier or routing.classify(text, self.last_input_tokens))
+            tried: list = []
+            while True:
+                try:
+                    self._run_turn_with_fallback(turn_start, model, tier or routing.classify(text, self.last_input_tokens))
+                    break
+                except PlanLimitReached as exc:
+                    if not self._next_account(exc, model, tried, turn_start):
+                        raise
         except Interrupted:
             result = "interrupted"
             del self.messages[min(turn_start, len(self.messages)):]
@@ -606,6 +614,25 @@ class Engine:
             with self._lock:
                 self._set_status(STATUS_ERROR if result == "error" else STATUS_IDLE)
             self.emit("turn_end", result=result, elapsed=round(time.monotonic() - self._turn_started, 2))
+
+    def _next_account(self, exc, model: str, tried: list, turn_start: int) -> bool:
+        """A plan limit stopped the turn. With the automatic account switch on (off unless the user
+        turned it on) and another Claude account of theirs free, the session moves there and the same
+        message runs again. Still plan only: never credits, never an API key."""
+        if self.next_account is None or getattr(self.provider, "kind", None) != "claude" or self._interrupt.is_set():
+            return False
+        tried.append(getattr(self, "claude_account", None))
+        try:
+            nxt = self.next_account(model, list(tried))
+        except Exception:  # noqa: BLE001 - no switch, the limit is reported as usual
+            nxt = None
+        if not nxt:
+            return False
+        account, email = nxt
+        del self.messages[turn_start + 1:]          # the message itself stays; whatever the stopped turn added goes
+        self.claude_account = account
+        self.emit("account", account=account or "default", email=email, limit=exc.limit, scope=exc.scope, resets_at=exc.resets_at)
+        return True
 
     def _run_turn_with_fallback(self, turn_start: int, model: str, tier: str) -> None:
         """Run the turn on the primary provider; on a rate limit or outage

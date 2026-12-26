@@ -852,6 +852,8 @@ class Manager:
         # the weekly meter and its forecast are the default account's: a session on an added account is left alone
         engine.quota_shift = lambda model, text, ctx, prov=provider: None if getattr(engine, "claude_account", None) else quotamod.shift_model(prov, model, text, ctx, self.cfg)
         engine.fallback_candidates = lambda tier, sid=sid: self.fallbacks(sid, tier)
+        if provider.kind == "claude":
+            engine.next_account = lambda model, tried: self.next_account(model, tried)
         if self.cfg.get("handoff", True) is not False:
             engine.on_handoff = lambda summary, text, images, sid=sid: self.loop.call_soon_threadsafe(self._handoff, sid, summary, text, images)
         if hasattr(backend, "session_id"):
@@ -1373,6 +1375,16 @@ class Manager:
                 frame.update(account=acct, account_usage=providers_plan_usage(acct))
             self.broadcast_raw(json.dumps(frame))
             self._quota_warn()
+        elif t == "account":
+            # the automatic account switch moved the session at a plan limit
+            session.meta["account"] = accountsmod.normalize(event.get("account"))
+            session.save_meta()
+            from .providers import _LIMIT_LABEL
+            label = _LIMIT_LABEL.get(event.get("limit") or "", "plan limit")
+            self._record(session, {"t": "system", "ts": time.time(), "kind": "account_switch",
+                                   "text": f"The {label} is reached on this session's Claude account, so the session moved to {event.get('email')} and the message runs again there "
+                                           "(automatic account switch, Settings)."})
+            self.broadcast_sessions()
         elif t == "fallback":
             session.meta["fallback"] = None if event.get("restored") else {
                 "provider": event.get("provider"), "model": event.get("model"), "since": event.get("since"), "reason": event.get("reason")}
@@ -1533,6 +1545,25 @@ class Manager:
             self._doing_timer = None
             self.broadcast_sessions()
         self._doing_timer = self.loop.call_later(1.5, fire)
+
+    def next_account(self, model: str, tried: list):
+        """(account, email) of another Claude account of the user's that is signed in and has no limit
+        reached for this model, or None. Only with the automatic account switch turned on."""
+        if not self.cfg.get("account_switch") or not accountsmod.supported():
+            return None
+        from .providers import plan_block_for
+        seen = {(providers_claude_auth(account=a).get("email") or "").lower() for a in tried}
+        for acct in [None] + accountsmod.ids():
+            if acct in tried:
+                continue
+            who = providers_claude_auth(account=acct)
+            email = who.get("email")
+            if not who.get("on_plan") or not email or email.lower() in seen:     # the same plan signed in twice is no help
+                continue
+            if plan_block_for(model, email):
+                continue
+            return acct, email
+        return None
 
     def broadcast_sessions(self) -> None:
         if threading.current_thread() is not threading.main_thread():
@@ -1820,6 +1851,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if "ci_autofix" in req:
             manager.cfg["ci_autofix"] = bool(req["ci_autofix"])
             config.save({"ci_autofix": bool(req["ci_autofix"])})
+        if "account_switch" in req:
+            manager.cfg["account_switch"] = bool(req["account_switch"])
+            config.save({"account_switch": bool(req["account_switch"])})
         if "handoff" in req:
             manager.cfg["handoff"] = bool(req["handoff"])
             config.save({"handoff": bool(req["handoff"])})

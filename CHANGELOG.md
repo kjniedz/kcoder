@@ -5,6 +5,12 @@ is in `git log`.
 
 ## Unreleased
 
+- After signing in to a different Claude account, the plan meters no longer
+  keep the old account's numbers: a 5-hour limit the new plan does not have
+  goes away on the first turn.
+- Automatic account switch (settings, off unless you turn it on): with more
+  than one Claude account, a session that reaches a plan limit moves to an
+  account that is free and runs the message again there.
 - Workflows Claude Code sends off show in the background tab like agents do:
   the session goes yellow, and the workflow opens to its agents and their
   steps.

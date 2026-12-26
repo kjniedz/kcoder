@@ -63,7 +63,10 @@ retries onto an API key. The status bar shows how much of the plan is used
 turn; it turns amber at 80%), `plan limit` or `connect Claude`; click it for
 every limit with its reset time, the share each session used (the increase
 seen during its turns, approximate when sessions run in parallel), and to
-reconnect or clear a limit you reset yourself. Each session's pane and
+reconnect or clear a limit you reset yourself. The meters belong to
+the sign-in that reported them: after signing in to a different account they
+start empty, and a limit the new plan does not have (no 5-hour limit, say)
+is not shown. Each session's pane and
 sidebar row show its own share.
 
 **More than one Claude account.** If you have two plans of your own, say a
@@ -77,8 +80,14 @@ marked "new sessions start here", and a session is moved from its menu or
 with **/account** in its chat. The move takes effect on the next turn and the
 conversation carries over. The plan chip shows the limits of the account the
 open session is on. A limit reached on one account stops only the sessions
-on that account; kcoder does not move a session to another account by
-itself. Each added account has its own Claude Code folder in kcoder's data
+on that account, and they wait for the reset. With **Automatic account
+switch** turned on in settings (it is off unless you turn it on), a session
+that reaches a limit moves to another of your accounts that is signed in and
+free, says so in the chat, and runs the message again there. It stays on
+that account afterwards; move it back with **/account**. This is still plan
+only: never credits, never an API key. Anthropic's terms do not speak about
+switching between your own plans in so many words, so whether to turn it on
+is your call. Each added account has its own Claude Code folder in kcoder's data
 folder, which shares the settings, skills and conversation history of your
 first account and keeps only the sign-in apart. Removing an account forgets
 its sign-in and returns its sessions to the first account. Connectors turned

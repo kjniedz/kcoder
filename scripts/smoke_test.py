@@ -238,6 +238,27 @@ def main() -> int:
         pu = json.load(open(os.path.join(data, "plan-usage.json")))
         check("per-window report updates the weekly Fable meter", code == 0 and abs(pu.get("seven_day_overage_included", {}).get("utilization", 1) - 0.05) < 1e-6
               and abs(pu.get("seven_day", {}).get("utilization", 0) - 0.4) < 1e-6, json.dumps(pu)[:400])
+        # the sign-in changed to a plan with no 5-hour limit: the old plan's 5-hour meter must not stay on show
+        with open(os.path.join(data, "plan-usage.json"), "w") as f:
+            json.dump({"five_hour": {"utilization": 0.94, "resets_at": time.time() + 9000, "status": "allowed_warning", "seen": time.time() - 600},
+                       "seven_day": {"utilization": 0.4, "resets_at": wk_reset, "status": "", "seen": time.time() - 600}}, f)
+        mode(rle={"status": "allowed", "unifiedWindows": {"seven_day": {"utilization": 0.02, "resetsAt": wk_reset}}})
+        code, out = kc("-y", "--no-worktree", "--model", "opus", "say hi")
+        pu2 = json.load(open(os.path.join(data, "plan-usage.json")))
+        check("a window the plan no longer reports leaves the meters", code == 0 and "five_hour" not in pu2 and abs(pu2.get("seven_day", {}).get("utilization", 0) - 0.02) < 1e-6,
+              json.dumps(pu2)[:400])
+        with open(os.path.join(data, "plan-usage.json"), "w") as f:
+            json.dump({"_owner": "old@example.com", "five_hour": {"utilization": 0.94, "resets_at": time.time() + 9000, "status": "", "seen": time.time() - 600}}, f)
+        mode(email="new@example.com")
+        us = subprocess.run([sys.executable, "-c", "import json; from kcoder import providers; print(json.dumps([u['limit'] for u in providers.plan_usage()]))"],
+                            cwd=ROOT, env=env, capture_output=True, text=True)
+        mode(email="old@example.com")
+        us2 = subprocess.run([sys.executable, "-c", "import json; from kcoder import providers; print(json.dumps([u['limit'] for u in providers.plan_usage()]))"],
+                             cwd=ROOT, env=env, capture_output=True, text=True)
+        check("meters saved by another sign-in are not shown for this one", us.stdout.strip().endswith("[]") and '"five_hour"' in us2.stdout, (us.stdout + us.stderr + us2.stdout + us2.stderr)[-400:])
+        with open(os.path.join(data, "plan-usage.json"), "w") as f:
+            json.dump(pu, f)
+        mode()
         qs = subprocess.run([sys.executable, "-c", "import json; from kcoder import quota; q = quota.compute({}); print(json.dumps({k: q.get(k) for k in ('limit', 'label', 'utilization', 'week')}))"],
                             cwd=ROOT, env=env, capture_output=True, text=True)
         try:
@@ -526,6 +547,35 @@ def main() -> int:
                     log = wait_acct(n0 + 4)[n0:]
                     check("a session moved to the second account runs there and resumes its conversation",
                           (r.get("changed") or {}).get("account") == "a2" and log[:4] == ["default", "new", "a2", "resume"], f"{json.dumps(r.get('changed'))} {log}")
+                    # automatic account switch (off unless turned on): a limit on the first account moves the
+                    # session to the second and the message runs again there
+                    stop = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": int(time.time() + 3600)}
+                    mode(email="first@example.com", rle_by={"default": stop})
+                    s6 = req("create", cwd=work, title="stays", worktree=False)["session"]["id"]
+                    n0 = len(acct_log())
+                    req("send", sid=s6, text="three")
+                    time.sleep(6)
+                    stay = next((x for x in (req("attach", sid="*").get("sessions") or []) if x.get("id") == s6), {})
+                    check("a plan limit leaves the session on its account while the switch is off", stay.get("account") == "default" and "a2" not in acct_log()[n0:],
+                          f"{stay.get('account')} {acct_log()[n0:]}")
+                    req("claude_plan", action="clear_limits")
+                    req("config", account_switch=True)
+                    s7 = req("create", cwd=work, title="moves", worktree=False)["session"]["id"]
+                    n0 = len(acct_log())
+                    req("send", sid=s7, text="four")
+                    deadline = time.time() + 30
+                    while time.time() < deadline and "a2" not in acct_log()[n0:]:
+                        time.sleep(0.3)
+                    time.sleep(2.5)
+                    moved = next((x for x in (req("attach", sid="*").get("sessions") or []) if x.get("id") == s7), {})
+                    ev7 = req("attach", sid=s7, replay=-1).get("events") or []
+                    check("with the switch on, a plan limit moves the session to the free account and the turn runs there",
+                          moved.get("account") == "a2" and "a2" in acct_log()[n0:] and any(e.get("kind") == "account_switch" for e in ev7)
+                          and any(e.get("t") == "turn_end" and e.get("result") == "ok" for e in ev7) and not any(e.get("t") == "error" for e in ev7),
+                          f"{moved.get('account')} {acct_log()[n0:]} {[e.get('t') for e in ev7][-12:]}")
+                    req("config", account_switch=False)
+                    req("claude_plan", action="clear_limits")
+                    mode()
                     r = req("claude_plan", action="remove_account", account="a2")
                     snap = next((x for x in (req("attach", sid="*").get("sessions") or []) if x.get("id") == s5), {})
                     check("removing the account sends its sessions back to the first", [a.get("id") for a in (r.get("claude") or {}).get("accounts") or []] == ["default"]

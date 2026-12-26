@@ -689,12 +689,36 @@ def _usage_path(account: str | None = None) -> str:
     return f"{root}-{account}{ext}"
 
 
+_USAGE_OWNER = "_owner"            # in a usage file: the email of the sign-in that reported the windows
+
+
 def _load_usage(account: str | None = None) -> dict:
+    """The windows saved for the sign-in that is on this account now. A file left by another sign-in
+    (the account was switched with /login) counts as empty: its 5-hour window is not this one's."""
     try:
         with open(_usage_path(account), "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    owner = data.pop(_USAGE_OWNER, None)
+    if owner:
+        email = claude_auth(account=account).get("email")
+        if email and str(owner).lower() != str(email).lower():
+            return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)}
+
+
+def _save_usage(data: dict, account: str | None = None) -> None:
+    email = claude_auth(account=account).get("email")
+    if email:
+        data = {**data, _USAGE_OWNER: email}
+    path = _usage_path(account)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
 
 
 def record_plan_usage(limit: str, utilization: float | None, resets_at: float | None, status: str | None, account: str | None = None) -> None:
@@ -704,11 +728,16 @@ def record_plan_usage(limit: str, utilization: float | None, resets_at: float | 
     data = _load_usage(account)
     data[limit] = {"utilization": max(0.0, min(1.0, float(utilization))), "resets_at": resets_at, "status": status or "", "seen": time.time(),
                    "label": _LIMIT_LABEL.get(limit, limit)}
-    path = _usage_path(account)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    _save_usage(data, account)
+
+
+def keep_plan_windows(windows, account: str | None = None) -> None:
+    """A report that lists every window of the plan: a saved window it does not name is not one this
+    plan has (a plan without a 5-hour limit after one with it), so it goes."""
+    keep = set(windows)
+    data = _load_usage(account)
+    if keep and any(k not in keep for k in data):
+        _save_usage({k: v for k, v in data.items() if k in keep}, account)
 
 
 def plan_usage(account: str | None = None) -> list:
@@ -1163,8 +1192,14 @@ class ClaudeCodeBackend:
                         if isinstance(w, dict) and w.get("utilization") is not None:
                             wr = w.get("resetsAt")
                             reports[wk] = (w["utilization"], float(wr) / (1000.0 if float(wr) > 1e11 else 1.0) if wr else None, None)
+                    whole = bool(reports)              # unifiedWindows names every window this plan has
                     if util is not None and limit:
                         reports[limit] = (util, resets, info.get("status"))
+                    if whole:                          # first, so the frames sent for the windows below carry the trimmed list
+                        try:
+                            keep_plan_windows(reports, account)
+                        except Exception:  # noqa: BLE001 - bookkeeping never stops a turn
+                            pass
                     for wk, (wu, wr, ws) in reports.items():
                         try:
                             prev = _load_usage(account).get(wk) or {}
