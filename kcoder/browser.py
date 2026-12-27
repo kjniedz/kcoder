@@ -114,14 +114,56 @@ def normalize_url(url: str) -> str:
 
 # ---- the page-side scripts ----------------------------------------------------
 
+# Shared by the snapshot and the element finder: every place elements live. The page itself, each open
+# shadow root (web components keep their buttons there, out of reach of document.querySelectorAll), and
+# each frame of the same site (with where its corner sits in the window, so a click lands on the right
+# spot). A frame from another site cannot be read from the page; the snapshot names it instead.
+_DEEP_JS = r"""
+  const kcOther = [];
+  const kcRoots = (() => {
+    const out = [];
+    const walk = (root, ox, oy, depth) => {
+      out.push({ root, ox, oy });
+      if (depth > 6 || out.length > 300) return;
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) walk(el.shadowRoot, ox, oy, depth + 1);
+        else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+          let d = null; try { d = el.contentDocument; } catch (e) {}
+          const r = el.getBoundingClientRect();
+          if (d && d.documentElement) walk(d, ox + r.left + el.clientLeft, oy + r.top + el.clientTop, depth + 1);
+          else if (r.width > 1 && r.height > 1) kcOther.push(el);
+        }
+      }
+    };
+    walk(document, 0, 0, 0);
+    return out;
+  })();
+  const kcAll = (sel) => { const out = []; for (const r of kcRoots) for (const el of r.root.querySelectorAll(sel)) out.push([el, r]); return out; };
+  const kcStyle = (el) => (el.ownerDocument.defaultView || window).getComputedStyle(el);
+  const kcAt = (x, y) => {      // the innermost element at a point of the window, through shadow roots and same-site frames
+    let doc = document, el = doc.elementFromPoint(x, y), guard = 0;
+    while (el && guard++ < 12) {
+      if (el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+      else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let d = null; try { d = el.contentDocument; } catch (e) {}
+        if (!d) break;
+        const r = el.getBoundingClientRect(); x -= r.left + el.clientLeft; y -= r.top + el.clientTop;
+        const inner = d.elementFromPoint(x, y); if (!inner) break; el = inner;
+      } else break;
+    }
+    return el;
+  };
+"""
+
 _SNAPSHOT_JS = r"""
 (() => {
   const MAX = %d, TEXT = %d;
-  const vis = (el) => { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false; const st = getComputedStyle(el); return st.visibility !== 'hidden' && st.display !== 'none'; };
+""" + _DEEP_JS + r"""
+  const vis = (el) => { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return false; const st = kcStyle(el); return st.visibility !== 'hidden' && st.display !== 'none'; };
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=menuitem],[role=option],[onclick],[contenteditable=""],[contenteditable=true],[tabindex]:not([tabindex="-1"])';
-  document.querySelectorAll('[data-kc-ref]').forEach((e) => e.removeAttribute('data-kc-ref'));
+  for (const [e] of kcAll('[data-kc-ref]')) e.removeAttribute('data-kc-ref');
   const items = []; let n = 0, more = 0;
-  for (const el of document.querySelectorAll(sel)) {
+  for (const [el, root] of kcAll(sel)) {
     if (!vis(el)) continue;
     if (el.tagName === 'INPUT' && el.type === 'hidden') continue;
     if (n >= MAX) { more++; continue; }
@@ -136,12 +178,22 @@ _SNAPSHOT_JS = r"""
     if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) bits.push(el.checked ? 'checked' : 'not checked');
     else if (tag === 'select') bits.push('chosen: ' + ((el.selectedOptions[0] || {}).text || '').trim().slice(0, 40) + ' of ' + Array.from(el.options).slice(0, 12).map((o) => o.text.trim().slice(0, 30)).join(' | '));
     else if ((tag === 'input' || tag === 'textarea') && el.value) bits.push(secret ? 'filled' : 'value: ' + String(el.value).slice(0, 60));
+    if (root.root !== document && root.root.nodeType === 9) bits.push('in a frame');
     const r = el.getBoundingClientRect();
-    if (r.bottom < 0 || r.top > innerHeight) bits.push('off screen');
+    if (r.bottom + root.oy < 0 || r.top + root.oy > innerHeight) bits.push('off screen');
     items.push('[' + n + '] ' + kind + (name ? ' "' + name + '"' : '') + (bits.length ? ' (' + bits.join(', ') + ')' : ''));
   }
-  const body = document.body ? document.body.innerText : '';
-  const text = body.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // the page's text, then what innerText leaves out: the text inside shadow roots and same-site frames
+  const clean = (t) => String(t || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  let text = clean(document.body ? document.body.innerText : '');
+  for (const r of kcRoots.slice(1)) {
+    let t = '';
+    if (r.root.nodeType === 9) t = clean(r.root.body ? r.root.body.innerText : '');
+    else for (const c of r.root.children) { if (!/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.tagName)) t += (c.innerText || '') + '\n'; }
+    t = clean(t);
+    if (t) text += '\n\n' + (r.root.nodeType === 9 ? '[frame ' + String(r.root.location.pathname + r.root.location.search).slice(0, 80) + ']\n' : '') + t;
+  }
+  for (const fr of kcOther.slice(0, 8)) { let host = ''; try { host = new URL(fr.src, location.href).host; } catch (e) {} text += '\n\n[frame from ' + (host || 'another site') + ': its content cannot be read from this page' + (fr.src ? '; open ' + String(fr.src).slice(0, 120) + ' to see it' : '') + ']'; }
   return JSON.stringify({ title: document.title, url: location.href, text: text.slice(0, TEXT), cut: Math.max(0, text.length - TEXT), items, more,
     scroll: { y: Math.round(scrollY), page: document.documentElement.scrollHeight, view: innerHeight } });
 })()
@@ -149,25 +201,30 @@ _SNAPSHOT_JS = r"""
 
 _FIND_JS = r"""
 ((ref, text) => {
-  let el = null;
-  if (ref) el = document.querySelector('[data-kc-ref="' + ref + '"]');
+""" + _DEEP_JS + r"""
+  let el = null, at = null;
+  if (ref) { const hit = kcAll('[data-kc-ref="' + ref + '"]')[0]; if (hit) [el, at] = hit; }
   else if (text) {
     const want = text.trim().toLowerCase();
     const sel = 'a[href],button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[onclick]';
     let best = null, bestLen = 1e9;
-    for (const c of document.querySelectorAll(sel)) {
+    for (const hit of kcAll(sel)) {
+      const c = hit[0];
       const r = c.getBoundingClientRect(); if (r.width < 1 || r.height < 1) continue;
       const name = (c.getAttribute('aria-label') || c.innerText || c.value || c.placeholder || c.title || '').trim().replace(/\s+/g, ' ').toLowerCase();
       if (!name.includes(want)) continue;
-      if (name.length < bestLen) { best = c; bestLen = name.length; }
+      if (name.length < bestLen) { best = hit; bestLen = name.length; }
     }
-    el = best;
+    if (best) [el, at] = best;
   }
   if (!el) return JSON.stringify({ error: ref ? 'no element [' + ref + '] on the page now: take a new snapshot' : 'nothing on the page is named like that' });
   el.scrollIntoView({ block: 'center', inline: 'center' });
+  // where its frame sits may have moved with the scroll: measure again
+  let ox = 0, oy = 0;
+  for (let w = el.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) { const fr = w.frameElement.getBoundingClientRect(); ox += fr.left + w.frameElement.clientLeft; oy += fr.top + w.frameElement.clientTop; }
   const r = el.getBoundingClientRect();
-  const x = r.left + r.width / 2, y = r.top + r.height / 2;
-  const top = document.elementFromPoint(x, y);
+  const x = ox + r.left + r.width / 2, y = oy + r.top + r.height / 2;
+  const top = kcAt(x, y);
   const hit = !!top && (top === el || el.contains(top) || top.contains(el));
   window.__kcEl = el;
   return JSON.stringify({ x, y, hit, tag: el.tagName.toLowerCase(), type: el.type || '', name: (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.name || '').trim().replace(/\s+/g, ' ').slice(0, 60),

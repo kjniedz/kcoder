@@ -5,6 +5,19 @@ is in `git log`.
 
 ## Unreleased
 
+- Plan, then fan out: `/fanout <goal>` has a session split a large job into
+  parts that can run at the same time. You review and edit the parts, then
+  each runs as a session of its own, in its own worktree and branch, through
+  the task queue. Nothing starts until you press Start.
+- Plan cap per session: `/cap 10` stops a session when it has used 10% of
+  the weekly plan limit (the running turn is stopped, new messages wait
+  until you raise the cap). The pane shows "cap 4/10%". A handoff carries
+  the cap and what was used. A session's weekly share also starts again
+  with each new week now; it used to add up for ever.
+- Claude's browser: "always" on a site request adds the site to your own
+  sites, so no session asks for it again. Snapshots and clicks now reach
+  buttons inside web components (shadow DOM) and frames of the same site; a
+  frame from another site is named so Claude can open it directly.
 - Phone: the relay can no longer send a sealed message a second time. It
   never could read one, but a kept "approve" or sign-in would have been
   accepted again. Each connection now has its own session and numbered

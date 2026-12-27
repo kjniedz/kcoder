@@ -1329,3 +1329,11 @@ html[data-phone] .wf-title { order: 2; }
 .storage .st-chat .st-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .storage .st-chat .pv { text-align: right; font-variant-numeric: tabular-nums; }
 html[data-phone] .storage .strow { display: grid; grid-template-columns: 120px 1fr 62px; }
+
+.fanout-card { display: flex; gap: 10px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.fanout { max-height: 70vh; overflow: auto; }
+.fanout .fan-part { border-top: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.fanout .fan-part label { display: flex; flex-direction: row; gap: 8px; align-items: center; }
+.fanout .fan-part input[type=checkbox] { width: auto; flex: none; margin: 0; }
+.fanout .fan-part input[type=text] { flex: 1; font-weight: 600; }
+.fanout .fan-part textarea { width: 100%; font-size: 12px; resize: vertical; }

@@ -22,7 +22,7 @@ here so any session can pick up where the last one stopped.
 | 11 | **Voice input** on the phone approval page and the composer. | done (composer microphone + ⌘⇧M via the Web Speech API; phone page "say yes or no" answers the request; relay redeploy needed for the phone part) |
 | 15 | **Light-theme pass and a compact density setting**. | done (light theme checked, only the preview frame keeps a fixed white; Settings → Density comfortable / compact, `html[data-density]` overrides) |
 
-Dropped from the list: 4 (per-session budgets), 6 (plan-then-fan-out).
+Items 4 and 6 were dropped from this list and came back on 2026-12-26 in another form: 4 as a per-session cap on the weekly plan limit (`/cap`, `plan_capped` in daemon.py), 6 as `/fanout` (`kcoder/fanout.py`: a session plans the parts, the user reviews them, each runs through the task queue).
 
 ## Daily flow and visibility pass (2026-10-15)
 

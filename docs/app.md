@@ -252,6 +252,20 @@ In the inbox: <kbd>↑</kbd>/<kbd>↓</kbd> move, yes / no answer and the
 selection moves on, <kbd>↩</kbd> opens a question, the changes view or the
 error details, and an "approve all" button answers every approval at once.
 
+## Plan, then fan out
+
+`/fanout <what to build>` in a session asks it to plan the work as two to
+eight parts that do not touch the same files, without changing anything.
+Its answer ends with the list of parts and a "review the parts and start
+them" button. The dialog shows each part's name and full instructions; edit
+them, untick the ones you do not want, and press Start. Each part becomes a
+task in the queue: a session of its own, in its own worktree and branch of
+the same repo, with the same model and trust as the planning session. The
+queue runs as many at a time as its limit allows (three unless changed), and
+each one's changes wait for your review. Every part is a session on your
+plan, so nothing starts by itself. A cap (`/cap`) on a part's session works
+as on any other.
+
 ## The session browser
 
 Every Claude session has a browser tab of its own, so Claude can check its
@@ -279,7 +293,8 @@ in for every session. A tab closes after half an hour unused.
 
 **Sites.** Pages on this machine (localhost) open by themselves, and so do
 the sites listed under **Your own sites** in settings. Any other site waits
-for your yes, like a tool approval, once per session; a link or a redirect
+for your yes, like a tool approval, once per session (**always** on the
+request adds the site to your own sites instead); a link or a redirect
 that leaves for an unapproved site clears the tab. An address you type
 yourself counts as your yes. **Browser for Claude** in settings turns the
 tools off.
@@ -363,6 +378,13 @@ from the session's next turn.
   session waiting for an answer, from all sessions, in one list. Yes / no
   answer, "approve all" approves all. Sessions in error show here too, with
   details.
+- **Plan cap** (`/cap 10`, `/cap off`, or the "cap" chip on the pane): a
+  session's own limit on the weekly plan limit, in percent. When the session
+  has used that much, its running turn is stopped, its queue waits and it
+  takes no new message until you raise or remove the cap. It follows the
+  work through a handoff. The numbers are Claude Code's own reports, shared
+  out by which session was running, so with several sessions at once they
+  are approximate.
 - **Storage** (Settings → Storage, ⌘K → storage, `/storage`, or
   `kcoder storage` in a terminal): how much disk kcoder uses and for what
   (transcripts, pasted images, job output, the app window's cache, logs), and

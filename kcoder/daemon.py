@@ -58,6 +58,7 @@ from . import phone as phonemod
 from . import awake as awakemod
 from . import bgtasks as bgmod
 from . import storage as storagemod
+from . import fanout as fanoutmod
 from . import browser as browsermod
 from . import schedules as schedmod
 from . import secrets as secretsmod
@@ -161,6 +162,8 @@ class Session:
         m["shell"] = self.shell is not None
         m["plan"] = self.engine.provider.kind == "claude"
         m["plan_share"] = self.meta.get("plan_share")
+        m["plan_cap"] = self.meta.get("plan_cap") or 0
+        m["plan_capped"] = plan_capped(self.meta) is not None
         m["issue"] = self.meta.get("issue")
         info = self.meta.get("worktree")
         m["worktree_attached"] = bool(info and wt.is_attached(info))
@@ -217,6 +220,31 @@ class Session:
 
     def all_events(self) -> list:
         return load_events(self.dir, 1_000_000)
+
+
+def plan_capped(meta: dict) -> tuple | None:
+    """(used, cap) when a session has reached its own cap on the weekly plan limit, else None.
+
+    The cap is a fraction of the weekly limit (meta `plan_cap`, set with /cap); what the session used
+    is its share of the weekly windows that have not reset yet (the largest, when Claude Code reports
+    several weekly limits)."""
+    try:
+        cap = float(meta.get("plan_cap") or 0)
+    except (TypeError, ValueError):
+        cap = 0
+    if cap <= 0:
+        return None
+    share = meta.get("plan_share") or {}
+    windows = share.get("window") or {}
+    now = time.time()
+    used = 0.0
+    for k, v in share.items():
+        if not k.startswith("seven_day") or not isinstance(v, (int, float)):
+            continue
+        if windows.get(k) and float(windows[k]) < now:
+            continue                   # that week is over: its share no longer counts
+        used = max(used, float(v))
+    return (used, cap) if used >= cap else None
 
 
 def session_dir(sid: str) -> str:
@@ -1305,6 +1333,9 @@ class Manager:
             return
         if meta.get("browser_sites"):
             new.meta["browser_sites"] = list(meta["browser_sites"])     # sites approved for the work stay approved
+        if meta.get("plan_cap"):       # a cap is on the work, not on one of its sessions: it and what was used so far carry on
+            new.meta["plan_cap"] = meta["plan_cap"]
+            new.meta["plan_share"] = json.loads(json.dumps(meta.get("plan_share") or {}))
         browsermod.chrome.move(sid, new.id)                               # and its browser tab goes along, page and all
         if info:                       # the worktree moves to the new session
             meta.pop("worktree", None)
@@ -1408,7 +1439,7 @@ class Manager:
                 session = self.create(cwd=cwd, provider=provider, model=task.get("model"),
                                       name=task.get("name") or f"task-{task['id']}",
                                       trust=task.get("trust") or self.cfg.get("default_trust") or "write",
-                                      worktree=None, title=task["text"][:80])
+                                      worktree=None, title=(task.get("title") or task["text"])[:80])
                 session.meta["task"] = task["id"]
                 if task.get("issue"):
                     session.meta["issue"] = task["issue"]
@@ -1611,10 +1642,24 @@ class Manager:
         elif t == "plan":
             share = session.meta.get("plan_share") or {}     # a saved None is a missing one
             session.meta["plan_share"] = share
+            was = plan_capped(session.meta)
+            old_reset = (share.get("window") or {}).get(event["limit"])
+            if old_reset and event.get("resets_at") and time.time() >= float(old_reset) and float(event["resets_at"]) > float(old_reset) + 3600:
+                share[event["limit"]] = 0.0        # a new window began: the share of the last one is not this one's
             if event.get("delta"):
                 share[event["limit"]] = round(float(share.get(event["limit"]) or 0.0) + float(event["delta"]), 4)
             share["seen"] = time.time()
             share["window"] = {**(share.get("window") or {}), event["limit"]: event.get("resets_at")}
+            now_capped = plan_capped(session.meta)
+            if now_capped and not was:
+                used, cap = now_capped
+                self._record(session, {"t": "notice", "ts": time.time(), "kind": "plan_cap",
+                                       "text": f"This session reached its cap: it has used {used:.0%} of the weekly plan limit, and its cap is {cap:.0%}. "
+                                               "The turn was stopped and its queue waits. /cap with a higher number (or /cap off) lets it go on."})
+                self.notify(f"{session.meta['name']} reached its plan cap", f"{used:.0%} of the weekly limit used, cap {cap:.0%}", session.id)
+                if session.engine.busy:
+                    session.engine.interrupt()
+                self.broadcast_sessions()
             acct = getattr(session.engine, "claude_account", None)
             frame = {"type": "plan_usage", "usage": providers_plan_usage()}
             if acct:                 # a report from an added account: its own meters, beside the default account's
@@ -1687,7 +1732,7 @@ class Manager:
         queue = session.meta.get("queue") or []
         if not queue:
             return
-        if self.cap_reached():
+        if self.cap_reached() or plan_capped(session.meta):
             return
         task = queue.pop(0)
         session.meta["queue"] = queue
@@ -2889,6 +2934,70 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         session = _session(manager, req.get("sid"))
         return {"session": session.snapshot()}
 
+    if t == "fanout":
+        # plan, then fan out (fanout.py): "plan" hands back the prompt to send, "read" the parts in the
+        # session's latest answer, "start" queues the chosen parts as sessions of their own
+        session = _session(manager, req.get("sid"))
+        action = req.get("action") or "read"
+        if action == "plan":
+            return {"prompt": fanoutmod.plan_prompt(str(req.get("goal") or ""))}
+        if action == "read":
+            for m in reversed(session.engine.messages):
+                if m.get("role") == "assistant":
+                    parts = fanoutmod.parse(chatlog.assistant_text(m))
+                    if parts:
+                        return {"tasks": parts, "max_concurrent": int(manager.cfg.get("max_concurrent") or 3)}
+            return {"tasks": [], "max_concurrent": int(manager.cfg.get("max_concurrent") or 3)}
+        if action == "start":
+            parts = []
+            for r in (req.get("tasks") or [])[:fanoutmod.MAX_TASKS]:
+                if isinstance(r, dict) and str(r.get("prompt") or "").strip():
+                    parts.append({"title": str(r.get("title") or "").strip()[:80] or str(r["prompt"]).strip()[:60], "prompt": str(r["prompt"]).strip()[:20000]})
+            if not parts:
+                raise RequestError("no parts to start")
+            info = session.meta.get("worktree") or {}
+            repo = info.get("root") or (session.meta.get("project") or {}).get("path") or session.meta.get("cwd")
+            if not repo or not os.path.isdir(repo):
+                raise RequestError("this session's project folder is gone")
+            goal = str(req.get("goal") or "")
+            made = []
+            for p in parts:
+                others = [o["title"] for o in parts if o is not p]
+                task = manager.tasks.add(fanoutmod.task_text(p, others, goal), repo, provider=session.meta.get("provider"), model=session.meta.get("model"),
+                                         trust=session.engine.trust if session.engine.trust != "dry" else None, name=fanoutmod.slug(p["title"]))
+                manager.tasks.update(task["id"], fanout=session.id, title=p["title"])
+                made.append({"id": task["id"], "title": p["title"]})
+            manager._record(session, {"t": "system", "ts": time.time(), "kind": "fanout",
+                                      "text": f"{len(made)} part{'' if len(made) == 1 else 's'} of this plan queued as sessions of their own: "
+                                              + "; ".join(m["title"] for m in made) + ". Each works in its own worktree and branch, and its changes wait for review."})
+            asyncio.get_running_loop().create_task(manager.schedule_tasks())
+            return {"started": made, "max_concurrent": int(manager.cfg.get("max_concurrent") or 3)}
+        raise RequestError("fanout: plan, read or start")
+
+    if t == "plan_cap":
+        # a session's own cap on the weekly plan limit, in percent (0 or nothing: no cap)
+        session = _session(manager, req.get("sid"))
+        if "percent" in req:
+            try:
+                pct = float(req.get("percent") or 0)
+            except (TypeError, ValueError):
+                raise RequestError("the cap is a number of percent of the weekly plan limit, for example 10")
+            if pct < 0 or pct > 100:
+                raise RequestError("the cap is between 0 (none) and 100 percent")
+            if pct:
+                session.meta["plan_cap"] = round(pct / 100.0, 4)
+            else:
+                session.meta.pop("plan_cap", None)
+            session.save_meta()
+            manager.broadcast_sessions()
+            if pct and not plan_capped(session.meta):
+                manager.loop.call_later(0.2, manager._advance_queue, session.id)
+            elif not pct:
+                manager.loop.call_later(0.2, manager._advance_queue, session.id)
+        share = session.meta.get("plan_share") or {}
+        used = max([float(v) for k, v in share.items() if k.startswith("seven_day") and isinstance(v, (int, float))] or [0.0])
+        return {"cap": session.meta.get("plan_cap") or 0, "used": used, "capped": plan_capped(session.meta) is not None, "session": session.snapshot()}
+
     # everything below needs an active session
     if t == "send":
         # a message for a session that was handed off goes to its successor. Looked up before the
@@ -2928,6 +3037,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             log.info("full-moon session: badge unlocked")
         if manager.cap_reached():
             raise RequestError(f"daily spend cap of {pricing.fmt_usd(manager.daily_cap())} reached")
+        capped = plan_capped(session.meta)
+        if capped:
+            raise RequestError(f"this session reached its plan cap ({capped[0]:.0%} of the weekly limit used, cap {capped[1]:.0%}). /cap with a higher number, or /cap off, lets it go on")
         if engine.busy:
             if req.get("queue_if_busy"):
                 item = {"text": text, "added": time.time()}
@@ -3128,8 +3240,17 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
 
     if t == "approve":
         if session.pending_review and req.get("rid") == session.pending_review["rid"]:
+            out = {}
+            key = str(session.pending_review.get("key") or "")
+            site = browsermod.clean_site(key[5:]) if key.startswith("site:") else ""
+            if req.get("approved") and req.get("always") and site:
+                # "always" on a browser request: the site joins the user's own sites, for every session
+                sites = [x for x in (manager.cfg.get("browser_sites") or []) if x != site] + [site]
+                manager.cfg["browser_sites"] = sites[-100:]
+                config.save({"browser_sites": manager.cfg["browser_sites"]})
+                out = {"site": site, "sites": manager.cfg["browser_sites"]}
             manager.resolve_review(session, bool(req.get("approved")), str(req.get("reason") or ""))
-            return {}
+            return out
         ok = engine.approve(req.get("rid"), bool(req.get("approved")))
         if not ok:
             raise RequestError("no such pending approval")

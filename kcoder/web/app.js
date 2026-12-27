@@ -22,6 +22,8 @@ const SLASH = [
   ['/background', 'what every session is doing, its agents and the background jobs'],
   ['/handoffs', 'the handoff summaries written so far, to read or copy (/handoffs all for every session)'],
   ['/storage', 'what kcoder keeps on disk, and clearing old archived chats'],
+  ['/cap', 'stop this session at a share of the weekly plan limit (/cap 10, /cap off)'],
+  ['/fanout', 'plan a large job as parts, then run each part as its own session (/fanout <goal>)'],
   ['/skills', 'the custom agents Claude Code can use (on / off, /reddit, /aso …)'],
 ];
 // skills with a slash alias (/reddit, /aso …) join SLASH when the list arrives; entries carry a third field so they can be replaced
@@ -641,7 +643,7 @@ function buildChatHtml(store, sid, opts = {}) {
         break;
       }
       case 'assistant_end':
-        if (e.text) out.push(`<div class="msg msg-assistant" data-i="${idx}"><div class="who">kcoder&gt;<button class="copy-msg" data-act="copy" title="Copy as markdown">⧉ copy</button></div><div class="md">${renderMarkdown(e.text)}</div></div>`);
+        if (e.text) out.push(`<div class="msg msg-assistant" data-i="${idx}"><div class="who">kcoder&gt;<button class="copy-msg" data-act="copy" title="Copy as markdown">⧉ copy</button></div><div class="md">${renderMarkdown(e.text)}</div>${/```kcoder-tasks/.test(e.text) ? `<div class="fanout-card"><button class="primary" data-fanout="${esc(sid)}">review the parts and start them</button><span class="help plain">each part becomes a session of its own, in its own worktree</span></div>` : ''}</div>`);
         break;
       case 'tool_call': {
         const res = results.get(e.id);
@@ -659,7 +661,7 @@ function buildChatHtml(store, sid, opts = {}) {
         const decided = approvals.has(e.id) || results.has(e.id);
         const sess = state.sessions.get(sid);
         const live = !decided && sess && sess.pending_approval === e.id;
-        if (live) out.push(`<div class="approval${e.kind === 'review' ? ' review' : e.kind === 'connector' ? ' connector' : ''}" data-rid="${esc(e.id)}"><span>${e.kind === 'review' ? 'Review' : e.name === 'browser' ? 'Browser' : e.kind === 'connector' ? 'Connector' : 'Allow'}</span><code>${esc(e.name === 'browser' ? String(e.description || '').replace(/^Browser: /, '') : e.description)}</code>${e.kind === 'review' ? shotStripHtml(sid, 4) + '<button data-act="changes" title="see the diff first">review changes</button>' : ''}<button class="primary" data-act="approve">${e.kind === 'review' ? 'approve' : 'yes'} <kbd>y</kbd></button><button class="danger" data-act="decline">${e.kind === 'review' ? 'decline' : 'no'} <kbd>n</kbd></button></div>`);
+        if (live) out.push(`<div class="approval${e.kind === 'review' ? ' review' : e.kind === 'connector' ? ' connector' : ''}" data-rid="${esc(e.id)}"><span>${e.kind === 'review' ? 'Review' : e.name === 'browser' ? 'Browser' : e.kind === 'connector' ? 'Connector' : 'Allow'}</span><code>${esc(e.name === 'browser' ? String(e.description || '').replace(/^Browser: /, '') : e.description)}</code>${e.kind === 'review' ? shotStripHtml(sid, 4) + '<button data-act="changes" title="see the diff first">review changes</button>' : ''}<button class="primary" data-act="approve">${e.kind === 'review' ? 'approve' : 'yes'} <kbd>y</kbd></button>${e.name === 'browser' ? '<button data-act="approve-always" title="yes, and add this site to your own sites: no session asks for it again (Settings lists them)">always</button>' : ''}<button class="danger" data-act="decline">${e.kind === 'review' ? 'decline' : 'no'} <kbd>n</kbd></button></div>`);
         break;
       }
       case 'usage':
@@ -1363,9 +1365,11 @@ async function handleAction(el, sid) {
   const s = state.sessions.get(sid) || state.chats.find((c) => c.id === sid) || {};
   try {
     switch (act) {
-      case 'approve': case 'decline': {
+      case 'cap': capDialog(sid, null); break;
+      case 'approve': case 'decline': case 'approve-always': {
         const rid = el.dataset.rid || (el.closest('[data-rid]') || {}).dataset?.rid || s.pending_approval;
-        await request('approve', { sid, rid, approved: act === 'approve' });
+        const r = await request('approve', { sid, rid, approved: act !== 'decline', always: act === 'approve-always' });
+        if (r.site) { toast(`${r.site} is one of your own sites now: Claude's browser opens it without asking`, 'ok'); if (state.config) state.config.browser_sites = r.sites; }
         break;
       }
       case 'interrupt': await request('interrupt', { sid }); break;
@@ -2069,6 +2073,14 @@ async function slashCommand(sid, line) {
       case '/background': case '/jobs': setView('background'); return true;
       case '/handoffs': handoffsDialog(arg === 'all' ? '' : sid); return true;
       case '/storage': storageDialog(); return true;
+      case '/cap': capDialog(sid, arg || null); return true;
+      case '/fanout': {
+        if (!arg) { const g = await promptDialog('Plan, then fan out', 'What should be built? This session plans the work as parts that can run at the same time; you review the parts, then each one runs as a session of its own.', '', true); if (!g) return true; arg = g; }
+        const r = await request('fanout', { sid, action: 'plan', goal: arg });
+        state.fanoutGoal = state.fanoutGoal || {}; state.fanoutGoal[sid] = arg;
+        await request('send', { sid, text: r.prompt, images: [], queue_if_busy: true });
+        return true;
+      }
       case '/skills': skillsDialog(); return true;
       case '/clear': await request('clear', { sid }); return true;
       case '/cd': if (arg) await request('set', { sid, cwd: arg }); return true;
@@ -2584,6 +2596,40 @@ function planPct(u) { return Math.round((u.utilization || 0) * 100) + '%'; }
 function planWhen(ts) { return ts ? new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'unknown'; }
 const PLAN_SHORT = { five_hour: '5h', seven_day: 'wk', seven_day_opus: 'opus wk', seven_day_sonnet: 'sonnet wk', seven_day_overage_included: 'fable wk', overage: 'extra' };
 function planUsageText(u) { return `${u.label || u.limit}: ${planPct(u)} used${u.stale ? ' (window reset; updates on the next turn)' : u.resets_at ? ', resets ' + planWhen(u.resets_at) : ''}`; }
+function planWeekShare(s) { const sh = s.plan_share || {}, w = sh.window || {}, now = Date.now() / 1000; return Math.max(0, ...Object.keys(sh).filter((k) => k.startsWith('seven_day') && typeof sh[k] === 'number' && !(w[k] && w[k] < now)).map((k) => sh[k])); }
+// Plan, then fan out: the parts a session planned (kcoder/fanout.py), to edit, untick and start
+async function fanoutDialog(sid) {
+  let r;
+  try { r = await request('fanout', { sid, action: 'read' }); } catch (e) { toast(e.message, 'err'); return; }
+  const tasks = r.tasks || [];
+  if (!tasks.length) { toast('no readable list of parts in the latest answer: ask the session to write it again', 'warn'); return; }
+  const d = openDialog(`<h2>plan, then fan out <span class="help">${tasks.length} part${tasks.length === 1 ? '' : 's'}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body fanout"><p class="help plain">Each ticked part starts a session of its own, in its own worktree and branch of this repo, on your Claude plan. ${r.max_concurrent} run at a time (the task queue); the rest wait their turn. Their changes wait for your review, nothing is pushed. Edit a part before starting if it needs it.</p>
+    ${tasks.map((t, i) => `<div class="fan-part"><label><input type="checkbox" data-fi="${i}" checked> <input type="text" data-ft="${i}" value="${esc(t.title)}" spellcheck="false"></label><textarea data-fp="${i}" rows="5" spellcheck="false">${esc(t.prompt)}</textarea></div>`).join('')}</div>
+    <div class="foot"><span class="help plain" id="fan-n"></span><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="start">Start</button></div>`, 'fanout');
+  const count = () => { const n = $$('[data-fi]', d).filter((x) => x.checked).length; $('[data-x="start"]', d).textContent = n ? `Start ${n} session${n === 1 ? '' : 's'}` : 'Start'; $('[data-x="start"]', d).disabled = !n; };
+  count();
+  d.addEventListener('change', count);
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    if (x.dataset.x === 'close') { closeDialog(); return; }
+    const picked = tasks.map((t, i) => ({ on: $(`[data-fi="${i}"]`, d).checked, title: $(`[data-ft="${i}"]`, d).value.trim(), prompt: $(`[data-fp="${i}"]`, d).value.trim() })).filter((t) => t.on && t.prompt);
+    if (!picked.length) return;
+    x.disabled = true;
+    try { const out = await request('fanout', { sid, action: 'start', tasks: picked.map(({ title, prompt }) => ({ title, prompt })), goal: (state.fanoutGoal || {})[sid] || '' }); closeDialog(); toast(`${out.started.length} session${out.started.length === 1 ? '' : 's'} queued, ${out.max_concurrent} at a time`, 'ok'); } catch (err) { toast(err.message, 'err'); x.disabled = false; }
+  });
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-fanout]'); if (!b) return; e.stopPropagation(); fanoutDialog(b.dataset.fanout); }, true);
+
+async function capDialog(sid, arg) {
+  const s = state.sessions.get(sid); if (!s) return;
+  let v = arg;
+  if (v == null || v === '') v = await promptDialog('Plan cap for this session', `Stop this session when it has used this much of the weekly plan limit, in percent (it has used ${Math.round(planWeekShare(s) * 100)}% so far). Empty or 0 removes the cap. The running turn is stopped when the cap is reached, and the session takes no new message until you raise it.`, s.plan_cap ? String(Math.round(s.plan_cap * 100)) : '');
+  if (v == null) return;
+  const pct = /^(off|none|no)?$/i.test(String(v).trim()) ? 0 : Number(String(v).replace('%', '').trim());
+  if (!(pct >= 0 && pct <= 100)) { toast('the cap is a number of percent, 0 to 100 (or off)', 'err'); return; }
+  try { const r = await request('plan_cap', { sid, percent: pct }); if (r.session) upsertSession(r.session); toast(pct ? `cap: this session stops at ${pct}% of the weekly plan limit${r.capped ? ' (already reached)' : ''}` : 'no cap on this session', r.capped ? 'warn' : 'ok'); renderAll(); } catch (e) { toast(e.message, 'err'); }
+}
 function planShareText(s) { const sh = s.plan_share || {}; const parts = Object.keys(PLAN_SHORT).filter((k) => sh[k]).map((k) => `${Math.round(sh[k] * 100)}% of ${PLAN_SHORT[k]}`); return parts.length ? parts.join(', ') : ''; }
 // More than one Claude account: the default one is Claude Code's own sign-in, the others are added in the
 // Claude plan dialog. A session runs on one of them; moving it keeps the conversation.
@@ -3271,6 +3317,7 @@ function paneChips(s) {
     const ck = s.pr.checks || 'none'; const icon = ck === 'success' ? '✓' : ck === 'failure' ? '✗' : ck === 'pending' ? '◐' : '';
     h += `<a class="chip pr ${esc(ck)}" href="${esc(s.pr.url)}" target="_blank" rel="noopener" title="${esc(s.pr.title || '')} · ${esc((s.pr.state || '').toLowerCase())}${s.pr.draft ? ' · draft' : ''} · checks: ${esc(ck)}">PR #${esc(s.pr.number)}${s.pr.draft ? ' draft' : ''} ${icon}</a>`;
   }
+  if (s.plan_cap) { const u = planWeekShare(s); h += `<span class="chip${s.plan_capped ? ' dry' : ''}" data-act="cap" title="this session's own cap on the weekly plan limit: it has used ${Math.round(u * 100)}% and stops at ${Math.round(s.plan_cap * 100)}%. Click to change it (/cap).">cap ${Math.round(u * 100)}/${Math.round(s.plan_cap * 100)}%${s.plan_capped ? ' · reached' : ''}</span>`; }
   if (s.trust === 'dry') h += `<span class="chip dry" data-act="doit" title="dry run: the agent reads and plans, every change comes back unexecuted. Click to carry out the plan for real.">◌ dry run · do it</span>`;
   if (s.needs_review) h += `<span class="chip warn" data-act="changes" title="a task finished; its changes wait for your review">⚑ review</span>`;
   if (s.fallback && s.fallback.provider) h += `<span class="chip warn" title="running on a fallback provider since ${esc(new Date((s.fallback.since || 0) * 1000).toLocaleTimeString())}: ${esc(s.fallback.reason || '')}">⇄ ${esc(s.fallback.provider)}/${esc(s.fallback.model)} · ${age(s.fallback.since)}</span>`;

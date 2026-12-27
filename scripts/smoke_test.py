@@ -1032,6 +1032,30 @@ def main() -> int:
               pv2.get("first") == "zero" and pv2.get("again") is None and pv2.get("next") == "one" and pv2.get("other") is None and pv2.get("old") is None
               and pv2.get("moved") == "refused" and pv2.get("mirror") == "refused" and pv2.get("tx") == ["0", "1"], (pr.stdout + pr.stderr)[-400:])
         check("an added Claude account follows the default account's MCP servers and keeps its own", pv2.get("mcp") == ["hand", "two"], (pr.stdout + pr.stderr)[-400:])
+        # a session's own plan cap counts only weeks that have not reset; a plan's parts are read from its fenced block
+        fc = subprocess.run([sys.executable, "-c", "import json, time\n"
+                             "from kcoder import fanout\n"
+                             "from kcoder.daemon import plan_capped\n"
+                             "now = time.time()\n"
+                             "m = lambda used, cap, reset: {'plan_cap': cap, 'plan_share': {'seven_day': used, 'five_hour': 0.9, 'seen': now, 'window': {'seven_day': reset}}}\n"
+                             "tick = chr(96) * 3\n"
+                             "ans = 'Two parts.\\n\\n' + tick + 'kcoder-tasks\\n[{\"title\": \"API\", \"prompt\": \"build api/\"}, {\"title\": \"\", \"prompt\": \"build web/\"}, {\"title\": \"x\"}, 5]\\n' + tick + '\\n'\n"
+                             "parts = fanout.parse(ans)\n"
+                             "print(json.dumps({'under': plan_capped(m(0.04, 0.05, now + 9)), 'over': plan_capped(m(0.07, 0.05, now + 9)) is not None,\n"
+                             "                  'last_week': plan_capped(m(0.07, 0.05, now - 9)), 'none': plan_capped(m(0.9, 0, now + 9)),\n"
+                             "                  'parts': parts, 'bad': fanout.parse('no block') + fanout.parse(tick + 'kcoder-tasks\\n{oops\\n' + tick),\n"
+                             "                  'text': 'stay out of their files): API.' in fanout.task_text(parts[1], ['API'], 'a todo app'), 'prompt': 'kcoder-tasks' in fanout.plan_prompt('x'),\n"
+                             "                  'slug': fanout.slug('Web UI: the page!')}))\n"],
+                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        try:
+            fv = json.loads(fc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            fv = {}
+        check("a session's plan cap goes by its share of the weeks still running",
+              fv.get("under") is None and fv.get("over") is True and fv.get("last_week") is None and fv.get("none") is None, (fc.stdout + fc.stderr)[-400:])
+        check("the parts of a plan are read from its answer, and each part's session is told about the others",
+              fv.get("parts") == [{"title": "API", "prompt": "build api/"}, {"title": "build web/", "prompt": "build web/"}] and fv.get("bad") == []
+              and fv.get("text") is True and fv.get("prompt") is True and fv.get("slug") == "web-ui-the-page", (fc.stdout + fc.stderr)[-400:])
         # the weekly meter and the quota shift go by the Claude account
         qa = subprocess.run([sys.executable, "-c", "import json, time; from kcoder import quota, providers, accounts\n"
                              "providers.claude_auth = lambda refresh=False, account=None: {'email': (account or 'default') + '@example.com'}\n"
