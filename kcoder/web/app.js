@@ -262,6 +262,7 @@ async function connect() {
   const ws = new WebSocket(url);
   state.ws = ws; state.txq = Promise.resolve(); state.rxq = Promise.resolve(); state.psid = null; state.ptx = 0; state.prx = -1; state.pv1 = false;
   ws.onopen = () => {
+    ws._opened = true;
     if (RELAY) {
       // A phone signs in when the Mac's hello arrives: it names the session every frame is sealed under. A
       // kcoderd from before the hello existed (running since before 18 December, never restarted) sends
@@ -281,7 +282,7 @@ async function connect() {
     state.rxq = state.rxq.then(() => phoneFrame(e.data)).catch((err) => { console.warn('frame', err); });   // unseal in order; onFrame is not awaited (it awaits replies of its own, which arrive through this chain)
   };
   ws.onclose = (e) => {
-    state.connected = false; if (!state.downSince) state.downSince = Date.now(); state.closeReason = e.code === 4404 ? 'offline' : e.code === 4401 ? 'key' : ''; setConn('off'); renderClaudeButton();
+    state.connected = false; if (!state.downSince) state.downSince = Date.now(); state.closeReason = e.code === 4404 ? 'offline' : e.code === 4401 ? 'key' : ws._opened && !ws._signed ? 'signin' : ''; setConn('off'); renderClaudeButton();
     for (const [, p] of state.pending) p.reject(new Error('disconnected'));
     state.pending.clear();
     // what happens while disconnected is not replayed: each log stays on screen and is read again on reconnect
@@ -296,12 +297,20 @@ async function connect() {
   ws.onerror = () => {};
 }
 
+// Why a phone is not connected. The relay says when the Mac has no tunnel (4404). A socket that opened and
+// then closed any other way reached the Mac and did not get signed in; one that never opened did not reach
+// the relay at all. Calling all three "your Mac is offline" sent Kyle looking at a Mac that was fine.
+function phoneDownText() {
+  if (state.closeReason === 'offline') return 'your Mac is offline: asleep (a closed lid sleeps unless kcoder keeps it awake) or kcoderd is not running';
+  if (state.closeReason === 'signin') return 'your Mac is on, but this page could not sign in to it: reload the page, and if that does not help, restart kcoder on the Mac';
+  return 'cannot reach the relay: check this phone\'s connection';
+}
 function setConn(s) {
   const el = $('#conn'); el.className = 'conn ' + (s === 'on' ? 'on' : s === 'wait' ? 'wait' : '');
   const native = !!(window.pywebview && window.pywebview.api);
   const downFor = state.downSince ? Date.now() - state.downSince : 0;
-  el.title = s === 'on' ? (RELAY ? 'connected to your Mac through the relay' : 'connected to kcoderd') : s === 'wait' && downFor < 4000 ? (RELAY ? 'connecting to your Mac…' : 'connecting to kcoderd…') : RELAY ? 'your Mac is offline, or kcoderd is not running there' : native ? 'kcoderd is not running - starting it…' : 'kcoderd is not running - run `kcoder app` (or `kcoder`) in a terminal';
-  const note = $('#status-down'); if (note) { note.hidden = s === 'on' || downFor < 4000; note.textContent = RELAY ? 'your Mac is offline: asleep (a closed lid sleeps unless kcoder keeps it awake) or kcoderd is not running' : native ? 'kcoderd not running · starting it…' : 'kcoderd not running · run `kcoder app` in a terminal'; }
+  el.title = s === 'on' ? (RELAY ? 'connected to your Mac through the relay' : 'connected to kcoderd') : s === 'wait' && downFor < 4000 ? (RELAY ? 'connecting to your Mac…' : 'connecting to kcoderd…') : RELAY ? phoneDownText() : native ? 'kcoderd is not running - starting it…' : 'kcoderd is not running - run `kcoder app` (or `kcoder`) in a terminal';
+  const note = $('#status-down'); if (note) { note.hidden = s === 'on' || downFor < 4000; note.textContent = RELAY ? phoneDownText() : native ? 'kcoderd not running · starting it…' : 'kcoderd not running · run `kcoder app` in a terminal'; }
   if (s === 'on') state.downSince = 0;
 }
 // The native window can start kcoderd itself (a browser tab cannot): after
@@ -390,7 +399,7 @@ async function onFrame(msg) {
   if (msg.type === 'reply') {
     if (msg.id === 0) {
       if (!msg.ok) { tokenRejected(); return; }
-      state.connected = true; setConn('on');
+      state.connected = true; if (state.ws) state.ws._signed = true; setConn('on');
       handleVersion(msg);
       await onConnected();
       return;
@@ -3149,6 +3158,7 @@ async function settingsDialog() {
 }
 
 async function claudeDialog(opts = {}) {
+  if (!state.connected && RELAY) { toast('Not connected to your Mac: ' + phoneDownText() + '.', 'warn'); return; }
   if (!state.connected) { toast('kcoderd is not running: Claude is fine, the app just cannot reach kcoderd. ' + (window.pywebview ? 'It is being started; try again in a few seconds.' : 'Run `kcoder app` in a terminal.'), 'warn'); return; }
   const d = openDialog(`<h2>your Claude plan<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body setup"><div id="cl-login" class="cl-login" hidden></div><div id="cl-body" class="help plain">checking…</div></div>
     <div class="foot"><span class="help plain" id="cl-status"></span><span class="spacer" style="flex:1"></span><button data-cl="check">Check again</button><button class="primary" data-cl="login">Reconnect Claude</button></div>`, 'claude');

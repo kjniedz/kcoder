@@ -45,6 +45,11 @@ is in `git log`.
   waited for ever and said "your Mac is offline". The page now waits a
   second and a half for the greeting, then signs in the way that kcoderd
   expects.
+- Phone: when it is not connected, the page says which of three things is
+  wrong: the Mac is offline, the Mac is on but the page could not sign in,
+  or the phone cannot reach the relay. All three used to read "your Mac is
+  offline", and a tap could answer "kcoderd is not running: run kcoder app
+  in a terminal", which means nothing on a phone.
 - When background work goes down with its Claude Code process (the process
   was replaced or exited), the chat says so. It used to stop without a word.
 - A second Claude account gets the MCP servers you add to the first one
