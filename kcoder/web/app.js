@@ -184,6 +184,7 @@ const RELAY = (() => { const m = location.pathname.match(/^(\/m\/([^/]+))\//); r
 // the pairing is kept per Mac: every install shares the relay's origin, so one phone paired with two Macs (or
 // with a Mac that paired again under a new install) must not hand one Mac's key to the other
 const PKEY = RELAY ? `kcoder.key:${RELAY.install}` : 'kcoder.key', PTOK = RELAY ? `kcoder.token:${RELAY.install}` : 'kcoder.token';
+const HELLO_WAIT = 1500;   // how long a phone waits for the Mac's hello before taking the Mac for one that sends none
 const PV2 = RELAY ? `kcoder.v2:${RELAY.install}` : 'kcoder.v2';   // set once this Mac has sent a numbered hello
 if (RELAY && !localStorage.getItem(PKEY) && localStorage.getItem('kcoder.key')) { localStorage.setItem(PKEY, localStorage.getItem('kcoder.key')); if (localStorage.getItem('kcoder.token')) localStorage.setItem(PTOK, localStorage.getItem('kcoder.token')); localStorage.removeItem('kcoder.key'); localStorage.removeItem('kcoder.token'); }   // paired before the keys were per Mac: they move to this one once
 // encoded in pieces: one String.fromCharCode call over a whole image (hundreds of kB) overflows the call stack
@@ -261,7 +262,18 @@ async function connect() {
   const ws = new WebSocket(url);
   state.ws = ws; state.txq = Promise.resolve(); state.rxq = Promise.resolve(); state.psid = null; state.ptx = 0; state.prx = -1; state.pv1 = false;
   ws.onopen = () => {
-    if (RELAY) return;      // a phone signs in when the Mac's hello arrives: it names the session every frame is sealed under
+    if (RELAY) {
+      // A phone signs in when the Mac's hello arrives: it names the session every frame is sealed under. A
+      // kcoderd from before the hello existed (running since before 18 December, never restarted) sends
+      // nothing at all and waits for the phone, so after a short wait the phone signs in the way that
+      // kcoderd expects. Never for a Mac that has numbered its frames (PV2), and a hello that arrives late
+      // still wins: phoneFrame signs in again under it.
+      if (!localStorage.getItem(PV2)) setTimeout(() => {
+        if (state.ws !== ws || ws.readyState !== 1 || state.psid || state.pv1 || state.connected) return;
+        state.pv1 = true; wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0, via: 'phone' }));
+      }, HELLO_WAIT);
+      return;
+    }
     wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0 }));
   };
   ws.onmessage = (e) => {

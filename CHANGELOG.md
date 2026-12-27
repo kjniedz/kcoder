@@ -40,6 +40,11 @@ is in `git log`.
   that still spoke the old way, so the phone never connected. It now talks
   the old way to such a Mac, and moves to numbered messages (for good) the
   first time the Mac offers them.
+- Phone: the same fix now also reaches a kcoderd running since before
+  18 December. That one sends the phone no greeting at all, so the page
+  waited for ever and said "your Mac is offline". The page now waits a
+  second and a half for the greeting, then signs in the way that kcoderd
+  expects.
 - When background work goes down with its Claude Code process (the process
   was replaced or exited), the chat says so. It used to stop without a word.
 - A second Claude account gets the MCP servers you add to the first one
