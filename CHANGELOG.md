@@ -22,6 +22,11 @@ is in `git log`.
   never could read one, but a kept "approve" or sign-in would have been
   accepted again. Each connection now has its own session and numbered
   messages. A phone page left open from before the update reloads itself.
+- Phone: the page works again when kcoder was updated but kcoderd has not
+  been restarted yet. The new page waited for the new sign-in from a kcoderd
+  that still spoke the old way, so the phone never connected. It now talks
+  the old way to such a Mac, and moves to numbered messages (for good) the
+  first time the Mac offers them.
 - When background work goes down with its Claude Code process (the process
   was replaced or exited), the chat says so. It used to stop without a word.
 - A second Claude account gets the MCP servers you add to the first one

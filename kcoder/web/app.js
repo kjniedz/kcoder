@@ -181,6 +181,7 @@ const RELAY = (() => { const m = location.pathname.match(/^(\/m\/([^/]+))\//); r
 // the pairing is kept per Mac: every install shares the relay's origin, so one phone paired with two Macs (or
 // with a Mac that paired again under a new install) must not hand one Mac's key to the other
 const PKEY = RELAY ? `kcoder.key:${RELAY.install}` : 'kcoder.key', PTOK = RELAY ? `kcoder.token:${RELAY.install}` : 'kcoder.token';
+const PV2 = RELAY ? `kcoder.v2:${RELAY.install}` : 'kcoder.v2';   // set once this Mac has sent a numbered hello
 if (RELAY && !localStorage.getItem(PKEY) && localStorage.getItem('kcoder.key')) { localStorage.setItem(PKEY, localStorage.getItem('kcoder.key')); if (localStorage.getItem('kcoder.token')) localStorage.setItem(PTOK, localStorage.getItem('kcoder.token')); localStorage.removeItem('kcoder.key'); localStorage.removeItem('kcoder.token'); }   // paired before the keys were per Mac: they move to this one once
 // encoded in pieces: one String.fromCharCode call over a whole image (hundreds of kB) overflows the call stack
 const b64u = { enc: (buf) => { const u = new Uint8Array(buf); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }, dec: (s) => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); } };
@@ -204,7 +205,18 @@ async function unseal2(data) {
 async function phoneFrame(data) {
   if (typeof data === 'string' && data.startsWith('2.')) { const t = await unseal2(data); if (t == null) { state.pdropped = (state.pdropped || 0) + 1; return; } onFrame(JSON.parse(t)); return; }
   const m = JSON.parse(await unseal(data));
-  if (m.type !== 'hello' || !m.sid) return;
+  if (m.type !== 'hello') { if (state.pv1) onFrame(m); return; }
+  if (!m.sid) {
+    // A kcoderd from before the numbered frames: it has not been restarted since kcoder was updated, yet it
+    // serves this newer page from the disk. Talk to it the way it talks, or the phone is cut off until someone
+    // restarts it at the Mac. Once this Mac has spoken the numbered form the old one is never taken again
+    // (PV2 below), so a relay cannot replay an old hello to bring it back.
+    if (localStorage.getItem(PV2)) { console.warn('an unnumbered hello from a Mac that numbers its frames: ignored'); return; }
+    const first = !state.pv1; state.pv1 = true; state.psid = null;
+    if (first || state.connected) { if (state.connected) { state.connected = false; setConn('wait'); for (const [, p] of state.pending) p.reject(new Error('reconnecting')); state.pending.clear(); for (const [, st] of state.events) { st.loaded = false; st.partial = false; } } wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0, via: 'phone' })); }
+    return;
+  }
+  state.pv1 = false; try { localStorage.setItem(PV2, '1'); } catch {}
   // the Mac's side of this connection is new (the first hello, or its tunnel reconnected after a sleep while
   // this socket stayed open): take its session and sign in under it
   state.psid = m.sid; state.ptx = 0; state.prx = -1;
@@ -233,7 +245,7 @@ function phoneHomeScreen() {
 function wsSend(text, id) {
   const ws = state.ws; if (!ws || ws.readyState !== 1) return;
   if (!RELAY) { ws.send(text); return; }
-  state.txq = (state.txq || Promise.resolve()).then(() => { if (!state.psid) throw new Error('the Mac has not answered yet'); return seal2(text); }).then((d) => { if (ws.readyState === 1) ws.send(d); }).catch((err) => { const p = id != null && state.pending.get(id); if (p) { state.pending.delete(id); p.reject(new Error('could not send that to the Mac: ' + (err && err.message || err))); } });
+  state.txq = (state.txq || Promise.resolve()).then(() => { if (state.pv1) return seal(text); if (!state.psid) throw new Error('the Mac has not answered yet'); return seal2(text); }).then((d) => { if (ws.readyState === 1) ws.send(d); }).catch((err) => { const p = id != null && state.pending.get(id); if (p) { state.pending.delete(id); p.reject(new Error('could not send that to the Mac: ' + (err && err.message || err))); } });
 }
 
 async function connect() {
@@ -244,7 +256,7 @@ async function connect() {
   let url = `ws://${location.host}/ws`;
   if (RELAY) { try { await phoneKeyImport(); } catch (e) { tokenGate('The pairing key is not usable here: ' + e.message); return; } url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${RELAY.base}/ws?rt=${await relayToken()}`; }
   const ws = new WebSocket(url);
-  state.ws = ws; state.txq = Promise.resolve(); state.rxq = Promise.resolve(); state.psid = null; state.ptx = 0; state.prx = -1;
+  state.ws = ws; state.txq = Promise.resolve(); state.rxq = Promise.resolve(); state.psid = null; state.ptx = 0; state.prx = -1; state.pv1 = false;
   ws.onopen = () => {
     if (RELAY) return;      // a phone signs in when the Mac's hello arrives: it names the session every frame is sealed under
     wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0 }));
