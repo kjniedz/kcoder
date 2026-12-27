@@ -40,6 +40,7 @@ The smoke test also runs in GitHub Actions on Windows and Linux
 | `kcoder/updater.py`, `kcoder/setup.py`, `kcoder/app.py` | Git-based updates with rollback; first-run setup; the native window, Start Menu and macOS bundle. |
 | `kcoder/web/` | The browser app (vanilla JS; marked, highlight.js, xterm.js vendored). |
 | `relay/`, `kcoder/phone.py` | The phone relay (a Cloudflare Worker) and the daemon's tunnel to it. |
+| `site/` | The kcoder.app website: `node site/build.mjs` renders the guide, the changelog and the hand-written pages into `site/public/`; `npx wrangler deploy` in `site/` builds and publishes it. |
 
 Daemon data lives in `~/.local/share/kcoder/` (`KCODER_DATA_DIR` overrides),
 config in `~/.config/kcoder/config.json`, the port defaults to `47321`

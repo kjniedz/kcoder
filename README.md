@@ -11,7 +11,8 @@
 
 **kcoder runs several coding agents at once on your own computer**, on your
 Claude subscription, each in its own copy of a project, and shows you all of
-them in one window. Developed by Kyle Niedzwiecki.
+them in one window. Its home is [kcoder.app](https://kcoder.app). Developed by
+Kyle Niedzwiecki.
 
 - Every session reads and writes files and runs commands in a real folder on
   your machine; nothing is simulated.
@@ -49,7 +50,7 @@ it stopped.
 **Mac.** Open the Terminal app (Cmd+Space, type Terminal, Enter) and paste:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kjniedz/kcoder/main/install.sh | bash
+curl -fsSL https://kcoder.app/install.sh | bash
 ```
 
 Two things can come up on a Mac that has never run developer tools. If git is
@@ -67,7 +68,7 @@ in Dock. From then on you launch kcoder like any other app.
 paste:
 
 ```powershell
-irm https://raw.githubusercontent.com/kjniedz/kcoder/main/install.ps1 | iex
+irm https://kcoder.app/install.ps1 | iex
 ```
 
 It installs Git and Python with winget if they are missing, clones kcoder to

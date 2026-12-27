@@ -1,0 +1,104 @@
+<section class="hero">
+  <p class="kicker">Free for Mac, Windows and Linux · version {{version}}</p>
+  <h1>Run multiple Claude Code agents in parallel, on your own computer</h1>
+  <p class="lead">kcoder runs coding agents side by side, each in its own git worktree, on the Claude subscription you already pay for. You see all of them in one window, review every change before it ships, and approve from your phone when you are away from the desk.</p>
+  <div class="actions"><a class="btn primary" href="#install">Install kcoder</a><a class="btn" href="https://github.com/kjniedz/kcoder" rel="noopener">Source on GitHub</a></div>
+  <figure class="shot">
+    <img src="/img/chat-3-panes.webp" width="1600" height="1000" alt="Three Claude Code sessions side by side in kcoder: one working with a live status line, one with a background job still running, each with a recap of where it left off" fetchpriority="high">
+  </figure>
+</section>
+
+<section id="install" class="install">
+  <h2>Install kcoder with one command</h2>
+  <p>You need a Claude subscription and nothing else installed. The installer sets up what is missing, installs kcoder and opens the app. Running it again is safe.</p>
+  <div class="cmds">
+    <div class="cmd"><b>Mac and Linux</b><span>Paste into Terminal</span><pre><code id="cmd-mac">curl -fsSL https://kcoder.app/install.sh | bash</code></pre><button data-copy="cmd-mac">copy</button></div>
+    <div class="cmd"><b>Windows 10 and 11</b><span>Paste into PowerShell</span><pre><code id="cmd-win">irm https://kcoder.app/install.ps1 | iex</code></pre><button data-copy="cmd-win">copy</button></div>
+  </div>
+  <p class="note">Want to read the installer first? It is <a href="https://github.com/kjniedz/kcoder/blob/main/install.sh" rel="noopener">install.sh</a> and <a href="https://github.com/kjniedz/kcoder/blob/main/install.ps1" rel="noopener">install.ps1</a> in the repository. The first time the app opens it helps you sign in to Claude and connect GitHub. <a href="/docs/troubleshooting">Updates, uninstall and troubleshooting</a>.</p>
+</section>
+
+<section id="features" class="features">
+  <h2>What kcoder does</h2>
+  <div class="grid">
+    <article>
+      <h3>Every agent in its own git worktree</h3>
+      <p>Each session works on its own branch in its own copy of the project, so five agents can change the same repository at once without stepping on each other. Plan one goal and fan it out across several sessions, then merge what you like.</p>
+    </article>
+    <article>
+      <h3>Runs on your Claude subscription, never an API key</h3>
+      <p>Claude sessions use the Claude Code sign-in from your claude.ai plan. kcoder never switches them to an API key or extra-usage credits: when you reach a plan limit, the turn stops and says when the limit resets. Meters show how much of the plan is left.</p>
+    </article>
+    <article>
+      <h3>Review every change before it ships</h3>
+      <p>Accept, edit or reject each hunk of a diff. Checkpoints let you undo to any earlier point. Commits are scanned for secrets, pushes can wait for your approval, and draft pull requests open as your own GitHub account, never as an AI.</p>
+    </article>
+    <article>
+      <h3>Keeps working when you close the window</h3>
+      <p>Sessions live in a small background service on your machine. Close the app, come back later, and each session shows a recap of where it left off. A terminal client talks to the same sessions if you prefer the command line.</p>
+    </article>
+    <article>
+      <h3>Approve from your phone</h3>
+      <p>Pair a phone with a QR code and get every session there, with an inbox of what needs you and push notifications when an agent asks for approval or finishes. Messages are sealed between the phone and your computer, so the relay carries bytes it cannot read.</p>
+    </article>
+    <article>
+      <h3>Local, with no account and no telemetry</h3>
+      <p>Your code, chats and settings stay on your computer. kcoder has no sign-up and no analytics. The only services it talks to are the ones you connect, and the <a href="/privacy">privacy page</a> lists each of them.</p>
+    </article>
+  </div>
+</section>
+
+<section class="split">
+  <div>
+    <h2>See all of your sessions, or four side by side</h2>
+    <p>The sessions view shows every live session as a pane with its status: working, waiting on you, or done. Open one to four of them next to each other, drag to reorder, and archive what is finished. The background tab shows what each agent and background job is doing right now.</p>
+    <p><a href="/docs/app">Read the guide to the app</a></p>
+  </div>
+  <figure class="shot"><img loading="lazy" src="/img/sessions.webp" width="1600" height="1000" alt="The kcoder sessions grid: every live Claude Code session as a pane showing its status"></figure>
+</section>
+
+<section class="split rev">
+  <div>
+    <h2>Diff review built for agent work</h2>
+    <p>Agents write a lot of code quickly. kcoder puts each session's changes in a review view where you decide hunk by hunk, then approve, merge or open a draft pull request. Rules you write in plain English are checked on every change, and a session can be held to a trust level that asks before it runs commands.</p>
+    <p><a href="/docs/safety">How kcoder keeps agent work safe</a></p>
+  </div>
+  <figure class="shot"><img loading="lazy" src="/img/changes.webp" width="1600" height="1000" alt="Diff review in kcoder: accept, edit or reject each hunk, then approve, merge or open a draft pull request"></figure>
+</section>
+
+<section class="split">
+  <div>
+    <h2>Your Claude Code sessions on your phone</h2>
+    <p>The phone page is kcoder itself, served from your own computer through a relay, with nothing to install. The list is an inbox: what needs you is on top, then what is working, then the rest. Answer a question, approve a command or a push, or start a new session from wherever you are.</p>
+    <p><a href="/docs/automation">How the phone and the relay work</a></p>
+  </div>
+  <figure class="shot phone"><img loading="lazy" src="/img/phone.webp" width="520" height="1126" alt="kcoder on an iPhone: a Claude Code session open full screen with the message box above the keyboard"></figure>
+</section>
+
+<section class="compare">
+  <h2>kcoder compared with running Claude Code by itself</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th scope="col"></th><th scope="col">Claude Code in terminal tabs</th><th scope="col">kcoder</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Several agents on one repository</th><td>You create and track the worktrees yourself</td><td>A worktree and branch per session, made for you</td></tr>
+      <tr><th scope="row">Seeing what each one is doing</th><td>Switch between tabs</td><td>One window, one to four panes, a background tab</td></tr>
+      <tr><th scope="row">Reviewing changes</th><td>git diff by hand</td><td>Hunk by hunk review, checkpoints, secret scanning</td></tr>
+      <tr><th scope="row">Closing the terminal</th><td>The session ends</td><td>Sessions keep working in a background service</td></tr>
+      <tr><th scope="row">Away from the desk</th><td>Wait until you are back</td><td>Inbox, approvals and push notifications on your phone</td></tr>
+      <tr><th scope="row">What it runs on</th><td>Your Claude plan</td><td>The same plan, through the same Claude Code sign-in</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="faq" class="faq">
+  <h2>Questions people ask</h2>
+{{faq}}
+</section>
+
+<section class="closing">
+  <h2>Start your first parallel session</h2>
+  <p>Install kcoder, click <b>+ new</b>, pick a folder or one of your GitHub repositories, and type what you want built.</p>
+  <div class="actions"><a class="btn primary" href="#install">Install kcoder</a><a class="btn" href="/docs/">Read the guide</a></div>
+</section>

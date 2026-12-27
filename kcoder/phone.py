@@ -44,7 +44,9 @@ from . import __version__, compat, paths
 log = logging.getLogger("kcoderd")
 STATE_PATH = os.path.join(paths.DATA_DIR, "phone.json")
 CHUNK = 180_000          # base64 characters per tunnel frame for a file (the relay's frames stay well under its limit)
-DEFAULT_RELAY = "https://kcoder-relay.kyleniedz99.workers.dev"
+# The hosted relay. Installs paired before the domain existed keep the address they stored
+# (https://kcoder-relay.kyleniedz99.workers.dev, the same Worker), which stays up for them.
+DEFAULT_RELAY = "https://relay.kcoder.app"
 
 
 def normalize_relay(relay: str | None) -> str:

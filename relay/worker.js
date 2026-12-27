@@ -29,7 +29,9 @@ export default {
     if (p === "/icon-192.png") return png(ICON_192);
     if (p === "/icon-512.png") return png(ICON_512);
     if (p === "/favicon-32.png" || p === "/favicon.ico") return png(ICON_32);
-    if (p === "/" || p === "/health") return json({ ok: true, service: "kcoder-relay" });
+    if (p === "/health") return json({ ok: true, service: "kcoder-relay" });
+    // someone typed the relay's address into a browser: the product page says what this is (a program asking for JSON still gets the health answer)
+    if (p === "/") return (req.headers.get("Accept") || "").includes("text/html") ? Response.redirect("https://kcoder.app/docs/automation", 302) : json({ ok: true, service: "kcoder-relay" });
     if (p === "/vapid") return json({ public: env.VAPID_PUBLIC || null });
     if (req.method === "POST" && p === "/v1/installs") {
       const id = rnd(12).replace(/[-_]/g, "x").slice(0, 16), token = rnd(32);

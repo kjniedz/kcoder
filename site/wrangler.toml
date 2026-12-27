@@ -1,0 +1,23 @@
+# The kcoder.app website: static pages built by build.mjs into public/, plus a
+# small Worker for the one-line installers (kcoder.app/install.sh and
+# /install.ps1 hand out the scripts from the repo's main branch) and the
+# www -> apex redirect. Deploy with `npx wrangler deploy` from this folder.
+name = "kcoder-site"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = false
+routes = [
+  { pattern = "kcoder.app", custom_domain = true },
+  { pattern = "www.kcoder.app", custom_domain = true },
+]
+
+[build]
+command = "node build.mjs"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "404-page"
+# every request passes the Worker: it is what sends www.kcoder.app to kcoder.app
+run_worker_first = true

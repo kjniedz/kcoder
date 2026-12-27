@@ -3,7 +3,7 @@
 #
 # One line in Terminal does it all:
 #
-#   curl -fsSL https://raw.githubusercontent.com/kjniedz/kcoder/main/install.sh | bash
+#   curl -fsSL https://kcoder.app/install.sh | bash
 #
 # or, from a downloaded copy of the repo (green "Code" button, Download ZIP):
 #

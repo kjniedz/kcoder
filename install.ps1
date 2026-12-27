@@ -2,7 +2,7 @@
 #
 # One line in PowerShell does it all:
 #
-#   irm https://raw.githubusercontent.com/kjniedz/kcoder/main/install.ps1 | iex
+#   irm https://kcoder.app/install.ps1 | iex
 #
 # or, from a downloaded copy of the repo (green "Code" button, Download ZIP,
 # unzip), right-click install.ps1 and choose "Run with PowerShell", or:

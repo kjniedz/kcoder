@@ -44,3 +44,6 @@ node_modules/
 # relay local secrets, and wrangler's cache (it names the Cloudflare account)
 relay/.dev.vars
 .wrangler/
+
+# the built website (site/build.mjs writes it)
+site/public/

@@ -5,6 +5,14 @@ is in `git log`.
 
 ## Unreleased
 
+- kcoder has a home: [kcoder.app](https://kcoder.app), with the guide, this
+  changelog, a privacy page and the installers. The one-line installs are
+  now `curl -fsSL https://kcoder.app/install.sh | bash` and
+  `irm https://kcoder.app/install.ps1 | iex`; the old GitHub addresses keep
+  working.
+- Phone: a new pairing uses the relay at `relay.kcoder.app`. A phone paired
+  before keeps its old address, which stays up, so nothing has to be scanned
+  again.
 - Sessions: the `grid / 1 / 2 / 3 / 4` picker follows the panes. Closing one
   of four panes now marks 3, and archiving or deleting a session closes its
   pane instead of leaving it behind.

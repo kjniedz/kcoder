@@ -29,7 +29,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/kjniedz/kcoder"
+Homepage = "https://kcoder.app"
+Documentation = "https://kcoder.app/docs/"
+Changelog = "https://kcoder.app/changelog"
+Source = "https://github.com/kjniedz/kcoder"
+Issues = "https://github.com/kjniedz/kcoder/issues"
 
 [project.optional-dependencies]
 app = ["pywebview>=5.0"]

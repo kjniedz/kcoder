@@ -6,6 +6,12 @@ name = "kcoder-relay"
 main = "worker.js"
 compatibility_date = "2026-01-01"
 
+# The relay answers at relay.kcoder.app, and still at its first address
+# (kcoder-relay.<account>.workers.dev): phones paired before the domain existed
+# keep that address in their Home Screen link, so it must never go away.
+workers_dev = true
+routes = [{ pattern = "relay.kcoder.app", custom_domain = true }]
+
 [durable_objects]
 bindings = [{ name = "INSTALLS", class_name = "Install" }]
 

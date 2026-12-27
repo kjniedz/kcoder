@@ -11,7 +11,7 @@ relay; the relay keeps only the key's hash (the relay token a phone shows
 to be let through), so it carries bytes it cannot read. Push notifications
 (Web Push) go through it too.
 
-kcoder's default relay is the one Kyle hosts (`DEFAULT_RELAY` in
+kcoder's default relay is `https://relay.kcoder.app` (`DEFAULT_RELAY` in
 `kcoder/phone.py`). To run your own:
 
 ## Deploy (once)
@@ -27,9 +27,13 @@ wrangler deploy
 If wrangler is signed in to another Cloudflare account (or none), deploy
 with an account API token instead of `wrangler login`: export
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for the account that
-should own the Worker and run the same commands. Kyle's relay lives on the
-kyleniedz99 account at `https://kcoder-relay.kyleniedz99.workers.dev`, the
-default the phone dialog prefills.
+should own the Worker and run the same commands. The hosted relay answers at
+`https://relay.kcoder.app`, the default the phone dialog prefills, and still
+at its first address, `https://kcoder-relay.kyleniedz99.workers.dev`: phones
+paired before the domain existed keep that address in their Home Screen
+link, so `workers_dev = true` stays in `wrangler.toml`. The `routes` line
+there names the hosted relay's own domain: take it out, or put your domain
+in, when you deploy your own.
 
 Then in kcoder on the Mac: ⌘K → **phone** → turn on with the Worker URL
 (`https://kcoder-relay.<you>.workers.dev`) → **pair a phone** → scan the QR
@@ -40,7 +44,8 @@ page on the Home Screen).
 ## What the relay stores
 
 Per install (one Durable Object each): a random install token (the
-daemon's credential), the relay token (a hash of the pairing key), the
+daemon's credential), the computer's name (shown on the page a phone gets
+while the Mac is offline) and when it was last connected, the relay token (a hash of the pairing key), the
 version of the web app the Mac serves (its files are cached at the edge
 under it), and the push subscriptions of the phones that allowed
 notifications (an id, a name, the subscription). Nothing of the sessions:
