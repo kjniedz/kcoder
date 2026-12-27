@@ -30,9 +30,15 @@ docks a real **shell** under the chat, in the session's folder, in a grid
 pane or a chat-view pane alike: the daemon's own pty through xterm.js, so
 there is no Terminal window to open; ✕ or `$` again closes it. Voice input is "voice input" in the palette.
 **On a phone** (under 640 px wide, or the window squeezed that far) the
-app runs one column: the sessions grid is a list of cards (the name, the
-session's title on up to two lines, repo and branch, status and age), each
-sized to its text however many sessions are open; a tap opens a session full
+app runs one column, and since there is no room for panes side by side the
+sessions list works like an inbox: what needs you comes first, then what is
+working, then the rest by how recently it moved, with filters on top (all,
+needs you, working, idle, each with its count). A row shows the name and
+title, then what the session is asking to do, what it is doing, or how its
+last answer began, then the project and the age; the colour down its left
+edge is its status. ⋯ on a row opens its actions without opening the
+session, and a row dragged to the left is archived when you let go (the
+notice offers undo). A tap opens a session full
 screen at its newest message (and it stays there through the keyboard rising
 until you scroll up) with three controls at the right of its title: ⛶ hides
 kcoder's header and status bar so the chat has the whole screen (tap again,
@@ -235,7 +241,8 @@ palette): the theme (dark, light, follow the system), the style (classic:
 dense, monospace, square corners; rounded: Poppins, soft corners and a
 little more room; montserrat: Montserrat, a geometric sans with crisp
 corners and a little tracking on labels; in both, code and the terminal
-stay monospace), the
+stay monospace; a new install starts in rounded, and Poppins comes with
+kcoder so no font service is asked for it), the
 background and the accent (six swatches each per theme, or any colour;
 surfaces, lines, code blocks and the banner gradient follow), the density
 (comfortable or compact), the text font and size, and the conditions

@@ -74,18 +74,21 @@ DEFAULTS = {
     # the full moon), which reads public weather, price and IP-location services; one master switch
     # and one per condition (see conditions.py)
     "fun": False,
+    # the look a window starts in until someone picks one under customize: rounded (Poppins, soft
+    # corners), classic (monospace, square) or montserrat. An install from before this keeps classic.
+    "style": "rounded",
     "conditions": {"enabled": False, "snow": True, "btc": True, "moon": True,
                    "place": {"name": "Alta", "lat": 40.5884, "lon": -111.6386}},
 }
 
 # what these settings were before they changed for new installs. A config file written before the
 # change does not name them, and that install keeps what it had (see _keep_legacy).
-_LEGACY = {"default_trust": "auto", "fun": True}
+_LEGACY = {"default_trust": "auto", "fun": True, "style": "classic"}
 
 
 def _keep_legacy(data: dict) -> dict:
     """The settings an install from before the new defaults must have written down so that nothing
-    changes for it: trust auto, the fun tab on, conditions on. Returns only what is missing."""
+    changes for it: trust auto, the fun tab on, the classic look, conditions on. Returns only what is missing."""
     add = {k: v for k, v in _LEGACY.items() if k not in data}
     cond = data.get("conditions")
     if not isinstance(cond, dict):

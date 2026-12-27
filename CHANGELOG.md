@@ -5,6 +5,19 @@ is in `git log`.
 
 ## Unreleased
 
+- Sessions: the `grid / 1 / 2 / 3 / 4` picker follows the panes. Closing one
+  of four panes now marks 3, and archiving or deleting a session closes its
+  pane instead of leaving it behind.
+- Grid: every pane has a ✕ that archives its session without opening it
+  first (the notice offers undo).
+- Phone: the sessions list is an inbox. What needs you is on top, then what
+  is working, then the rest by how recently it moved, with filters (all,
+  needs you, working, idle). Each row shows what the session asks, does or
+  last said. ⋯ on a row opens its actions, and a row dragged left is
+  archived.
+- A new install starts in the rounded style (Poppins). Installs from before
+  keep the look they had. Poppins now comes with kcoder, so the rounded
+  style no longer asks Google Fonts for it.
 - Plan, then fan out: `/fanout <goal>` has a session split a large job into
   parts that can run at the same time. You review and edit the parts, then
   each runs as a session of its own, in its own worktree and branch, through

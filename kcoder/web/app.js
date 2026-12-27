@@ -109,10 +109,13 @@ function setTheme(c) { localStorage.setItem('kcoder.theme', c); applyTheme(); }
 // crisp 6 px corners; code and the terminal stay monospace); the background and the accent are any colour,
 // and the surfaces, lines, code blocks and the gradient are derived from them so every theme stays readable.
 const LOOK_STYLES = [['classic', 'classic - dense, monospace, square corners'], ['rounded', 'rounded - Poppins, soft corners, roomier'], ['montserrat', 'montserrat - geometric sans, crisp corners']];
-const LOOK_FONTS = { rounded: ['poppins', 'https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap'], montserrat: ['montserrat', 'https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600&display=swap'] };
+const LOOK_FONTS = { montserrat: ['montserrat', 'https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600&display=swap'] };
 const LOOK_BG = { dark: [['#0C0E12', 'kcoder'], ['#0F172A', 'slate'], ['#0B1A14', 'forest'], ['#1A0F1E', 'plum'], ['#1C1410', 'ember'], ['#000000', 'black']], light: [['#FFFFFF', 'kcoder'], ['#F4F6F8', 'fog'], ['#F7F3EA', 'paper'], ['#EEF5F0', 'mint'], ['#F6EEF5', 'lilac'], ['#FFF8E7', 'cream']] };
 const LOOK_ACCENT = [['#7FC5FF', 'kcoder blue'], ['#4ADE80', 'green'], ['#FB923C', 'orange'], ['#F472B6', 'pink'], ['#A78BFA', 'violet'], ['#FBBF24', 'amber'], ['#F87171', 'red'], ['#E5E7EB', 'silver']];
-function lookChoice() { return { style: localStorage.getItem('kcoder.style') || 'classic', bg: localStorage.getItem('kcoder.bg') || '', accent: localStorage.getItem('kcoder.accent') || '' }; }
+// The style nobody chose yet comes from the install's config ("style": rounded on a new install, classic on one
+// from before that changed), kept here so the next load starts in it without waiting for the daemon.
+function adoptStyleDefault() { const d = (state.config || {}).style; if (!d || !LOOK_STYLES.some((x) => x[0] === d) || localStorage.getItem('kcoder.styleDefault') === d) return; localStorage.setItem('kcoder.styleDefault', d); if (!localStorage.getItem('kcoder.style')) applyLook(); }
+function lookChoice() { return { style: localStorage.getItem('kcoder.style') || localStorage.getItem('kcoder.styleDefault') || 'classic', bg: localStorage.getItem('kcoder.bg') || '', accent: localStorage.getItem('kcoder.accent') || '' }; }
 function hexRgb(h) { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim()); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
 const rgbHex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
 const mixHex = (a, b, t) => rgbHex(hexRgb(a).map((v, i) => v + (hexRgb(b)[i] - v) * t));
@@ -397,7 +400,7 @@ async function onConnected() {
   const hello = await request('attach', { sid: '*' });
   const liveIds = Array.isArray(hello.sessions) ? new Set(hello.sessions.map((x) => x.id)) : null;   // the sessions that are live right now
   await refreshProviders();
-  try { state.config = (await request('config')).config; } catch {}
+  try { state.config = (await request('config')).config; adoptStyleDefault(); } catch {}
   applyFun();
   loadSkills();
   if (!state._updOffered) { state._updOffered = true; request('update', { action: 'check' }).then((r) => { if (r.update && r.update.available && !r.update.failed) updateNow(); }).catch(() => {}); }
@@ -545,6 +548,7 @@ function queueRender(sid) {
 
 function renderSession(sid) {
   const pane = $(`.pane[data-sid="${sid}"]`);
+  if (pane && isPhone() && !pane.classList.contains('focused')) { const s = state.sessions.get(sid); if (s) phonePreview(pane, s); }
   if (pane && (!isPhone() || pane.classList.contains('focused'))) renderPaneBody(pane, sid);   // the phone's list shows no body, so a hidden pane is not rendered (and keeps no stale render that would hold the log off the bottom when it opens)
   if (state.view === 'chat') for (const cp of $$(`.cpane[data-sid="${sid}"]`)) renderCpaneLog(cp);
   if (state.sid === sid && state.view === 'terminal') renderTermLog();
@@ -986,16 +990,50 @@ function paneStatus(s) {
   if (s.status === 'idle') return (s.usage && s.usage.turns) ? 'done' : 'idle';
   return s.status;
 }
-function visibleSessions() {
+function liveSessions() {
   let list = state.order.map((id) => state.sessions.get(id)).filter(Boolean);
   if (state.pins.length) { const pinned = list.filter((s) => state.pins.includes(s.id)); if (pinned.length) list = pinned; }
   return list;
+}
+// The phone has no room for panes side by side, so its sessions list works like an inbox instead: what needs
+// you first, then what is working, then the rest by how recently it moved, with a row of filters on top.
+const PHONE_GROUPS = [['all', 'all'], ['needs', 'needs you'], ['working', 'working'], ['idle', 'idle']];
+function phoneGroup(s) { const st = paneStatus(s); return (st === 'waiting' || st === 'paused' || st === 'error' || s.pending_approval || s.needs_review) ? 'needs' : (st === 'working' || st === 'job') ? 'working' : 'idle'; }
+function visibleSessions() {
+  let list = liveSessions();
+  if (!isPhone()) return list;
+  const rank = { needs: 0, working: 1, idle: 2 };
+  let f = state.phoneFilter || 'all';
+  if (f !== 'all' && !list.some((s) => phoneGroup(s) === f)) f = state.phoneFilter = 'all';      // the last one of its kind left: back to everything
+  return list.filter((s) => f === 'all' || phoneGroup(s) === f || s.id === state.focus).sort((a, b) => rank[phoneGroup(a)] - rank[phoneGroup(b)] || (b.last_activity || 0) - (a.last_activity || 0));
+}
+function renderPhoneFilter() {
+  const bar = $('#phone-filter'); if (!bar) return;
+  const list = isPhone() && state.view === 'wall' && !state.focus ? liveSessions() : [];
+  bar.hidden = list.length < 2;
+  if (bar.hidden) return;
+  const n = { all: list.length, needs: 0, working: 0, idle: 0 }; for (const s of list) n[phoneGroup(s)]++;
+  const cur = state.phoneFilter || 'all';
+  const html = PHONE_GROUPS.filter(([k]) => k === 'all' || n[k]).map(([k, label]) => `<button data-pf="${k}" class="${k === cur ? 'on' : ''}${k === 'needs' ? ' needs' : ''}">${label} <b>${n[k]}</b></button>`).join('');
+  if (bar._html !== html) { bar.innerHTML = html; bar._html = html; }
+}
+// one or two lines under a row's name: what it is asking, what it is doing, or how its last answer began
+function phonePreview(pane, s) {
+  let el = $('.preview', pane); if (!el) { el = document.createElement('div'); el.className = 'preview'; $('.pane-title', pane).after(el); }
+  const store = state.events.get(s.id); const list = store ? store.list : []; let text = '', kind = '';
+  if (s.pending_approval) { const req = list.slice().reverse().find((e) => e.t === 'approval_request' && e.id === s.pending_approval); text = 'asks to: ' + (req ? req.description : 'run a tool'); kind = 'ask'; }
+  else if (s.status === 'working') { const d = (s.doing || []).map((x) => (typeof x === 'string' ? x : (x && (x.description || x.name)) || '')).filter(Boolean).pop(); text = d || 'working…'; kind = 'doing'; }
+  else { for (let i = list.length - 1; i >= 0 && !text; i--) if (list[i].t === 'assistant_end' && list[i].text) text = list[i].text; text = text.replace(/```[\s\S]*?```/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim(); }
+  text = text.slice(0, 180);
+  if (el._text !== kind + text) { el.textContent = text; el.className = 'preview' + (kind ? ' ' + kind : ''); el._text = kind + text; }
+  el.hidden = !text;
 }
 
 function renderWall() {
   const wall = $('#wall');
   const list = visibleSessions();
   $('#wall-empty').hidden = list.length > 0;
+  renderPhoneFilter();
   const n = list.length;
   wall.style.setProperty('--pane-min', n <= 2 ? '520px' : n <= 6 ? '400px' : n <= 9 ? '340px' : '300px');
   const seen = new Set();
@@ -1015,7 +1053,7 @@ function renderWall() {
 }
 
 function paneSkeleton() {
-  return `<div class="pane-title"><span class="back" title="close">‹</span><span class="num"></span><span class="dot"></span><span class="name"></span><span class="repo"></span><span class="model"></span><span class="spacer"></span><span class="window-pin" title="pin to this window">📌</span><span class="view-toggle" title="view: chat / terminal / shell"></span><span class="full" title="full screen">⛶</span><span class="more" title="actions">⋯</span></div>
+  return `<div class="pane-title"><span class="back" title="close">‹</span><span class="num"></span><span class="dot"></span><span class="name"></span><span class="repo"></span><span class="model"></span><span class="spacer"></span><span class="window-pin" title="pin to this window">📌</span><span class="view-toggle" title="view: chat / terminal / shell"></span><span class="full" title="full screen">⛶</span><span class="more" title="actions">⋯</span><span class="archive" title="archive this session (the notice offers undo)">✕</span></div>
   <div class="pane-body"></div>
   <div class="shell-drawer" hidden></div>
   <div class="approval-bar" hidden></div>
@@ -1047,6 +1085,7 @@ function renderPaneChrome(pane, s, num) {
   const u = s.usage || {};
   const ctx = s.context_tokens || 0;
   const git = state.gitInfo.get(s.id);
+  $('.pane-status', pane).dataset.where = $('.repo', pane).textContent;      // the phone's row shows the project here, beside the age
   $('.pane-status', pane).innerHTML =
     `<span title="context used (last prompt)">ctx ${fmtTokens(ctx)}</span><span title="tokens in+out">${fmtTokens((u.input || 0) + (u.output || 0))} tok</span><span title="${s.plan ? 'covered by your Claude plan' : 'API spend'}">${s.plan ? 'plan' : fmtUsd(u.cost || 0)}</span>` +
     (s.queue && s.queue.length ? `<span title="queued tasks">▶ ${s.queue.length} queued</span>` : '') +
@@ -1084,6 +1123,7 @@ function renderPaneChrome(pane, s, num) {
   if (!slot.hidden && !slot.firstChild) mountComposer(slot, s.id, paneViewOf(s.id) === 'term');
   else if (!slot.hidden) updateComposerState(slot, s.id);
   pane.classList.toggle('compact', !focused);
+  if (isPhone() && !focused) phonePreview(pane, s);
   const ta = $('.composer textarea', slot); if (ta) ta.placeholder = focused && !isPhone() ? 'Message kcoder…  (Enter sends · Shift+Enter newline · / commands · @ files · Esc interrupts)' : 'Message ' + s.name + '…';
 }
 
@@ -1235,7 +1275,9 @@ function patchTool(log, store, sid, k, cid) {
 
 function wirePane(pane, sid) {
   $('.pane-title', pane).addEventListener('click', (e) => {
+    if (pane._swiped && Date.now() - pane._swiped < 500) return;
     if (e.target.classList.contains('back')) { focusPane(null); return; }
+    if (e.target.classList.contains('archive')) { archiveChat(sid); return; }
     if (e.target.classList.contains('window-pin')) { togglePin(sid); return; }
     if (e.target.classList.contains('view-toggle')) { cyclePaneView(sid); return; }
     if (e.target.classList.contains('more')) { phonePaneMenu(sid); return; }
@@ -1248,6 +1290,7 @@ function wirePane(pane, sid) {
     const b = e.target.closest('[data-act]');
     if (b) { handleAction(b, sid); e.stopPropagation(); return; }
     if (e.target.dataset.copy) { copyCode(e.target); return; }
+    if (pane._swiped && Date.now() - pane._swiped < 500) return;
     if (isPhone() && !pane.classList.contains('focused') && !e.target.closest('.pane-title, .composer, a, button, textarea, input, select')) { focusPane(sid); return; }
     if (!pane.classList.contains('focused')) state.sid = sid;
   });
@@ -1255,6 +1298,17 @@ function wirePane(pane, sid) {
   $('select[data-act]', pane); // wired via change delegation below
   pane.addEventListener('change', (e) => { const s = e.target.closest('select[data-act]'); if (s) handleAction(s, sid); });
   wireDrag(pane, sid);
+  // the phone's list: a row dragged left past a third of the way is archived on release (the notice offers undo)
+  let sw = null;
+  pane.addEventListener('touchstart', (e) => { sw = (isPhone() && !pane.classList.contains('focused') && e.touches.length === 1) ? { x: e.touches[0].clientX, y: e.touches[0].clientY, on: false, dx: 0 } : null; }, { passive: true });
+  pane.addEventListener('touchmove', (e) => {
+    if (!sw) return;
+    const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+    if (!sw.on) { if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { sw = null; return; } if (dx > -14) return; sw.on = true; pane.classList.add('swiping'); }
+    sw.dx = Math.min(0, dx); pane.style.transform = `translateX(${sw.dx}px)`; pane.style.opacity = String(Math.max(0.4, 1 + sw.dx / 340)); pane.classList.toggle('swipe-go', sw.dx < -SWIPE_ARCHIVE);
+  }, { passive: true });
+  const swEnd = (go) => { if (!sw) return; const was = sw.on, far = sw.dx < -SWIPE_ARCHIVE; sw = null; pane.classList.remove('swiping', 'swipe-go'); pane.style.transform = ''; pane.style.opacity = ''; if (was) pane._swiped = Date.now(); if (was && far && go) archiveChat(sid); };
+  pane.addEventListener('touchend', () => swEnd(true)); pane.addEventListener('touchcancel', () => swEnd(false));
   // the chat stays pinned to the bottom until the reader scrolls up; _pin is what renderLogInto reads
   // to follow a working session, and on the phone pinPaneBody also keeps the open chat at the bottom
   const body = $('.pane-body', pane);
@@ -1264,6 +1318,7 @@ function wirePane(pane, sid) {
   body.addEventListener('load', () => { if (onPhone() && pane._pin !== false) pinPaneBody(pane); }, true);
 }
 
+const SWIPE_ARCHIVE = 110;
 function saveOrder() { localStorage.setItem('kcoder.order', JSON.stringify(state.order)); syncUiState(); }
 function movePane(from, to, before) {
   if (from === to) return;
@@ -1599,6 +1654,7 @@ async function archiveChat(sid) {
     toast(`${c.title || c.name} archives itself when its background work finishes (${res.waiting} running)`, 'ok', { label: 'archive now', run: () => request('archive', { sid, force: true }).catch((e) => toast(e.message, 'err')) });
     return true;
   }
+  dropFromPanes(sid);
   toast(`archived ${c.title || c.name}`, 'ok', { label: 'undo', run: () => request('unarchive', { sid }).catch((e) => toast(e.message, 'err')) });
   return true;
 }
@@ -1715,7 +1771,7 @@ async function chatMenu(sid) {
     else if (choice === 'export') await exportChat(sid);
     else if (choice === 'archive') await archiveChat(sid);
     else if (choice === 'unarchive') await openChat(sid);
-    else if (choice === 'delete' && await confirmDialog('Delete this chat?', 'Its history is removed from disk.')) { await request('delete', { sid }); if (state.sid === sid) state.sid = null; state.layout.panes.forEach((p, i) => { if (p === sid) assignPane(i, null); }); }
+    else if (choice === 'delete' && await confirmDialog('Delete this chat?', 'Its history is removed from disk.')) { await request('delete', { sid }); if (state.sid === sid) state.sid = null; dropFromPanes(sid); }
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -2113,7 +2169,7 @@ async function slashCommand(sid, line) {
       case '/compact': await request('compact', { sid }); toast('compacting…'); return true;
       case '/export': await exportChat(sid); return true;
       case '/recap': { if (state.view !== 'chat') setLayout('1'); const p = $$('#split .cpane').find((x) => x.dataset.sid === sid); if (!p) { assignPane(state.layout.focus, sid); } state.recapShown.set(sid, Date.now() / 1000); showRecap(sid, arg === 'new' || arg === 'fresh' || arg === 'refresh'); return true; }
-      case '/archive': await request('archive', { sid }); return true;
+      case '/archive': await archiveChat(sid); return true;
       case '/shell': setPaneView(sid, paneViewOf(sid) === 'shell' ? 'chat' : 'shell'); if (state.view !== 'wall') { setView('wall'); } focusPane(sid); return true;
       case '/wall': case '/grid': setLayout('grid'); return true;
       case '/chat': case '/panes': setLayout(arg && /^[1234]$/.test(arg) ? arg : (state.view === 'chat' ? String(state.layout.panes.length) : '1')); return true;
@@ -2974,7 +3030,7 @@ function condStatusHtml() {
     + `<div class="row"><span>moon</span><span class="help plain">${C.moon ? `${Math.round((C.moon.illumination || 0) * 100)}% lit${C.moon.near_full ? ' · near full' : ''}` : ''}</span></div>`;
 }
 async function customizeDialog() {
-  try { state.config = (await request('config')).config; } catch {}
+  try { state.config = (await request('config')).config; adoptStyleDefault(); } catch {}
   const cfg = state.config || {}; const L = lookChoice(); const light = effectiveTheme() === 'light';
   const chk = settingChk, sel = settingSel;
   const sw = (k, list, cur) => `<span class="swatches">${list.map(([c, n]) => `<button class="sw${cur === c ? ' on' : ''}" data-sw="${k}:${c}" style="background:${c}" title="${n}"></button>`).join('')}</span>`;
@@ -3031,7 +3087,7 @@ async function customizeDialog() {
 }
 
 async function settingsDialog() {
-  try { state.config = (await request('config')).config; } catch {}
+  try { state.config = (await request('config')).config; adoptStyleDefault(); } catch {}
   const cfg = state.config || {};
   const chk = (id, on, label, help) => `<label class="setting"><span>${label}${help ? ` <span class="help">${help}</span>` : ''}</span><input type="checkbox" data-set="${id}"${on ? ' checked' : ''}></label>`;
   const sel = (id, val, label, opts) => `<label class="setting"><span>${label}</span><select data-set="${id}">${opts.map(([k, l]) => `<option value="${k}"${k === val ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`;
@@ -3931,6 +3987,7 @@ $('#brand').addEventListener('click', () => aboutDialog());
 // the search field is the command palette's front door: focusing it opens the palette with whatever was typed
 $('#omni').addEventListener('focus', () => { const o = $('#omni'); const q = o.value; o.value = ''; o.blur(); if (!state.dialog) openPalette(q); });
 $('#omni').addEventListener('input', () => { const o = $('#omni'); if (o.value && !state.dialog) { const q = o.value; o.value = ''; o.blur(); openPalette(q); } });
+$('#phone-filter').addEventListener('click', (e) => { const b = e.target.closest('[data-pf]'); if (!b) return; state.phoneFilter = b.dataset.pf; renderWall(); $('#wall').scrollTop = 0; });
 $('#sessions-bar').addEventListener('click', (e) => { const b = e.target.closest('[data-layout]'); if (b) setLayout(b.dataset.layout); });
 $('#statusbar').addEventListener('click', (e) => {
   if (e.target.closest('[data-upd]')) { updateNow(); return; }
@@ -3996,6 +4053,15 @@ function splitClose(i) {
   state.layout.panes.splice(i, 1); state.layout.focus = Math.min(state.layout.focus, state.layout.panes.length - 1); state.layout.zoom = null; saveLayout(); syncSid();
   renderSplit(); renderSidebar(); focusComposer();
 }
+// a session that was archived or deleted leaves the panes: its pane closes (the last pane stays, empty)
+function dropFromPanes(sid) {
+  const L = state.layout; if (!sid || !L.panes.includes(sid)) return;
+  const keep = L.panes[L.focus] !== sid ? L.panes[L.focus] : null;
+  L.panes = L.panes.length > 1 ? L.panes.filter((x) => x !== sid) : [null];
+  if (!L.panes.length) L.panes = [null];
+  L.focus = keep && L.panes.includes(keep) ? L.panes.indexOf(keep) : Math.min(L.focus, L.panes.length - 1); L.zoom = null;
+  saveLayout(); syncSid(); renderSplit(); renderSidebar(); renderTitlebars();
+}
 function splitFocus(i) { if (i < 0 || i >= state.layout.panes.length) return; state.layout.focus = i; if (state.layout.zoom != null) state.layout.zoom = i; saveLayout(); syncSid(); renderSplit(); renderSidebar(); renderTitlebars(); focusComposer(); }
 // Drag a pane by its bar onto another pane (or pick move left / right from its menu) and it takes
 // that spot: the pane elements travel with their sessions so no log is rebuilt, and the moved pane
@@ -4050,6 +4116,7 @@ function renderSplit() {
     const slot = $('.composer-slot', pane);
     if (sid) { if (!slot.firstChild) mountComposer(slot, sid, false); else updateComposerState(slot, sid); } else clearComposerSlot(slot);
   });
+  renderSessionsBar();      // the 1 2 3 4 picker says how many panes there are now (one was closed, added, or its session archived)
 }
 function renderSplitBars() { if (state.view !== 'chat') return; for (const p of $$('#split .cpane')) { renderCpaneBar(p); const slot = $('.composer-slot', p); if (p.dataset.sid && slot.firstChild) updateComposerState(slot, p.dataset.sid); } }
 

@@ -1072,6 +1072,19 @@ def main() -> int:
         except (ValueError, IndexError):
             qv = []
         check("each Claude account has its own weekly meter and quota shift", qv == ["default", 0.1, False, "a2", 0.95, True], (qa.stdout or "")[-200:] + (qa.stderr or "")[-300:])
+        # the look: rounded (Poppins, shipped with kcoder) on a new install, classic kept by one from before
+        def look_of(name, body):
+            d = os.path.join(tmp, name)
+            if body is not None:
+                os.makedirs(os.path.join(d, "kcoder"), exist_ok=True)
+                with open(os.path.join(d, "kcoder", "config.json"), "w") as f:
+                    f.write(body)
+            r = subprocess.run([sys.executable, "-c", "from kcoder import config; print(config.load().get('style'))"],
+                               cwd=ROOT, env=dict(env, KCODER_CONFIG_DIR=d, XDG_CONFIG_HOME=d), capture_output=True, text=True, timeout=60)
+            return (r.stdout or "").strip() or (r.stderr or "")[-200:]
+        looks = [look_of("look-new", None), look_of("look-old", '{"default_trust": "read"}'), look_of("look-set", '{"style": "montserrat"}')]
+        fonts = all(os.path.getsize(os.path.join(ROOT, "kcoder", "web", "vendor", f"poppins-{w}.woff2")) > 4000 for w in ("400", "500", "600"))
+        check("a new install starts in the rounded look with its font on board; an older one keeps classic", looks == ["rounded", "classic", "montserrat"] and fonts, json.dumps(looks))
         # a phone's scripts and styles are named under a hash of the web files, so an update is a new URL
         pf = subprocess.run([sys.executable, "-c", "import json, re; from kcoder import daemon as d\n"
                              "st, ct, body = d._phone_file('/', 't'); h = d._web_hash()\n"

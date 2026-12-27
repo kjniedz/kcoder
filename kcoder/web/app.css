@@ -1058,6 +1058,13 @@ html[data-density="compact"] table td, html[data-density="compact"] table th { p
 .settings .setting input[type="color"] { width: 34px; height: 22px; padding: 0 2px; border: 1px solid var(--line-2); border-radius: 4px; background: var(--bg); cursor: pointer; }
 .conn-row { display: flex; align-items: center; gap: 8px; } .conn-row .pl { color: var(--fg); } .conn-row .help { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 
+/* Poppins ships with kcoder (vendor/, SIL Open Font License: vendor/poppins-OFL.txt), so the rounded style needs no font service */
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 400; font-display: swap; src: url("vendor/poppins-400.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 500; font-display: swap; src: url("vendor/poppins-500.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 600; font-display: swap; src: url("vendor/poppins-600.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 400; font-display: swap; src: url("vendor/poppins-400-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 500; font-display: swap; src: url("vendor/poppins-500-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Poppins"; font-style: normal; font-weight: 600; font-display: swap; src: url("vendor/poppins-600-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 /* the rounded style: Poppins for the interface (code and the terminal stay monospace), soft corners, a little more room */
 html[data-style="rounded"] { --font: "Poppins", "SF Pro Rounded", "Segoe UI Variable", system-ui, -apple-system, sans-serif; }
 html[data-style="rounded"] pre, html[data-style="rounded"] code, html[data-style="rounded"] kbd, html[data-style="rounded"] .banner, html[data-style="rounded"] .xterm, html[data-style="rounded"] .shell-box, html[data-style="rounded"] .diff, html[data-style="rounded"] .omni, html[data-style="rounded"] .composer textarea, html[data-style="rounded"] .term-composer { font-family: var(--mono); }
@@ -1085,6 +1092,10 @@ html[data-style="montserrat"] .dialog .body { line-height: 1.5; }
 /* ---- the phone layout (html[data-phone], under 640 px): one column, one session at a time, big enough to tap ---- */
 .phone-only { display: none; }
 .pane-title .back, .pane-title .full, .pane-title .more { display: none; }
+.pane .preview, .phone-filter { display: none; }
+.pane-title .archive { color: var(--fg-mute); padding: 0 3px; border-radius: 3px; line-height: 1.3; }
+.pane-title .archive:hover { color: var(--red); background: var(--bg-2); }
+html[data-phone] .pane-title .archive { display: none; }
 html[data-phone] { height: 100%; }
 html[data-phone] body { height: 100dvh; font-size: 13.5px; }
 html[data-phone] #header { gap: 6px; padding: 4px 8px; padding-top: calc(4px + env(safe-area-inset-top)); min-height: 44px; }
@@ -1170,6 +1181,38 @@ html[data-phone] .wall:not(.focus) .pane-title .chips, html[data-phone] .wall:no
 html[data-phone] .wall:not(.focus) .pane-title::after { content: '›'; position: absolute; right: 14px; top: 6px; font-size: 24px; color: var(--fg-mute); line-height: 1; }
 html[data-phone] .wall:not(.focus) .pane-status { background: transparent; border-top: none; padding: 0 12px 10px 28px; font-size: 11.5px; }
 html[data-phone] .wall:not(.focus) .pane-status > span:nth-child(-n+3) { display: none; }
+/* the list as an inbox: the status is a bar down the left edge, the row says what the session is asking, doing or last said,
+   ⋯ opens its actions, and a row dragged left is archived */
+html[data-phone] .phone-filter:not([hidden]) { display: flex; gap: 6px; padding: 8px 8px 2px; overflow-x: auto; scrollbar-width: none; flex: 0 0 auto; }
+html[data-phone] .phone-filter::-webkit-scrollbar { display: none; }
+html[data-phone] .phone-filter button { flex: 0 0 auto; min-height: 32px; padding: 3px 12px; border-radius: 16px; border: 1px solid var(--line-2); background: transparent; color: var(--fg-dim); font-size: 13px; white-space: nowrap; }
+html[data-phone] .phone-filter button b { font-weight: 600; color: var(--fg-mute); margin-left: 2px; }
+html[data-phone] .phone-filter button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
+html[data-phone] .phone-filter button.on b { color: var(--accent-text); }
+html[data-phone] .phone-filter button.needs b { color: var(--waiting); }
+html[data-phone] .wall:not(.focus) .pane { border-color: var(--line); border-left-width: 3px; border-left-color: var(--line-2); box-shadow: none; animation: none; opacity: 1; transition: transform .16s ease, opacity .16s ease; }
+html[data-phone] .wall:not(.focus) .pane.st-working { border-left-color: var(--running); }
+html[data-phone] .wall:not(.focus) .pane.st-waiting { border-left-color: var(--waiting); background: color-mix(in srgb, var(--waiting) 7%, var(--bg-2)); }
+html[data-phone] .wall:not(.focus) .pane.st-error { border-left-color: var(--red); }
+html[data-phone] .wall:not(.focus) .pane.st-done { border-left-color: var(--green); }
+html[data-phone] .wall:not(.focus) .pane.st-paused, html[data-phone] .wall:not(.focus) .pane.st-job { border-left-color: var(--yellow); }
+html[data-phone] .wall:not(.focus) .pane-title { padding: 9px 46px 2px 12px; }
+html[data-phone] .wall:not(.focus) .pane-title::after { content: none; }
+html[data-phone] .wall:not(.focus) .pane-title .name .tt { -webkit-line-clamp: 1; }
+html[data-phone] .wall:not(.focus) .pane-title .repo { display: none; }
+html[data-phone] .wall:not(.focus) .pane-title .more { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 6px; top: 5px; width: 36px; height: 34px; border-radius: 10px; font-size: 18px; line-height: 1; color: var(--fg-mute); }
+html[data-phone] .wall:not(.focus) .pane-title .more:active { background: var(--bg-3); color: var(--fg); }
+html[data-phone] .wall:not(.focus) .pane .preview:not([hidden]) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding: 2px 14px 0 27px; font-size: 12.5px; line-height: 1.4; color: var(--fg-dim); word-break: break-word; }
+html[data-phone] .wall:not(.focus) .pane .preview.ask { color: var(--waiting); }
+html[data-phone] .wall:not(.focus) .pane .preview.doing { color: var(--running); }
+html[data-phone] .wall:not(.focus) .pane-status { padding: 4px 12px 9px 27px; font-size: 11px; color: var(--fg-mute); }
+html[data-phone] .wall:not(.focus) .pane-status .spacer { display: none; }
+html[data-phone] .wall:not(.focus) .pane-status::before { content: attr(data-where); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+html[data-phone] .wall:not(.focus) .pane.swiping { transition: none; }
+html[data-phone] .wall:not(.focus) .pane.swiping::after { content: 'archive'; position: absolute; right: 12px; bottom: 8px; font-size: 12px; font-weight: 600; color: var(--fg-mute); }
+html[data-phone] .wall:not(.focus) .pane.swipe-go { border-color: var(--red); }
+html[data-phone] .wall:not(.focus) .pane.swipe-go::after { content: 'release to archive'; color: var(--red); }
+html[data-phone] .wall { overflow-x: hidden; }
 /* the open chat: a ✕ at the right of its title closes it and returns to the list */
 html[data-phone] .wall.focus .pane.focused .back { order: 100; font-size: 0; padding: 0; margin-left: 4px; min-width: 32px; min-height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--bg-2); }
 html[data-phone] .wall.focus .pane.focused .back::before { content: '✕'; font-size: 15px; color: var(--fg); }

@@ -181,7 +181,7 @@ it talks to, and when:
 | GitHub (`git`, `gh`, api.github.com) | clone, push, PRs, issues, checks, and the daily check for a kcoder update | what those commands send, as your GitHub account |
 | The phone relay | only after you pair a phone | sealed messages the relay cannot read, and push notifications |
 | Railway, Supabase, Cloudflare CLIs | only in a project that uses one, to show its deploy status | what those CLIs send, as your account there |
-| Google Fonts | only with the rounded or montserrat style chosen under Customize | a request for the font |
+| Google Fonts | only with the montserrat style chosen under Customize | a request for the font |
 | ipinfo.io, ipapi.co, ipwho.is | only with the conditions accent on and following your location | a request from your IP address, to find your city |
 | Open-Meteo | only with the conditions accent on (snow) | a latitude and longitude |
 | CoinGecko, Binance | only with the conditions accent on (bitcoin) | nothing about you |
