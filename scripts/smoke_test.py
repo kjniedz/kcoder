@@ -479,7 +479,8 @@ def main() -> int:
                     bg = snap.get("bg_tasks") or []
                     if bg and bg[0].get("status") == "running" and snap.get("status") == "idle":
                         seen = bg[0]
-                        break
+                        if seen.get("doing"):      # its first step is read on the scan after the launch
+                            break
                 check("an agent left running in the background shows with what it is doing", seen.get("description") == "Research Nevada parks"
                       and "Henderson" in (seen.get("doing") or ""), json.dumps(snap.get("bg_tasks"))[:300])
                 steps = req("bg_task", sid=sid6, task="agent1").get("steps") or []

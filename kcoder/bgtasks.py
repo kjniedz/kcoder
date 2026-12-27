@@ -219,12 +219,14 @@ class Tracker:
         if not p:
             return
         try:
-            mtime = os.path.getmtime(p)
+            st = os.stat(p)
         except OSError:
             return
-        if t.get("_mtime") == mtime:
+        mtime = st.st_mtime
+        stamp = (mtime, st.st_size)      # the size too: two writes can fall into one tick of the file clock
+        if t.get("_mtime") == stamp:
             return
-        t["_mtime"] = mtime
+        t["_mtime"] = stamp
         t["active"] = mtime
         steps = agent_steps(p, limit=1)
         if steps:
