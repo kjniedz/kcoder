@@ -1010,6 +1010,34 @@ def cmd_search(args) -> int:
     return 0
 
 
+def cmd_storage(args) -> int:
+    """What kcoder keeps on disk; --clean N deletes archived chats last used more than N days ago."""
+    from . import storage
+    with DaemonClient.connect() as client:
+        if args.clean:
+            got = client.request("storage", 60)["storage"]
+            pick = sorted((o for o in got["old"] if o["days"] <= args.clean), key=lambda o: -o["days"])
+            if not args.yes:
+                console.print(f"[yellow]this deletes the archived chats last used more than {args.clean} days ago"
+                              + (f" (about {pick[0]['chats']}, {storage.human(pick[0]['bytes'])})" if pick else "")
+                              + ": transcripts, images and job output, for good. Branches stay. Add --yes to do it.[/yellow]")
+                return 1
+            reply = client.request("storage", 600, action="clean", days=args.clean)
+            console.print(f"deleted {reply['cleaned']['chats']} chats, {storage.human(reply['cleaned']['bytes'])} freed")
+        else:
+            reply = client.request("storage", 60)
+        got = reply["storage"]
+        console.print(f"[bold]{storage.human(got['total'])}[/bold] in {escape(got['path'])}  [dim]{got['chats']} chats, {got['archived']} archived[/dim]", highlight=False)
+        for p in got["parts"]:
+            console.print(f"  {storage.human(p['bytes']):>9}  {p['label']}", highlight=False)
+        for o in got["old"]:
+            if o["chats"]:
+                console.print(f"  [dim]archived, unused for {o['days']} days: {o['chats']} chats, {storage.human(o['bytes'])}[/dim]", highlight=False)
+        keep = reply.get("keep_days") or 0
+        console.print(f"[dim]archived chats are kept {'for ever' if not keep else f'for {keep} days'} (Settings → Storage)[/dim]", highlight=False)
+    return 0
+
+
 def cmd_export(args) -> int:
     html = bool(args.html) or (args.output or "").lower().endswith((".html", ".htm"))
     with DaemonClient.connect() as client:
@@ -1659,7 +1687,7 @@ def cmd_oneshot(args, prompt_text: str) -> int:
 # entry point
 # ----------------------------------------------------------------------
 
-SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "export", "update", "uninstall", "login", "plan", "job", "start", "brief"}
+SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1701,6 +1729,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--until", help="sessions started before (YYYY-MM-DD)")
     p.add_argument("--who", choices=["me", "agent"], help="only your messages, or only kcoder's")
     p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("storage", help="what kcoder keeps on disk; --clean N deletes archived chats unused for N days")
+    p.add_argument("--clean", type=int, metavar="DAYS", help="delete archived chats last used more than this many days ago (7 or more)")
+    p.add_argument("--yes", action="store_true", help="really delete (with --clean)")
+    p.set_defaults(func=cmd_storage)
 
     p = sub.add_parser("export", help="a chat as markdown, or as a self-contained HTML page to share")
     p.add_argument("session")

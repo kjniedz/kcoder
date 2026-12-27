@@ -363,6 +363,15 @@ from the session's next turn.
   session waiting for an answer, from all sessions, in one list. Yes / no
   answer, "approve all" approves all. Sessions in error show here too, with
   details.
+- **Storage** (Settings → Storage, ⌘K → storage, `/storage`, or
+  `kcoder storage` in a terminal): how much disk kcoder uses and for what
+  (transcripts, pasted images, job output, the app window's cache, logs), and
+  the largest chats. "Clear old archived chats" deletes kcoder's copy of
+  archived chats nobody has used for 30, 90, 180 or 365 days. "Keep archived
+  chats" is "for ever" unless you pick a number of days; then kcoder clears
+  older ones by itself. A cleanup never takes a chat that is open, pinned or
+  waiting on background work, and it leaves each chat's git branch in the
+  repo. Logs are kept to their newest megabyte without asking.
 - **Stats**: pick the period at the top (today, 7, 30 or 90 days, all
   time, or any single day from the date picker, the daily table or the
   calendar) and every number on the page follows it, with today, 7-day,

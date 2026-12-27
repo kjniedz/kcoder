@@ -21,6 +21,7 @@ const SLASH = [
   ['/login', 'sign in to your Claude plan again (the link and the code, right here)'],
   ['/background', 'what every session is doing, its agents and the background jobs'],
   ['/handoffs', 'the handoff summaries written so far, to read or copy (/handoffs all for every session)'],
+  ['/storage', 'what kcoder keeps on disk, and clearing old archived chats'],
   ['/skills', 'the custom agents Claude Code can use (on / off, /reddit, /aso …)'],
 ];
 // skills with a slash alias (/reddit, /aso …) join SLASH when the list arrives; entries carry a third field so they can be replaced
@@ -2044,6 +2045,7 @@ async function slashCommand(sid, line) {
       case '/login': claudeDialog({ login: true }); return true;
       case '/background': case '/jobs': setView('background'); return true;
       case '/handoffs': handoffsDialog(arg === 'all' ? '' : sid); return true;
+      case '/storage': storageDialog(); return true;
       case '/skills': skillsDialog(); return true;
       case '/clear': await request('clear', { sid }); return true;
       case '/cd': if (arg) await request('set', { sid, cwd: arg }); return true;
@@ -2490,6 +2492,7 @@ function paletteItems() {
   const items = SHORTCUTS.filter((sc) => sc.palette && (funOn() || !/^v-(fun|mine|2048|mahjong)$/.test(sc.id))).map((sc) => [sc.palette, () => sc.run({ key: '' }), shortcutKeys(sc)]);
   items.push(
     ['brief: what every session did, what is in review', () => briefDialog()],
+    ['storage: what kcoder keeps on disk, clear old archived chats', () => storageDialog()],
     ['background: what every session is doing, its agents and the background jobs', () => setView('background')],
     ['skills: the custom agents Claude Code can use (/reddit, /aso, /tiktok …)', () => skillsDialog()],
     ['search transcripts with filters (repo, date, who)', () => searchDialog($('#search').value.trim())],
@@ -2811,6 +2814,46 @@ document.addEventListener('click', (e) => { const c = e.target.closest('.chip[da
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (!b) return; const pane = b.closest('[data-sid]'); const sid = (pane && pane.dataset.sid) || state.sid; if (sid) { e.stopPropagation(); jobDialog(sid, Number(b.dataset.job)); } }, true);
 
 // every handoff summary written so far (kcoderd scans the sessions, archived ones included): read, copy, open the session
+// Storage: where the data folder's space goes, a cleanup of old archived chats, and the
+// "keep archived chats for" setting (off unless the user turns it on).
+function fmtSize(n) { n = Number(n) || 0; return n < 1e3 ? n + ' B' : n < 1e6 ? Math.round(n / 1e3) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(n < 1e8 ? 1 : 0) + ' MB' : (n / 1e9).toFixed(2) + ' GB'; }
+async function storageDialog() {
+  let r;
+  try { r = await request('storage', {}); } catch (e) { toast(e.message, 'err'); return; }
+  const d = openDialog(`<h2>storage<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body storage" id="st-body"></div>`, 'storage');
+  const body = $('#st-body', d);
+  const KEEP = [[0, 'for ever'], [30, '30 days'], [90, '90 days'], [180, '180 days'], [365, 'a year']];
+  const draw = () => {
+    const g = r.storage, total = g.total || 1;
+    const day = (ts) => ts ? new Date(ts * 1000).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+    const old = (g.old || []).filter((o) => o.chats);
+    body.innerHTML = `<p class="help plain"><b>${fmtSize(g.total)}</b> in <code>${esc(g.path)}</code>: ${g.chats} chat${g.chats === 1 ? '' : 's'}, ${g.archived} archived.</p>
+      ${g.parts.map((p) => `<div class="row planrow strow"><span class="pl">${esc(p.label)}</span><span class="meter"><span class="fill" style="width:${Math.max(p.bytes ? 1 : 0, Math.round(100 * p.bytes / total))}%"></span></span><span class="pv">${fmtSize(p.bytes)}</span></div>`).join('')}
+      <div class="label-h">clear old archived chats</div>
+      <p class="help plain">Deletes kcoder's copy of archived chats nobody has used for a while: the transcript, its images, job output and undo points. Open, pinned and waiting chats are never taken, and each chat's git branch stays in its repo. This cannot be undone.</p>
+      <div class="row st-old">${old.length ? old.map((o) => `<button data-clean="${o.days}">older than ${o.days === 365 ? 'a year' : o.days + ' days'} <span class="dim">${o.chats} · ${fmtSize(o.bytes)}</span></button>`).join('') : '<span class="help plain">No archived chat is older than 30 days.</span>'}</div>
+      <div class="row st-keep"><span>Keep archived chats</span><select id="st-keep">${KEEP.map(([v, l]) => `<option value="${v}"${Number(r.keep_days || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}${KEEP.some(([v]) => v === Number(r.keep_days || 0)) ? '' : `<option value="${Number(r.keep_days)}" selected>${Number(r.keep_days)} days</option>`}</select></div>
+      <p class="help plain">"for ever" never deletes anything by itself. With a number of days, kcoder clears archived chats older than that a few times a day, under the same rules as above.</p>
+      <div class="label-h">largest chats</div>
+      <div class="st-list">${(g.sessions || []).filter((x) => x.bytes).slice(0, 25).map((x) => `<div class="st-chat"><span class="st-name" title="${esc(x.id)}">${esc(x.title)}</span><span class="dim">${[x.archived ? 'archived' : x.known ? 'open' : 'not in the list', x.pinned ? 'pinned' : '', day(x.last_activity)].filter(Boolean).join(' · ')}</span><span class="pv">${fmtSize(x.bytes)}</span></div>`).join('') || '<div class="empty-line">no chats yet.</div>'}</div>`;
+  };
+  draw();
+  d.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-x]')) { closeDialog(); return; }
+    const c = e.target.closest('[data-clean]'); if (!c) return;
+    const days = Number(c.dataset.clean), o = (r.storage.old || []).find((x) => x.days === days) || {};
+    if (!await confirmDialog(`Delete ${o.chats} archived chat${o.chats === 1 ? '' : 's'}?`, `Archived chats last used more than ${days} days ago: ${fmtSize(o.bytes)}. Their transcripts, images and job output are deleted for good. Git branches are kept.`)) return;
+    c.disabled = true;
+    try { r = await request('storage', { action: 'clean', days }); toast(`deleted ${r.cleaned.chats} chat${r.cleaned.chats === 1 ? '' : 's'}, ${fmtSize(r.cleaned.bytes)} freed`, 'ok'); if (state.dialog === d || body.isConnected) draw(); } catch (err) { toast(err.message, 'err'); c.disabled = false; }
+  });
+  d.addEventListener('change', async (e) => {
+    if (e.target.id !== 'st-keep') return;
+    const keep = Number(e.target.value);
+    if (keep && !await confirmDialog(`Clear archived chats older than ${keep} days, from now on?`, 'kcoder will delete them by itself, starting now and then a few times a day. Pinned chats are kept, and so are git branches. This cannot be undone.')) { e.target.value = String(r.keep_days || 0); return; }
+    try { await request('config', { storage_keep_days: keep }); r.keep_days = keep; toast(keep ? `archived chats are kept for ${keep} days` : 'archived chats are kept for ever', 'ok'); } catch (err) { toast(err.message, 'err'); e.target.value = String(r.keep_days || 0); }
+  });
+}
+
 async function handoffsDialog(sid) {
   let r;
   try { r = await request('handoffs', sid ? { sid } : {}); } catch (e) { toast(e.message, 'err'); return; }
@@ -2936,7 +2979,7 @@ async function settingsDialog() {
     <div class="label-h">keyboard</div>
     ${keysHtml()}
     <div class="label-h">kcoder</div>
-    <div class="links"><button data-x="update">Check for new commits</button><button data-x="restart">Restart kcoderd</button><button data-x="about">About</button><button class="danger" data-x="uninstall">Uninstall…</button></div>
+    <div class="links"><button data-x="update">Check for new commits</button><button data-x="restart">Restart kcoderd</button><button data-x="storage">Storage</button><button data-x="about">About</button><button class="danger" data-x="uninstall">Uninstall…</button></div>
   </div><div class="foot"><button class="primary" data-x="close">Done</button></div>`, 'settings');
   d.classList.add('settings');
   d.addEventListener('change', async (e) => {
@@ -2952,7 +2995,7 @@ async function settingsDialog() {
     const b = e.target.closest('[data-x]'); if (!b) return;
     const x = b.dataset.x; closeDialog();
     ({ claude: claudeDialog, setup: () => setupDialog(), phone: phoneDialog, notif: askNotifications,
-       update: checkUpdates, restart: restartDaemon, about: aboutDialog, uninstall: uninstallDialog, customize: customizeDialog }[x] || (() => {}))();
+       update: checkUpdates, restart: restartDaemon, storage: storageDialog, about: aboutDialog, uninstall: uninstallDialog, customize: customizeDialog }[x] || (() => {}))();
   });
 }
 

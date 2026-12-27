@@ -15,7 +15,9 @@ Hits carry the user-turn number so the app can jump to the message.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
+import threading
 import time
 
 from . import chatlog
@@ -77,21 +79,26 @@ def parse(query: str) -> dict:
     return out
 
 
-def message_hits(messages: list, terms: list, who: str | None = None, max_hits: int = 4) -> list:
-    """Messages containing every term; snippet around the first term, plus the
-    user-turn number the message belongs to (for jumping)."""
-    if not terms:
-        return []
-    hits = []
+def rows_of(messages: list) -> list:
+    """The searchable part of a transcript: (message index, user-turn number, who, text) per message."""
+    rows = []
     turn = -1
     for i, m in enumerate(messages):
         if m.get("role") == "user" and chatlog.is_user_turn(m):
             turn += 1
-            text, role = chatlog.user_text(m), "you"
+            rows.append((i, max(turn, 0), "you", chatlog.user_text(m)))
         elif m.get("role") == "assistant":
-            text, role = chatlog.assistant_text(m), "kcoder"
-        else:
-            continue
+            rows.append((i, max(turn, 0), "kcoder", chatlog.assistant_text(m)))
+    return rows
+
+
+def row_hits(rows: list, terms: list, who: str | None = None, max_hits: int = 4) -> list:
+    """Rows containing every term; snippet around the first term, plus the
+    user-turn number the message belongs to (for jumping)."""
+    if not terms:
+        return []
+    hits = []
+    for i, turn, role, text in rows:
         if who and role != who:
             continue
         low = text.lower()
@@ -101,10 +108,53 @@ def message_hits(messages: list, terms: list, who: str | None = None, max_hits: 
         start = max(0, pos - 60)
         end = min(len(text), pos + len(terms[0]) + 90)
         snippet = re.sub(r"\s+", " ", text[start:end]).strip()
-        hits.append({"index": i, "turn": max(turn, 0), "who": role, "snippet": ("…" if start else "") + snippet + ("…" if end < len(text) else "")})
+        hits.append({"index": i, "turn": turn, "who": role, "snippet": ("…" if start else "") + snippet + ("…" if end < len(text) else "")})
         if len(hits) >= max_hits:
             break
     return hits
+
+
+def message_hits(messages: list, terms: list, who: str | None = None, max_hits: int = 4) -> list:
+    return row_hits(rows_of(messages), terms, who, max_hits)
+
+
+# A search used to read and parse every chat's messages.json again (hundreds of megabytes on a
+# well-used install), for each key typed in the sidebar box. The text of a chat that is not open is
+# kept here instead and read again only when its file changes. Bounded by characters, oldest out.
+CACHE_CHARS = 64_000_000
+_cache: dict = {}          # sid -> (file signature, rows, characters)
+_cache_lock = threading.Lock()
+
+
+def _saved_rows(sid: str) -> list:
+    from .daemon import load_messages, session_dir
+    path = os.path.join(session_dir(sid), "messages.json")
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    with _cache_lock:
+        hit = _cache.get(sid)
+        if hit and sig is not None and hit[0] == sig:
+            _cache[sid] = _cache.pop(sid)          # newest last
+            return hit[1]
+    rows = rows_of(load_messages(session_dir(sid)))
+    if sig is not None:
+        with _cache_lock:
+            _cache.pop(sid, None)
+            _cache[sid] = (sig, rows, sum(len(r[3]) for r in rows))
+            total = sum(v[2] for v in _cache.values())
+            for old in list(_cache):
+                if total <= CACHE_CHARS or old == sid:
+                    break
+                total -= _cache.pop(old)[2]
+    return rows
+
+
+def forget(sid: str) -> None:
+    with _cache_lock:
+        _cache.pop(sid, None)
 
 
 def session_matches(meta: dict, f: dict) -> bool:
@@ -125,7 +175,6 @@ def session_matches(meta: dict, f: dict) -> bool:
 
 def run(manager, query: str, project: str | None = None, limit: int = 50, **filters) -> dict:
     """Search every chat (live or archived). `filters` override the query's own repo/since/until/who."""
-    from .daemon import load_messages, session_dir
     f = parse(query)
     for k in ("repo", "since", "until", "who"):
         if filters.get(k) not in (None, ""):
@@ -138,7 +187,7 @@ def run(manager, query: str, project: str | None = None, limit: int = 50, **filt
     results = []
     if not f["terms"] and not any(f.get(k) for k in ("repo", "since", "until")):
         return {"results": [], "filters": f}
-    for m in manager.chats.values():
+    for m in list(manager.chats.values()):
         if m.get("deleted"):
             continue
         if project and (m.get("project") or {}).get("id") != project:
@@ -147,8 +196,9 @@ def run(manager, query: str, project: str | None = None, limit: int = 50, **filt
             continue
         sid = m["id"]
         session = manager.sessions.get(sid)
-        messages = session.engine.messages if session else load_messages(session_dir(sid))
-        hits = message_hits(messages, f["terms"], f.get("who")) if f["terms"] else []
+        hits = []
+        if f["terms"]:
+            hits = row_hits(rows_of(session.engine.messages) if session else _saved_rows(sid), f["terms"], f.get("who"))
         title_hit = bool(f["terms"]) and all(t in (m.get("title") or m.get("name") or "").lower() for t in f["terms"])
         if hits or title_hit or not f["terms"]:
             results.append({**manager.chat_summary(m), "hits": hits})

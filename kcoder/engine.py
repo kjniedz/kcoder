@@ -43,9 +43,7 @@ import threading
 import time
 import uuid
 
-import anthropic
-import openai
-
+from .lazylibs import anthropic, openai
 from . import projects, routing, rules as repo_rules
 from .providers import ModelUnavailable, NotOnPlan, PlanLimitReached, ProviderOutage
 from .tools import DANGEROUS_TOOLS, DRY_RUN_NOTE, READ_ONLY_TOOLS, describe_tool_call, dry_run_allowed, execute_tool
@@ -54,8 +52,13 @@ from .tools import DANGEROUS_TOOLS, DRY_RUN_NOTE, READ_ONLY_TOOLS, describe_tool
 FALLBACK_STICKY_SECONDS = 600
 # test hook: comma-separated provider ids that must fail as if rate limited
 _SIMULATED_OUTAGE = {p for p in os.environ.get("KCODER_SIMULATE_OUTAGE", "").split(",") if p}
-_FALLBACK_ERRORS = (anthropic.RateLimitError, openai.RateLimitError, anthropic.APIConnectionError, openai.APIConnectionError,
-                    anthropic.InternalServerError, openai.InternalServerError, ProviderOutage)
+
+
+def _fallback_errors() -> tuple:
+    """The errors that send a call to the fallback provider (looked up per use: the libraries load lazily)."""
+    return (anthropic.RateLimitError, openai.RateLimitError, anthropic.APIConnectionError, openai.APIConnectionError,
+            anthropic.InternalServerError, openai.InternalServerError, ProviderOutage)
+
 
 SYSTEM_PROMPT = """\
 You are kcoder, a terminal coding agent developed by Kyle Niedzwiecki.
@@ -682,7 +685,7 @@ class Engine:
             self._current = (prov, backend, mdl)
             try:
                 self._run_with_retries(turn_start, prov, backend, mdl)
-            except _FALLBACK_ERRORS as exc:
+            except _fallback_errors() as exc:
                 reason = _retryable(exc) or str(exc)
                 if i == len(candidates) - 1:
                     raise

@@ -908,6 +908,14 @@ def main() -> int:
                         if "report back #2" in got:
                             break
                     check("reports written back to back all reach the chat", '"report back"' in got and "report back #2" in got, got[-300:])
+                    st = req("storage")
+                    parts = {p["key"]: p["bytes"] for p in (st.get("storage") or {}).get("parts") or []}
+                    sr = req("search", q="heliotrope")
+                    sr2 = req("search", q="heliotrope")
+                    check("the storage request says where the space goes, and a repeated search answers the same from memory",
+                          parts.get("chat", 0) > 0 and st.get("keep_days") == 0 and "error" in req("storage", action="clean", days=1)
+                          and len(sr.get("results") or []) >= 1 and [x["id"] for x in sr["results"]] == [x["id"] for x in sr2.get("results") or []],
+                          json.dumps(st)[:300] + json.dumps(sr)[:200])
                     mode()
             except Exception as exc:  # noqa: BLE001
                 check("stopping a turn leaves the session's background work running", False, f"{type(exc).__name__}: {exc}")
@@ -958,6 +966,34 @@ def main() -> int:
         check("a session named with dots cannot reach outside its worktree folder; a backslash address is refused",
               nv.get("slugs") == ["session", "session", "a.b", "fix-bug"] and nv.get("bad") is None and nv.get("allowed") is False
               and nv.get("ok") == "http://localhost:3000/a%20b" and nv.get("ren") == ["new.py", "src/b/f.py"], (nm.stdout + nm.stderr)[-400:])
+        # start-up does not load the API client libraries; a cleanup takes only old, archived, unpinned chats; a long log is cut to its end
+        hk = subprocess.run([sys.executable, "-c", "import json, os, sys, time\n"
+                             "import kcoder.daemon\n"
+                             "from kcoder import storage, lazylibs\n"
+                             "out = {'libs': [m for m in ('anthropic', 'openai') if m in sys.modules]}\n"
+                             "try:\n    raise KeyError('x')\nexcept lazylibs.anthropic.APIError:\n    out['caught'] = True\nexcept KeyError:\n    out['caught'] = False\n"
+                             "out['libs2'] = [m for m in ('anthropic', 'openai') if m in sys.modules]\n"
+                             "out['real'] = lazylibs.anthropic.Anthropic.__module__.startswith('anthropic') and lazylibs.anthropic.APIError.__module__.startswith('anthropic')\n"
+                             "now = time.time(); old = now - 100 * 86400\n"
+                             "chats = {'a': {'archived': True, 'last_activity': old}, 'b': {'archived': True, 'pinned': True, 'last_activity': old},\n"
+                             "         'c': {'archived': False, 'last_activity': old}, 'd': {'archived': True, 'last_activity': now - 86400},\n"
+                             "         'e': {'archived': True, 'last_activity': old, 'handed_off_to': 'live'}, 'live': {'archived': True, 'last_activity': old}}\n"
+                             "out['old'] = storage.old_chats(chats, {'live'}, 90)\n"
+                             "p = sys.argv[1]\n"
+                             "open(p, 'wb').write(b''.join(b'line %d\\n' % i for i in range(700000)))\n"
+                             "f = open(p, 'ab'); out['cut'] = storage.trim_log(p); f.write(b'appended\\n'); f.close()\n"
+                             "d = open(p, 'rb').read(); out['size'] = len(d); out['tail'] = d.endswith(b'line 699999\\nappended\\n'); out['again'] = storage.trim_log(p)\n"
+                             "print(json.dumps(out))\n", os.path.join(tmp, "trim.log")],
+                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        try:
+            hv = json.loads(hk.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            hv = {}
+        check("kcoderd starts without loading the API client libraries, which still load on first use",
+              hv.get("libs") == [] and hv.get("caught") is False and hv.get("libs2") == [] and hv.get("real") is True, (hk.stdout + hk.stderr)[-400:])
+        check("a cleanup takes only old, archived, unpinned chats; a long log is cut to its newest part while still being appended to",
+              hv.get("old") == ["a"] and hv.get("cut") is True and hv.get("again") is False and hv.get("tail") is True and 900_000 < hv.get("size", 0) < 1_200_000,
+              (hk.stdout + hk.stderr)[-400:])
         # the weekly meter and the quota shift go by the Claude account
         qa = subprocess.run([sys.executable, "-c", "import json, time; from kcoder import quota, providers, accounts\n"
                              "providers.claude_auth = lambda refresh=False, account=None: {'email': (account or 'default') + '@example.com'}\n"

@@ -51,6 +51,7 @@ DEFAULTS = {
     "fallback": {"enabled": True, "order": []},  # next provider on rate limit / outage; never from the Claude plan to a paid API
     "preview_idle_minutes": 20,   # stop a session's dev server after this long idle
     "pr_screenshots": True,       # attach desktop + mobile screenshots to PRs of web projects
+    "storage_keep_days": 0,       # delete archived chats last used more than this many days ago (0 = keep them for ever)
     "ci_autofix": True,           # a red check on a session's PR sends the failing log to that session to fix (the push lands in review)
     "default_trust": "write",  # auto | write | read | none | dry - what new sessions run without asking (dry = plan only); auto never asks
     "projects_dir": "~/kcoder-projects",   # where GitHub repos are cloned

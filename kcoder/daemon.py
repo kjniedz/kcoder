@@ -57,6 +57,7 @@ from . import preview as previewmod
 from . import phone as phonemod
 from . import awake as awakemod
 from . import bgtasks as bgmod
+from . import storage as storagemod
 from . import browser as browsermod
 from . import schedules as schedmod
 from . import secrets as secretsmod
@@ -311,6 +312,8 @@ class Manager:
         self.loop = loop
         self.sessions: dict[str, Session] = {}   # active (engine loaded)
         self.chats: dict[str, dict] = {}         # every chat's meta, incl. archived
+        self._held_names: set = set()            # names of sessions being created (create_async)
+        self._archiving: set = set()             # chats whose worktree is being freed right now (archive_async)
         self.clients: set[Client] = set()
         self._cond_wake = asyncio.Event()   # set by a conditions settings change; the loop refreshes at once
         self._cond_at = 0.0
@@ -964,29 +967,27 @@ class Manager:
 
     def create(self, *, cwd: str, provider: str, model: str | None, name: str | None,
                trust: str = "read", worktree: bool | None = None, title: str | None = None,
-               start: str | None = None, account: str | None = None) -> Session:
+               start: str | None = None, account: str | None = None, _prep: dict | None = None) -> Session:
         """`worktree` None means the default: a worktree whenever the folder
         is a git repo (config `worktrees`). `start` is the branch/commit the
-        session branch begins from (forks pass the parent's branch)."""
+        session branch begins from (forks pass the parent's branch).
+        `_prep` is create_async's: the name it reserved and the git work it already did."""
         cwd = os.path.abspath(os.path.expanduser(cwd))
         if not os.path.isdir(cwd):
             raise ValueError(f"no such directory: {cwd}")
         sid = uuid.uuid4().hex[:8]
-        base = name or os.path.basename(cwd.rstrip("/")) or "session"
-        name = self._unique_name(base)
+        if _prep is None:
+            name = self._unique_name(name or os.path.basename(cwd.rstrip("/")) or "session")
+            _prep = self._prepare(cwd, name, worktree, start)
         now = time.time()
-        root = projects.project_root(cwd)
-        is_git = projects.git_toplevel(root) == root
-        if worktree is None:
-            worktree = bool(self.cfg.get("worktrees", True)) and is_git
-        worktree = bool(worktree) and is_git
+        root = _prep["root"]
         wt_note = None
         meta = {
             "id": sid,
             "name": name,
             "title": title or "",
             "cwd": cwd,
-            "project": projects.project_info(root),
+            "project": _prep["project"],
             "provider": provider,
             "model": model or routing.default_model(PROVIDERS[provider], self.cfg),
             "trust": trust if trust in TRUST_LEVELS else "read",
@@ -999,15 +1000,14 @@ class Manager:
             "usage": {"input": 0, "output": 0, "cost": 0.0, "calls": 0, "turns": 0},
             "queue": [],
         }
-        if worktree:
-            try:
-                info = wt.create_worktree(root, name, start)
-                meta["worktree"] = info
-                meta["cwd"] = info["path"]
-                self._install_hooks({**meta, "id": sid})
-            except wt.GitError as exc:
-                wt_note = f"no worktree for this session ({exc}); working directly in {cwd}"
-                log.warning("session %s: %s", name, wt_note)
+        if _prep.get("worktree"):
+            info = _prep["worktree"]
+            meta["worktree"] = info
+            meta["cwd"] = info["path"]
+            self._install_hooks({**meta, "id": sid})
+        elif _prep.get("error"):
+            wt_note = f"no worktree for this session ({_prep['error']}); working directly in {cwd}"
+            log.warning("session %s: %s", name, wt_note)
         session = self._build_session(meta, [])
         session.save_meta()
         session.save_messages()
@@ -1019,8 +1019,37 @@ class Manager:
         self.broadcast_chats()
         return session
 
+    def _prepare(self, cwd: str, name: str, worktree: bool | None, start: str | None) -> dict:
+        """The git part of creating a session: which repo the folder is in, and its worktree.
+        Touches nothing of the manager's, so create_async runs it on a worker thread."""
+        root = projects.project_root(cwd)
+        is_git = projects.git_toplevel(root) == root
+        want = (bool(self.cfg.get("worktrees", True)) if worktree is None else bool(worktree)) and is_git
+        out = {"root": root, "project": projects.project_info(root), "worktree": None, "error": None}
+        if want:
+            try:
+                out["worktree"] = wt.create_worktree(root, name, start)
+            except wt.GitError as exc:
+                out["error"] = str(exc)
+        return out
+
+    async def create_async(self, **kw) -> Session:
+        """create() for a request: adding a worktree to a large repo takes seconds, and done on the
+        event loop it froze every window, approval and phone for that long. The name is held while
+        the git work runs on a worker thread, so two sessions started together cannot share it."""
+        cwd = os.path.abspath(os.path.expanduser(kw["cwd"]))
+        if not os.path.isdir(cwd):
+            raise ValueError(f"no such directory: {cwd}")
+        name = self._unique_name(kw.get("name") or os.path.basename(cwd.rstrip("/")) or "session")
+        self._held_names.add(name)
+        try:
+            prep = await asyncio.get_running_loop().run_in_executor(None, self._prepare, cwd, name, kw.get("worktree"), kw.get("start"))
+            return self.create(**{**kw, "name": name}, _prep=prep)
+        finally:
+            self._held_names.discard(name)
+
     def _unique_name(self, base: str) -> str:
-        taken = {m.get("name") for m in self.chats.values()}
+        taken = {m.get("name") for m in self.chats.values()} | self._held_names
         if base not in taken:
             return base
         n = 2
@@ -1054,6 +1083,8 @@ class Manager:
         meta = self.chats[sid]
         if sid in self.sessions:
             return self.sessions[sid]
+        if sid in self._archiving:
+            raise ValueError("this chat is being archived; try again in a moment")
         sdir = session_dir(sid)
         messages = load_messages(sdir)
         meta = dict(meta)
@@ -1094,6 +1125,31 @@ class Manager:
         archived at once: that work lives in the session (its claude process, its worktree), so the
         session is marked and archives itself when the work is done (_bgtasks_loop). Archiving it a
         second time, `force`, or deleting, stops the work. Returns how many things it waits for."""
+        waiting, meta = self._archive_begin(sid, delete, force)
+        if meta is not None:
+            self._archive_git(sid, meta, delete)
+            self._archive_end(sid, meta, delete)
+        return waiting
+
+    async def archive_async(self, sid: str, delete: bool = False, force: bool = False) -> int:
+        """archive() for a request: freeing the worktree (a checkpoint commit of whatever is
+        uncommitted, then removing the checkout) and deleting a chat's files run on a worker thread,
+        not on the event loop. The chat cannot be opened again until that is done."""
+        waiting, meta = self._archive_begin(sid, delete, force)
+        if meta is not None:
+            self._archiving.add(sid)
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, self._archive_git, sid, meta, delete)
+            finally:
+                self._archiving.discard(sid)
+                self._archive_end(sid, meta, delete)
+        return waiting
+
+    def _archive_begin(self, sid: str, delete: bool, force: bool) -> tuple:
+        """Stop and close the session. (how many things it now waits for, None) when it archives
+        itself later; (0, its meta) when the caller goes on with _archive_git and _archive_end."""
+        if sid in self._archiving:
+            raise ValueError("this chat is being archived; try again in a moment")
         session = self.sessions.get(sid)
         meta = self.chats.get(sid)
         if session is not None and not delete and not force and not session.meta.get("archive_when_done"):
@@ -1105,7 +1161,7 @@ class Manager:
                                        "text": f"{n} thing{'' if n == 1 else 's'} still running in the background: this session archives itself when "
                                                f"{'it finishes' if n == 1 else 'they finish'}. Archive it again to stop that work and archive now."})
                 self.broadcast_sessions()
-                return n
+                return n, None
         if session is not None:
             session.meta.pop("archive_when_done", None)
             for job in session.jobs.values():      # its jobs end with it (their folder may be about to go)
@@ -1130,36 +1186,76 @@ class Manager:
             del self.sessions[sid]
         if meta is None:
             raise KeyError(f"no session {sid!r}")
+        meta = dict(meta)
         meta["archived"] = True
         meta["status"] = "archived"
+        if delete:
+            meta["deleted"] = True
+            self.chats.pop(sid, None)
+        else:
+            self.chats[sid] = meta
+        return 0, meta
+
+    def _archive_git(self, sid: str, meta: dict, delete: bool) -> None:
+        """The slow part, safe on a worker thread: free the checkout, or remove everything."""
         wt_info = meta.get("worktree")
-        if wt_info and not delete:
+        if delete:
+            self._remove_chat_files(sid, wt_info, True)
+        elif wt_info:
             # free the checkout; the branch (with a checkpoint of any
             # uncommitted work) stays and comes back on resume
             try:
                 meta["worktree"] = wt.detach_worktree(wt_info)
             except Exception as exc:  # noqa: BLE001
                 log.warning("worktree for %s left in place: %s", sid, exc)
-        if delete:
-            meta["deleted"] = True
-            if wt_info:
-                try:
-                    checkpoints.remove_all(wt_info.get("path") if os.path.isdir(wt_info.get("path") or "") else wt_info.get("root"), sid)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("checkpoint cleanup failed: %s", exc)
-                try:
-                    wt.remove_worktree(wt_info, delete_branch=True)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("worktree cleanup failed: %s", exc)
-            shutil.rmtree(session_dir(sid), ignore_errors=True)
-            self.chats.pop(sid, None)
-        else:
+
+    def _archive_end(self, sid: str, meta: dict, delete: bool) -> None:
+        if not delete:
             _atomic_write(os.path.join(session_dir(sid), "meta.json"), json.dumps(meta, indent=2))
             self.chats[sid] = meta
         self.broadcast_sessions()
         self.broadcast_chats()
         self.loop.create_task(self.schedule_tasks())
-        return 0
+
+    def _remove_chat_files(self, sid: str, wt_info: dict | None, delete_branch: bool) -> int:
+        """Everything kcoder keeps for a chat: its undo points, its worktree (and branch, when asked)
+        and its folder. Returns the bytes its folder took."""
+        size = storagemod._tree_size(session_dir(sid))
+        if wt_info:
+            try:
+                checkpoints.remove_all(wt_info.get("path") if os.path.isdir(wt_info.get("path") or "") else wt_info.get("root"), sid)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("checkpoint cleanup failed: %s", exc)
+            if delete_branch:
+                try:
+                    wt.remove_worktree(wt_info, delete_branch=True)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("worktree cleanup failed: %s", exc)
+        shutil.rmtree(session_dir(sid), ignore_errors=True)
+        _handoff_cache.pop(sid, None)
+        searchmod.forget(sid)
+        return size
+
+    async def purge(self, sids: list) -> dict:
+        """A storage cleanup: delete these archived chats. Unlike the delete button it keeps each
+        chat's branch in the repo, and it skips a chat that was opened, pinned or un-archived since
+        it was picked, or whose worktree folder is still there (it may hold work that was never
+        committed). The slow part runs off the event loop, one chat at a time."""
+        loop = asyncio.get_running_loop()
+        done = freed = 0
+        for sid in sids:
+            meta = self.chats.get(sid)
+            if meta is None or sid in self.sessions or not meta.get("archived") or meta.get("pinned"):
+                continue
+            wt_info = meta.get("worktree")
+            if wt_info and os.path.isdir(wt_info.get("path") or ""):
+                continue
+            self.chats.pop(sid, None)
+            freed += await loop.run_in_executor(None, self._remove_chat_files, sid, wt_info, False)
+            done += 1
+        if done:
+            self.broadcast_chats()
+        return {"chats": done, "bytes": freed}
 
     def archive_done(self) -> None:
         """Sessions archived while work ran in the background: archive the ones whose work is done
@@ -1999,6 +2095,18 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             acct = accountsmod.normalize(str(req["claude_account"] or ""))
             manager.cfg["claude_account"] = acct
             config.save({"claude_account": acct})
+        if "storage_keep_days" in req:
+            try:
+                keep = int(float(req["storage_keep_days"] or 0))
+            except (TypeError, ValueError):
+                raise RequestError("days must be a number")
+            if keep and keep < 7:
+                raise RequestError("keep archived chats for at least 7 days (0 keeps them for ever)")
+            manager.cfg["storage_keep_days"] = keep
+            config.save({"storage_keep_days": keep})
+            if keep:      # the first cleanup now, not at the next six-hourly pass
+                task = asyncio.create_task(manager.purge(storagemod.old_chats(dict(manager.chats), set(manager.sessions), keep)))
+                manager._purging = task      # held so the task is not collected mid-run
         if "ci_autofix" in req:
             manager.cfg["ci_autofix"] = bool(req["ci_autofix"])
             config.save({"ci_autofix": bool(req["ci_autofix"])})
@@ -2358,7 +2466,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 sess = cands[0] if cands else None
             if sess is None:
                 prov = auth.default_provider()
-                sess = manager.create(cwd=root, provider=prov, model=None, name=None, trust=manager.cfg.get("default_trust") or "write", worktree=None,
+                sess = await manager.create_async(cwd=root, provider=prov, model=None, name=None, trust=manager.cfg.get("default_trust") or "write", worktree=None,
                                       title=f"deploy failed: {tgt['name']}")
             text = (f"The {tgt['provider']} deploy of `{tgt['name']}` is {tgt['status'].get('state')}.\n\n{report}\n\n"
                     "Find the cause in this repo, fix it, run the relevant checks or build locally, and commit. Do not deploy from here: "
@@ -2438,6 +2546,23 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         return {"chats": manager.history(req.get("project"), not req.get("active_only"), int(req.get("limit") or 200)),
                 "projects": manager.project_list()}
 
+    if t == "storage":
+        cleaned = None
+        if (req.get("action") or "get") == "clean":
+            try:
+                days = float(req.get("days") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            if days < 7:
+                raise RequestError("a cleanup takes archived chats last used at least 7 days ago")
+            cleaned = await manager.purge(storagemod.old_chats(dict(manager.chats), set(manager.sessions), days))
+            log.info("storage: removed %d archived chats older than %d days (%s)", cleaned["chats"], days, storagemod.human(cleaned["bytes"]))
+        got = await asyncio.get_running_loop().run_in_executor(None, storagemod.measure, dict(manager.chats), set(manager.sessions))
+        out = {"storage": got, "keep_days": int(manager.cfg.get("storage_keep_days") or 0)}
+        if cleaned is not None:
+            out["cleaned"] = cleaned
+        return out
+
     if t == "search":
         return await asyncio.get_running_loop().run_in_executor(
             None, lambda: searchmod.run(manager, req.get("q") or "", req.get("project"), int(req.get("limit") or 50),
@@ -2482,7 +2607,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             if manager.cfg.get("auto_publish", False) and shutil.which("gh") and projects.git_toplevel(root) and not repos.github_spec(root):
                 publish_root = root
         try:
-            session = manager.create(
+            session = await manager.create_async(
                 cwd=cwd,
                 provider=provider,
                 model=req.get("model"),
@@ -2522,12 +2647,16 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             client.all = True
             return {"sessions": [s.snapshot() for s in manager.sessions.values()], "stats": manager.stats()}
         session = _session(manager, sid)
-        client.subs.add(session.id)
         replay = int(req.get("replay", 0) or 0)
         if replay < 0:
-            events = session.all_events()
+            # the whole log, read and parsed on a worker thread (tens of megabytes for a long chat),
+            # then whatever was recorded while that ran, so nothing falls between the file and the stream
+            events = await asyncio.get_running_loop().run_in_executor(None, session.all_events)
+            last = max((int(e.get("seq") or 0) for e in events[-50:]), default=0)
+            events += [e for e in list(session.events) if int(e.get("seq") or 0) > last]
         else:
             events = list(session.events)[-replay:] if replay else []
+        client.subs.add(session.id)
         return {"session": session.snapshot(), "events": events}
 
     if t == "detach":
@@ -2744,7 +2873,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 raise RequestError("empty name")
             return {"session": manager.update_chat_meta(sid, name=name)}
         if t in ("archive", "close"):
-            return {"waiting": manager.archive(sid, force=bool(req.get("force")))}
+            return {"waiting": await manager.archive_async(sid, force=bool(req.get("force")))}
         if t == "unarchive":
             live = manager.sessions.get(sid)
             if live is not None and live.meta.pop("archive_when_done", None):     # undo of an archive that was still waiting
@@ -2753,7 +2882,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 manager.broadcast_sessions()
             return {"session": manager.resume(sid).snapshot()}
         if t == "delete":
-            manager.archive(sid, delete=True)
+            await manager.archive_async(sid, delete=True)
             return {}
 
     if t == "resume":
@@ -3104,7 +3233,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 wt.checkpoint(parent_wt["path"], f"kcoder: checkpoint before forking {parent_wt['branch']}")
             except Exception as exc:  # noqa: BLE001
                 log.warning("fork: parent checkpoint skipped: %s", exc)
-        new = manager.create(
+        new = await manager.create_async(
             cwd=parent_wt["root"] if parent_wt else engine.cwd, provider=session.meta["provider"], model=engine.model,
             name=f"{session.meta['name']}-fork", trust=engine.trust,
             title=f"{session.meta.get('title') or session.meta['name']} (fork)",
@@ -3857,7 +3986,7 @@ async def _handle(ws, manager: Manager, token: str) -> None:
 # request types answered beside the connection, and the group whose members wait for each other per session
 _SLOW_REQUESTS = {"repos": "repos", "recap": "recap", "brief": "brief", "clone": "clone", "preview": "preview", "deploys": "deploys",
                   "pull": "git", "merge": "git", "pr": "git", "job_wait": "job_wait", "review_wait": "review_wait",
-                  "search": "search", "browser": "browser", "wrapped": "stats", "stats_full": "stats", "handoffs": "handoffs", "export": "export"}
+                  "search": "search", "storage": "storage", "browser": "browser", "wrapped": "stats", "stats_full": "stats", "handoffs": "handoffs", "export": "export"}
 
 
 async def _answer(manager, client, ws, req: dict, lock=None) -> None:
@@ -4033,9 +4162,10 @@ async def _serve(host: str, port: int) -> None:
         cond = asyncio.create_task(_conditions_loop(manager))
         awk = asyncio.create_task(_awake_loop(manager))
         bgt = asyncio.create_task(_bgtasks_loop(manager))
+        hk = asyncio.create_task(_kept("housekeeping", _housekeeping_loop, manager))
         await stop.wait()
         log.info("shutting down")
-        for task in (updates, prs, sched, pv, dp, cond, awk, bgt):
+        for task in (updates, prs, sched, pv, dp, cond, awk, bgt, hk):
             task.cancel()
         manager.shutdown()
         server.close()
@@ -4220,6 +4350,31 @@ def _bgtasks_scan(manager: Manager) -> bool:
     return changed
 
 
+HOUSEKEEPING_SECONDS = 6 * 3600
+
+
+async def _housekeeping_loop(manager: Manager) -> None:
+    """A minute after start and every six hours: cut the logs back to their newest part, and, when
+    the user set "keep archived chats for N days" (off by default), delete the archived chats older
+    than that (storage.py says which ones are never taken)."""
+    loop = asyncio.get_running_loop()
+    wait = float(os.environ.get("KCODER_HOUSEKEEPING_DELAY") or 60)
+    while not manager.stop.is_set():
+        try:
+            await asyncio.wait_for(manager.stop.wait(), timeout=wait)
+            return
+        except asyncio.TimeoutError:
+            pass
+        wait = HOUSEKEEPING_SECONDS
+        for path in (paths.DAEMON_LOG_PATH, paths.UPDATE_LOG_PATH, os.path.join(paths.DATA_DIR, "app.log")):
+            await loop.run_in_executor(None, storagemod.trim_log, path)
+        keep = int(manager.cfg.get("storage_keep_days") or 0)
+        if keep >= 7:
+            done = await manager.purge(storagemod.old_chats(dict(manager.chats), set(manager.sessions), keep))
+            if done["chats"]:
+                log.info("storage: removed %d archived chats older than %d days (%s)", done["chats"], keep, storagemod.human(done["bytes"]))
+
+
 async def _bgtasks_loop(manager: Manager) -> None:
     """Every 3 seconds: read what Claude Code wrote about the agents and commands it left running in
     the background (bgtasks.py), so the background tab lists them and a session stays yellow while they
@@ -4333,10 +4488,16 @@ def main(argv: list | None = None) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         filename=args.log_file,
     )
+    # one "connection open" per window, page load and health check told nobody anything
+    logging.getLogger("websockets.server").setLevel(logging.WARNING)
+    storagemod.trim_log(paths.DAEMON_LOG_PATH)
     running = already_running()
     if running:
+        # Exit 0: the login item restarts kcoderd after any other exit, so with a daemon the app had
+        # started already running, launchd started a second one every ten seconds for as long as the
+        # first lived, each adding this line to the log.
         print(f"kcoderd is already running (pid {running['pid']}, port {running['port']})", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(0)
     asyncio.run(_serve(args.host, args.port))
 
 

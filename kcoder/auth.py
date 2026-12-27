@@ -20,9 +20,7 @@ import subprocess
 import sys
 import webbrowser
 
-import anthropic
-import openai
-
+from .lazylibs import anthropic, openai
 from . import ui
 from .paths import CONFIG_DIR, CREDENTIALS_PATH
 from .providers import PROVIDERS, Provider, make_backend

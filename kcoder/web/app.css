@@ -1317,3 +1317,15 @@ html[data-phone] .wf-title { flex-basis: 100%; padding-left: 22px; }
 html[data-phone] .wf-body { padding-left: 4px; }
 html[data-phone] .wf-took { order: 1; margin-left: auto; }
 html[data-phone] .wf-title { order: 2; }
+
+.storage { max-height: 76vh; overflow: auto; }
+.storage .strow { display: grid; grid-template-columns: 190px 1fr 70px; gap: 10px; align-items: center; margin: 4px 0; }
+.storage .strow .meter { width: 100%; }
+.storage .st-keep { gap: 10px; align-items: center; margin-top: 10px; }
+.storage .st-keep select { width: auto; }
+.storage .st-old { flex-wrap: wrap; gap: 6px; }
+.storage .st-list { display: flex; flex-direction: column; }
+.storage .st-chat { display: grid; grid-template-columns: 1fr auto 70px; gap: 10px; font-size: 12px; padding: 3px 0; border-top: 1px solid var(--line); }
+.storage .st-chat .st-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storage .st-chat .pv { text-align: right; font-variant-numeric: tabular-nums; }
+html[data-phone] .storage .strow { display: grid; grid-template-columns: 120px 1fr 62px; }

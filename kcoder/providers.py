@@ -33,9 +33,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-import anthropic
-import openai
-
+from .lazylibs import anthropic, openai
 from . import compat
 from .tools import TOOLS
 

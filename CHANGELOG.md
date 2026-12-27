@@ -5,6 +5,20 @@ is in `git log`.
 
 ## Unreleased
 
+- Storage: Settings → Storage (or `kcoder storage`) shows what kcoder keeps
+  on disk and clears archived chats nobody has used for a while. "Keep
+  archived chats for N days" does it automatically; it is off unless you turn
+  it on. Git branches are always kept.
+- kcoder and every `kcoder` command start faster: the API client libraries
+  load only when a session uses them (about 0.75 s down to 0.1 s here).
+- Search across chats answers at once after the first search. It used to
+  read every transcript again for each key typed.
+- Starting a session in a large repo, archiving one, and opening a very long
+  chat no longer freeze the other windows and the phone while git works.
+- The daemon log stays small: old lines are dropped past 5 MB, and the
+  "connection open" lines are gone. With the login item installed while the
+  app had already started kcoderd, macOS started a second kcoderd every ten
+  seconds; that no longer happens.
 - Background jobs (`kcoder job run`) keep running through a kcoder restart or
   update, and a job that ended meanwhile still sends its result to the
   session. They used to be marked lost.
