@@ -824,6 +824,7 @@ class Engine:
         hooks.cwd = self.cwd
         hooks.trust = self.trust
         hooks.sid = getattr(self, "sid", None)
+        hooks.extra_dirs = getattr(self, "extra_dirs", None)
         hooks.session_env = self.session_env
         temp = list(self.messages) + [{"role": "user", "content": COMPACT_PROMPT}]
         model = self.turn_model or (routing.model_for(self.provider, "large") if self.model == routing.AUTO else self.model)

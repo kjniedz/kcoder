@@ -160,8 +160,8 @@ Everything else is in `docs/`:
   accent, both off until you turn them on).
 - [Working safely](docs/safety.md): trust levels, review, checkpoints,
   secrets, plan-only billing, more than one Claude account.
-- [Automation](docs/automation.md): model routing, previews, scheduled
-  tasks, the phone.
+- [Automation](docs/automation.md): businesses and the today screen, model
+  routing, previews, scheduled tasks, the phone.
 - [The terminal client](docs/terminal.md) and the other AI providers.
 - [Updates, uninstall, troubleshooting](docs/troubleshooting.md).
 - [For developers](docs/developing.md).

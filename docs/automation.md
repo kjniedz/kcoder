@@ -8,6 +8,25 @@ Part of the [kcoder guide](../README.md#the-guide).
   (changes, open PRs with their checks), plus your plan usage. Every item
   opens the session. Any time: ⌘K → brief, or `kcoder brief` (`--since 72`
   for three days); **copy** gives it as markdown.
+- **Businesses and the today screen**: a business is the project folders it
+  lives in, a notes folder, and routines that report on it. Set one up from
+  ⌘K → business: name it, tick its folders, and kcoder makes a notes folder
+  with an `about.md` for you to fill in (goals, prices, who does what). A
+  **today** tab then appears with four lists: what needs you (approvals,
+  questions, reviews, errors and unread reports), the reports, the routines,
+  and the projects with their commits this week and uncommitted work.
+  Three routines come with a new business: a **morning brief** every day at
+  08:00, a **weekly review** on Monday at 09:00 and **loose ends** on Friday
+  at 15:00. When one is due kcoder gathers the facts itself (commits,
+  uncommitted files, open pull requests, what waits on you), and a
+  read-only session in the notes folder writes the report from them and
+  from your notes. The report lands in the today screen and the inbox, as a
+  notification on the Mac and the phone, and as a file in the notes folder's
+  `reports/`. A routine never changes, sends or publishes anything: it
+  drafts, you decide. Each run is one turn on your Claude plan; change the
+  time or the question, pause a routine or run it now from the today
+  screen. The Mac has to be awake for a routine to run; one that was missed
+  runs once when kcoder is next up.
 - **Auto-fix on CI failure**: kcoder polls the checks of every open PR a
   session opened. When one goes red, it fetches the failing job's log
   (`gh run view --log-failed`) and sends it to that session with "fix the

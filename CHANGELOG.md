@@ -5,6 +5,14 @@ is in `git log`.
 
 ## Unreleased
 
+- Businesses: group the project folders a business lives in, give it a
+  notes folder, and kcoder reports on it. A new **today** tab (there once
+  you set up a business: ⌘K → business) shows what needs you, the reports,
+  the routines and the projects. Three routines come with a business: a
+  morning brief every day, a weekly review on Monday and loose ends on
+  Friday. kcoder gathers the facts, a read-only session writes the report,
+  and the report waits in the today screen and the inbox, and is saved in
+  the notes folder. Routines never change or publish anything.
 - kcoder has a home: [kcoder.app](https://kcoder.app), with the guide, this
   changelog, a privacy page and the installers. The one-line installs are
   now `curl -fsSL https://kcoder.app/install.sh | bash` and

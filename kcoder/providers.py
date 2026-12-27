@@ -1264,6 +1264,9 @@ class ClaudeCodeBackend:
             updir = os.path.join(paths.SESSIONS_DIR, str(hooks.sid), "uploads")
             if os.path.isdir(updir):       # files attached to a message live outside the project: let Claude read them
                 args += ["--add-dir", updir]
+        for extra in getattr(hooks, "extra_dirs", None) or []:      # a business routine reads its project folders from the notes folder
+            if os.path.isdir(extra):
+                args += ["--add-dir", extra]
         if system:
             args += ["--append-system-prompt", system]
         settings = _claude_settings(getattr(hooks, "sid", None))

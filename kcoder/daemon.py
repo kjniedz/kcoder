@@ -61,6 +61,7 @@ from . import storage as storagemod
 from . import fanout as fanoutmod
 from . import browser as browsermod
 from . import schedules as schedmod
+from . import business as bizmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
 from . import uninstall as uninstaller
@@ -352,6 +353,7 @@ class Manager:
         self.restarting = False
         self.tasks = tasksmod.TaskQueue()
         self.schedules = schedmod.Schedules()
+        self.business = bizmod.Businesses()
         self.phone: phonemod.Phone | None = None   # set in main once the token and the listener exist
         self.awake: dict = {"supported": False, "mode": "off", "held": False}   # keep awake with the lid closed (awake.py), refreshed by _awake_loop
         self._awake_wake = asyncio.Event()
@@ -970,6 +972,7 @@ class Manager:
         engine.claude_account = accountsmod.normalize(meta.get("account")) if provider.kind == "claude" else None
         engine.on_proc = lambda p, sid=sid: self.loop.call_soon_threadsafe(self._note_proc, sid, getattr(p, "pid", None))
         engine.scope = (meta.get("worktree") or {}).get("path")
+        engine.extra_dirs = list(meta.get("extra_dirs") or [])     # folders beside its own that it may read (a business routine's projects)
         engine.before_turn = lambda idx, sid=sid: self._checkpoint(sid, idx)
         engine.router = lambda text, ctx, prov=provider: routing.pick(prov, text, ctx, self.cfg)
         # by the weekly meter and forecast of the Claude account the session runs on
@@ -1431,7 +1434,7 @@ class Manager:
                 if spec:
                     cwd = await loop.run_in_executor(None, repos.clone, spec, None)
                 root = projects.project_root(cwd)
-                if not projects.git_toplevel(root) and self.cfg.get("worktrees", True):
+                if not task.get("report") and not projects.git_toplevel(root) and self.cfg.get("worktrees", True):
                     await loop.run_in_executor(None, repos.init_repo, root)
                 provider = task.get("provider") or auth.default_provider()
                 if provider not in PROVIDERS:
@@ -1439,8 +1442,11 @@ class Manager:
                 session = self.create(cwd=cwd, provider=provider, model=task.get("model"),
                                       name=task.get("name") or f"task-{task['id']}",
                                       trust=task.get("trust") or self.cfg.get("default_trust") or "write",
-                                      worktree=None, title=(task.get("title") or task["text"])[:80])
+                                      worktree=task.get("worktree"), title=(task.get("title") or task["text"])[:80])
                 session.meta["task"] = task["id"]
+                if task.get("extra_dirs"):
+                    session.meta["extra_dirs"] = [d for d in task["extra_dirs"] if os.path.isdir(d)]
+                    session.engine.extra_dirs = list(session.meta["extra_dirs"])
                 if task.get("issue"):
                     session.meta["issue"] = task["issue"]
                     session.meta["title"] = f"#{task['issue']['number']} {task['issue'].get('title') or ''}"[:80]
@@ -1480,6 +1486,9 @@ class Manager:
         sched = self.schedules.get(task["schedule_id"]) or {}
         name = sched.get("name") or task.get("name") or "scheduled task"
         outcome = ""
+        if task.get("report"):
+            self._finish_report(session, task, sched, name, result)
+            return
         try:
             if result != "ok":
                 raise RuntimeError(f"run ended with {result}")
@@ -1515,12 +1524,111 @@ class Manager:
             self.loop.create_task(self.schedule_tasks())
         self.loop.call_soon_threadsafe(finish)
 
+    def _finish_report(self, session: Session, task: dict, sched: dict, name: str, result: str) -> None:
+        """Worker thread. A business routine's run ended: its final reply is the report. It is filed
+        (the list and the notes folder), the owner is told, and the session is archived."""
+        try:
+            if result != "ok":
+                raise RuntimeError(f"run ended with {result}")
+            biz = self.business.get(sched.get("business") or "")
+            if biz is None:
+                raise RuntimeError("its business was removed")
+            text = ""
+            for e in reversed(list(session.events) or load_events(session.dir, 400)):
+                if e.get("t") == "assistant_end" and (e.get("text") or "").strip():
+                    text = e["text"].strip()
+                    break
+            if not text:
+                raise RuntimeError("the run ended without writing a report")
+            rep = self.business.add_report(biz, {**sched, "name": name}, text, session.id)
+            self.tasks.update(task["id"], status="done", finished=time.time())
+            self.schedules.update(sched["id"], last_result={"ok": True, "text": bizmod.first_line(text) or "report ready", "ts": time.time(),
+                                                            "sid": session.id, "report": rep["id"]})
+            log.info("report %s (%s) filed for %s", rep["id"], name, biz["name"])
+
+            def landed():
+                title, body = f"{name} is ready", f"{biz['name']}: {bizmod.first_line(text)}"
+                self.notify(title, body)
+                self.phone_push(title, body, "?open=today", f"report:{rep['id']}")
+                self.archive(session.id)
+            self.loop.call_soon_threadsafe(landed)
+        except Exception as exc:  # noqa: BLE001
+            outcome = f"failed: {exc}"[:400]
+            self.tasks.update(task["id"], status="failed", finished=time.time(), error=outcome)
+            if sched:
+                self.schedules.update(sched["id"], last_result={"ok": False, "text": outcome, "ts": time.time(), "sid": session.id})
+            self.loop.call_soon_threadsafe(self.notify, f"{name} failed", outcome, session.id)
+
+        def finish():
+            self.broadcast_sessions()
+            self.broadcast_business()
+            self.loop.create_task(self.schedule_tasks())
+        self.loop.call_soon_threadsafe(finish)
+
+    def _business_waiting(self, biz: dict) -> str:
+        """What waits on the owner in kcoder, in this business's folders: a fact for its reports."""
+        folders = set(biz.get("folders") or [])
+        rows = []
+        for s in self.sessions.values():
+            proj = s.meta.get("project") or {}
+            if proj.get("path") not in folders:
+                continue
+            what = ("asks to run a tool" if s.engine.pending_approval() or s.pending_review else "its changes wait for review" if s.meta.get("needs_review")
+                    else "asked a question" if s.engine.status == "waiting" else "its last turn failed" if s.engine.status == "error" else "")
+            if what:
+                rows.append(f"- session {s.meta['name']} ({proj.get('name')}): {what}" + (f" ({s.meta['title']})" if s.meta.get("title") else ""))
+        return ("## Waiting on the owner in kcoder\n\n" + "\n".join(rows)) if rows else ""
+
+    def add_routines(self, biz: dict) -> None:
+        """The preset routines a business does not have yet."""
+        have = {s.get("preset") for s in self.schedules.items if s.get("business") == biz["id"]}
+        for p in bizmod.PRESETS:
+            if p["preset"] in have:
+                continue
+            s = self.schedules.add(name=p["name"], repo=biz["notes"], text=p["ask"], trust="read", every=p["every"], at=p["at"], weekday=p["weekday"], pr=False)
+            self.schedules.update(s["id"], business=biz["id"], preset=p["preset"], report=True)
+
+    def business_state(self) -> dict:
+        return {"businesses": list(self.business.items), "reports": self.business.summaries(),
+                "routines": [s for s in self.schedules.items if s.get("business")]}
+
+    def broadcast_business(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            self.loop.call_soon_threadsafe(self.broadcast_business)
+            return
+        self.broadcast_raw(json.dumps({"type": "business", **self.business_state()}))
+
     async def run_due_schedules(self) -> None:
+        loop = asyncio.get_running_loop()
         for s in self.schedules.due():
-            task = self.tasks.add(s["text"], s["repo"], provider=s.get("provider"), model=s.get("model"), trust=s.get("trust"),
-                                  name=s.get("name"), schedule_id=s["id"])
-            self.schedules.mark_started(s["id"], task["id"])
+            self.schedules.mark_started(s["id"], "")      # claimed before anything waits: it cannot be queued twice
+            text, repo, trust, extra = s["text"], s["repo"], s.get("trust"), {}
+            if s.get("business"):
+                # a business routine: kcoder gathers the facts, a read-only session in the notes folder writes the report
+                biz = self.business.get(s["business"])
+                if biz is None:
+                    self.schedules.remove(s["id"])
+                    continue
+                try:
+                    bizmod.Businesses.ensure_notes(biz)
+                    days = bizmod.routine_days(s)
+                    facts = await loop.run_in_executor(None, lambda b=biz, d=days: [bizmod.folder_facts(p, d, prs=True) for p in b.get("folders") or []])
+                    text = bizmod.routine_prompt(biz, s, facts, self._business_waiting(biz))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("routine %s (%s) could not start: %s", s["id"], s.get("name"), exc)
+                    self.schedules.update(s["id"], last_result={"ok": False, "text": f"failed: {exc}"[:400], "ts": time.time()})
+                    continue
+                repo, trust = biz["notes"], "read"
+                extra = {"report": True, "worktree": False, "extra_dirs": [p for p in biz.get("folders") or [] if os.path.isdir(p)],
+                         "title": f"{s.get('name') or 'report'} · {biz['name']}"}
+            task = self.tasks.add(text, repo, provider=s.get("provider"), model=s.get("model"), trust=trust,
+                                  name=bizmod.slug(s.get("name") or "report") if extra else s.get("name"), schedule_id=s["id"])
+            if extra:
+                self.tasks.update(task["id"], **extra)
+            self.schedules.update(s["id"], last_task=task["id"])
             log.info("schedule %s (%s) due: queued task %s", s["id"], s.get("name"), task["id"])
+        if self.business.items:
+            self.broadcast_business()
         await self.schedule_tasks()
 
     def update_chat_meta(self, sid: str, **fields) -> dict:
@@ -2758,7 +2866,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                   trust=req.get("trust") if req.get("trust") in TRUST_LEVELS else None,
                   every=req.get("every"), at=req.get("at"), weekday=req.get("weekday"), pr=req.get("pr", True))
         elif action in ("update", "enable", "disable"):
-            s = S.get(str(req.get("id")))
+            s = S.get(str(req.get("sched") or req.get("id")))
             if not s:
                 raise RequestError("no such schedule")
             fields = {k: req[k] for k in ("name", "text", "every", "at", "weekday", "pr", "model", "trust") if k in req}
@@ -2768,17 +2876,71 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 fields["enabled"] = False
             S.update(s["id"], **fields)
         elif action == "remove":
-            if not S.remove(str(req.get("id"))):
+            if not S.remove(str(req.get("sched") or req.get("id"))):
                 raise RequestError("no such schedule")
         elif action == "run":
-            s = S.get(str(req.get("id")))
+            s = S.get(str(req.get("sched") or req.get("id")))
             if not s:
                 raise RequestError("no such schedule")
             S.update(s["id"], next_run=time.time() - 1)
             await manager.run_due_schedules()
         elif action != "list":
             raise RequestError(f"unknown schedules action: {action}")
+        if action != "list" and manager.business.items:
+            manager.broadcast_business()
         return {"schedules": list(S.items)}
+
+    if t == "business":
+        # businesses, their routines and the reports those write (business.py)
+        action = req.get("action") or "list"
+        B = manager.business
+        try:
+            if action == "add":
+                b = B.add(req.get("name") or "", req.get("about") or "", req.get("folders") or [], req.get("notes"),
+                          manager.cfg.get("projects_dir") or "~/kcoder-projects")
+                if req.get("routines", True):
+                    manager.add_routines(b)
+            elif action == "update":
+                B.update(str(req.get("business")), **{k: req[k] for k in ("name", "about", "folders") if k in req})
+            elif action == "remove":
+                bid = str(req.get("business"))
+                if not B.remove(bid):
+                    raise RequestError("no such business")
+                for s in [s for s in manager.schedules.items if s.get("business") == bid]:
+                    manager.schedules.remove(s["id"])
+                B.reports = [r for r in B.reports if r.get("business") != bid]      # the copies in the notes folder stay
+                B.save_reports()
+            elif action == "routines":
+                b = B.get(str(req.get("business")))
+                if not b:
+                    raise RequestError("no such business")
+                manager.add_routines(b)
+            elif action == "report":
+                r = B.report(str(req.get("report")))
+                if not r:
+                    raise RequestError("no such report")
+                if req.get("read", True) and not r.get("read"):
+                    B.mark(r["id"], True)
+                    manager.broadcast_business()
+                return {"report": r, **manager.business_state()}
+            elif action == "unread":
+                if not B.mark(str(req.get("report")), False):
+                    raise RequestError("no such report")
+            elif action == "report_remove":
+                if not B.remove_report(str(req.get("report"))):
+                    raise RequestError("no such report")
+            elif action == "today":
+                # what moved in each business's folders this week: read from git on a worker thread
+                def gather():
+                    return [{"id": b["id"], "folders": [bizmod.folder_facts(p, 7) for p in b.get("folders") or []]} for b in list(B.items)]
+                return {"today": await asyncio.get_running_loop().run_in_executor(None, gather), **manager.business_state()}
+            elif action != "list":
+                raise RequestError(f"unknown business action: {action}")
+        except ValueError as exc:
+            raise RequestError(str(exc)) from None
+        if action != "list":
+            manager.broadcast_business()
+        return manager.business_state()
 
     if t == "awake":
         action = req.get("action") or "status"

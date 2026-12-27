@@ -413,6 +413,7 @@ async function onFrame(msg) {
   if (msg.type === 'event') { onEvent(msg.sid, msg.ev); return; }
   if (msg.type === 'shell') { onShellData(msg.sid, msg.data, msg.exit); return; }
   if (msg.type === 'conditions') { onConditions(msg); return; }
+  if (msg.type === 'business') { adoptBusiness(msg); return; }
   if (msg.type === 'plan_usage') { state.claude = { ...(state.claude || {}), usage: msg.usage }; if (msg.account) { const a = accountRow(msg.account); if (a) a.usage = msg.account_usage || []; } renderClaudeButton(); if (state.dialog === 'claude' && state._renderClaude) state._renderClaude(state.claude); return; }
   if (msg.type === 'notice') { notify(msg.title, msg.body, msg.sid, 'wait', false); return; }   // one toast; the daemon already posted the Mac notification
 }
@@ -423,6 +424,7 @@ async function onConnected() {
   await refreshProviders();
   try { state.config = (await request('config')).config; adoptStyleDefault(); } catch {}
   applyFun();
+  loadBusiness();
   loadSkills();
   if (!state._updOffered) { state._updOffered = true; request('update', { action: 'check' }).then((r) => { if (r.update && r.update.available && !r.update.failed) updateNow(); }).catch(() => {}); }
   {
@@ -454,7 +456,7 @@ async function onConnected() {
   renderAll();
   if (!state._setupShown && (((state.providers || []).length && !state.providers.some((p) => p.configured)) || (state.github && !state.github.connected))) { state._setupShown = true; setupDialog(); }
   const open = new URLSearchParams(location.search).get('open');
-  if (open && !state._openedOnce) { state._openedOnce = true; ({ new: openNewSession, inbox: openInbox, palette: openPalette, help: settingsDialog, changes: () => state.sid && changesDialog(state.sid) }[open] || (() => {}))(); }
+  if (open && !state._openedOnce) { state._openedOnce = true; ({ new: openNewSession, inbox: openInbox, today: () => setView('today'), palette: openPalette, help: settingsDialog, changes: () => state.sid && changesDialog(state.sid) }[open] || (() => {}))(); }
 }
 
 function applyUrlParams() {
@@ -575,7 +577,7 @@ function renderSession(sid) {
   if (state.sid === sid && state.view === 'terminal') renderTermLog();
 }
 
-function renderAll() { renderHeader(); renderViews(); renderWall(); renderSidebar(); renderTitlebars(); renderSplit(); renderTermLog(); if (state.view === 'stats') renderStatsView(); if (state.view === 'fun') renderFunView(); if (state.view === 'background') renderBackgroundView(); tickStatusLines(); }
+function renderAll() { renderHeader(); renderViews(); renderWall(); renderSidebar(); renderTitlebars(); renderSplit(); renderTermLog(); if (state.view === 'stats') renderStatsView(); if (state.view === 'fun') renderFunView(); if (state.view === 'background') renderBackgroundView(); if (state.view === 'today') renderTodayView(); tickStatusLines(); }
 
 // ----------------------------------------------------------------------
 // markdown, diffs, sanitising
@@ -880,7 +882,7 @@ function renderHeader() {
   const big = $('#wall-empty .banner'); if (big && !big.textContent) big.textContent = BANNER;
   // no inbox button: with trust auto nothing waits for an approval, so the list lives in the palette (approval inbox, next item waiting on you) and on the panes; the count stays in the window title
   const st = state.stats || {};
-  const needs = Math.max((st.pending_approvals || []).length, st.waiting || 0);   // approvals + sessions waiting on an answer
+  const needs = Math.max((st.pending_approvals || []).length, st.waiting || 0) + bizUnread().length;   // approvals + sessions waiting on an answer + reports not read yet
   for (const b of $$('.views button')) b.classList.toggle('active', b.dataset.view === tabOf(state.view));
   renderSessionsBar();
   renderStatusBar();
@@ -974,6 +976,7 @@ function setView(v) {
   renderViews();
   if (v === 'chat') { if (!focusedSid() && state.order[0]) { state.layout.panes[state.layout.focus] = state.order[0]; saveLayout(); } for (const sid of state.layout.panes) if (sid) loadEvents(sid, -1); syncSid(); }
   else if (v === 'stats') statsData = null;
+  else if (v === 'today') refreshToday();
   renderAll();
   if (v === 'chat') focusComposer();
 }
@@ -2470,6 +2473,181 @@ function keysHtml() {   // the short list under Settings
   return `<div class="help-grid keys">${rows.map((sc) => `<kbd>${esc(shortcutKeys(sc))}</kbd><span>${esc(sc.label)}</span>`).join('')}</div>`;
 }
 
+
+// ---------------------------------------------------------------------
+// today: businesses, their routines and the reports those write (kcoder/business.py)
+// ---------------------------------------------------------------------
+// A business is the folders it lives in, a notes folder and routines that report on it. The today tab is
+// there once a business exists; the view itself only shows things, every form is a dialog, and it is
+// rebuilt only when what it shows changed (a sessions frame arrives every second or two while work runs).
+const bizList = () => (state.biz && state.biz.businesses) || [];
+const bizUnread = () => ((state.biz && state.biz.reports) || []).filter((r) => !r.read);
+function adoptBusiness(msg) {
+  state.biz = { businesses: msg.businesses || [], reports: msg.reports || [], routines: msg.routines || [] };
+  if (msg.today) { state.bizFacts = {}; for (const b of msg.today) state.bizFacts[b.id] = b.folders; }
+  applyToday();
+  if (state.view === 'today') renderTodayView();
+  if (state.dialog === 'inbox') renderInbox();
+  renderHeader();
+}
+async function loadBusiness() {
+  try { adoptBusiness(await request('business', { action: 'list' })); }
+  catch { state.biz = null; applyToday(); }      // a kcoderd from before businesses: no tab
+}
+function applyToday() {
+  const b = $('.views button[data-view="today"]'); if (!b) return;
+  const has = bizList().length > 0; if (has) localStorage.setItem('kcoder.today', '1'); else if (state.biz) localStorage.removeItem('kcoder.today');
+  b.hidden = state.biz ? !has : localStorage.getItem('kcoder.today') !== '1';      // until kcoderd answers: what it said last time
+  const n = bizUnread().length; const label = 'today' + (n ? ` <b class="tab-n">${n}</b>` : '');
+  if (b._label !== label) { b.innerHTML = label; b._label = label; }
+}
+async function refreshToday() {
+  if (!state.biz) return;
+  try { adoptBusiness(await request('business', { action: 'today' })); } catch (e) { toast(e.message, 'err'); }
+}
+const routineWhen = (s) => (s.every === 'hour' ? 'every hour' : s.every === 'week' ? `every ${WEEKDAYS[(Number(s.weekday) || 0) % 7]} at ${s.at}` : `every day at ${s.at}`);
+function dayTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000); const now = new Date(); const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(now)) / 86400000); const t = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+  return (diff === 0 ? 'today' : diff === 1 ? 'tomorrow' : diff === -1 ? 'yesterday' : d.toLocaleDateString(undefined, diff > -7 && diff < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' })) + ' ' + t;
+}
+function reportItems(bid) {
+  return bizUnread().filter((r) => !bid || r.business === bid).map((r) => { const b = bizList().find((x) => x.id === r.business); return { kind: 'report', report: r.id, name: b ? b.name : 'report', desc: r.name + (r.first ? ': ' + r.first : ''), ts: r.ts }; });
+}
+function renderTodayView() {
+  if (state.view !== 'today') return;
+  const box = $('#today-body'); if (!box) return;
+  const list = bizList();
+  if (state.bizSel && !list.some((b) => b.id === state.bizSel)) state.bizSel = '';
+  const sel = state.bizSel || ''; const shown = sel ? list.filter((b) => b.id === sel) : list;
+  const date = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  let html = `<div class="today-head"><h2>today</h2><span class="dim">${esc(date)}</span>` +
+    (list.length > 1 ? `<div class="seg sm"><button data-td-biz="" class="${sel ? '' : 'active'}">all</button>${list.map((b) => `<button data-td-biz="${b.id}" class="${sel === b.id ? 'active' : ''}">${esc(b.name)}</button>`).join('')}</div>` : '') +
+    `<span class="spacer"></span>${list.length ? '<button data-td="refresh" title="Read the folders again">↻</button>' : ''}<button data-td="new">+ business</button></div>`;
+  if (!state.biz) html += '<div class="card today-empty"><p>This kcoderd is from before businesses. Restart kcoder to use the today screen.</p></div>';
+  else if (!list.length) {
+    html += `<div class="card today-empty"><h3>set up a business</h3><p>A business is the project folders it lives in, a notes folder, and three routines that report on it: a morning brief every day, a review every Monday, and loose ends every Friday. kcoder gathers the facts, a read-only session writes the report, and the report waits here and in your inbox until you read it. Routines never change, send or publish anything.</p><p><button class="primary" data-td="new">set up a business</button></p></div>`;
+  } else {
+    const folders = new Set(shown.flatMap((b) => b.folders || []));
+    const waiting = waitingItems().filter((it) => { const s = state.sessions.get(it.sid); return !sel || (s && folders.has((s.project || {}).path)); }).concat(reportItems(sel));
+    const btn = (it, i) => (it.kind === 'report' ? `<button class="primary" data-td-report="${it.report}">read</button>` : it.kind === 'approval' ? `<button class="primary" data-td-go="${i}">open</button>` : it.kind === 'review' ? `<button class="primary" data-td-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-td-go="${i}">details</button>` : `<button class="primary" data-td-go="${i}">open</button>`);
+    state.todayItems = waiting;
+    const needs = waiting.map((it, i) => `<div class="trow"><span class="kind ${it.kind}">${it.kind}</span><span class="who">${esc(it.name)}</span><span class="what">${esc(it.desc)}</span><span class="meta">${age(it.ts)} ago</span>${btn(it, i)}</div>`).join('') || '<div class="empty-row">nothing is waiting on you</div>';
+    const reports = ((state.biz.reports) || []).filter((r) => !sel || r.business === sel).slice(0, 12);
+    const bname = (id) => { const b = list.find((x) => x.id === id); return b ? b.name : ''; };
+    const reps = reports.map((r) => `<div class="trow rep${r.read ? '' : ' unread'}" data-td-report="${r.id}"><span class="dot"></span><span class="who">${esc(r.name)}</span>${!sel && list.length > 1 ? `<span class="biz">${esc(bname(r.business))}</span>` : ''}<span class="what">${esc(r.first || '')}</span><span class="meta">${esc(dayTime(r.ts))}</span></div>`).join('') || '<div class="empty-row">no report yet: a routine writes one when it runs</div>';
+    const routines = (state.biz.routines || []).filter((s) => !sel || s.business === sel);
+    const running = (s) => !!s.last_run && (!s.last_result || (s.last_result.ts || 0) < s.last_run);
+    const routs = routines.map((s) => { const lr = s.last_result; return `<div class="trow rout${s.enabled ? '' : ' off'}"><span class="who">${esc(s.name)}</span>${!sel && list.length > 1 ? `<span class="biz">${esc(bname(s.business))}</span>` : ''}<span class="what">${esc(routineWhen(s))}${s.enabled ? ` <span class="dim">· next ${esc(dayTime(s.next_run))}</span>` : ' <span class="dim">· paused</span>'}${running(s) ? ' <span class="run">· writing now</span>' : lr ? ` <span class="${lr.ok ? 'dim' : 'warn'}">· last ${esc(dayTime(lr.ts))}${lr.ok ? '' : ': ' + esc(lr.text || 'failed')}</span>` : ''}</span><button data-td-run="${s.id}" title="Write this report now"${running(s) ? ' disabled' : ''}>run now</button><button data-td-edit="${s.id}">edit</button></div>`; }).join('') ||
+      `<div class="empty-row">no routines${sel ? ` <button data-td-routines="${sel}">add the three routines</button>` : ''}</div>`;
+    const facts = state.bizFacts || {};
+    const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p).length;
+    const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
+      const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? 'not a git repository' : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
+      return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span><span class="what">${line}</span>${n ? `<span class="meta">${n} live</span>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no project folders: add some with edit</div>';
+    const heads = shown.map((b) => `<div class="biz-head"><b>${esc(b.name)}</b><span class="dim">${esc(b.about || '')}</span><span class="spacer"></span><span class="dim path" title="The notes folder: about.md and the reports">${esc(shortHome(b.notes))}</span><button data-td-biz-edit="${b.id}">edit</button></div>`).join('');
+    html += `<div class="today-biz">${heads}</div><div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}</div><div class="card"><h3>projects</h3>${proj}</div></div>`;
+  }
+  if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
+}
+document.addEventListener('click', async (e) => {
+  const box = e.target.closest('#today-body'); if (!box) return;
+  const t = (sel) => e.target.closest(sel);
+  let b;
+  if ((b = t('[data-td-biz]'))) { state.bizSel = b.dataset.tdBiz; renderTodayView(); return; }
+  if ((b = t('[data-td="new"]'))) { businessDialog(null); return; }
+  if ((b = t('[data-td="refresh"]'))) { refreshToday(); return; }
+  if ((b = t('[data-td-biz-edit]'))) { businessDialog(bizList().find((x) => x.id === b.dataset.tdBizEdit)); return; }
+  if ((b = t('[data-td-go]'))) { showWaiting((state.todayItems || [])[Number(b.dataset.tdGo)]); return; }
+  if ((b = t('[data-td-run]'))) { b.disabled = true; try { await request('schedules', { action: 'run', sched: b.dataset.tdRun }); toast('writing the report: it lands here when it is done', 'ok'); } catch (err) { toast(err.message, 'err'); } return; }
+  if ((b = t('[data-td-edit]'))) { routineDialog((state.biz.routines || []).find((s) => s.id === b.dataset.tdEdit)); return; }
+  if ((b = t('[data-td-routines]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdRoutines })); } catch (err) { toast(err.message, 'err'); } return; }
+  if ((b = t('[data-td-session]'))) { openNewSession({ cwd: b.dataset.tdSession }); return; }
+  if ((b = t('[data-td-report]'))) { reportDialog(b.dataset.tdReport); return; }
+});
+async function reportDialog(rid) {
+  let r;
+  try { const reply = await request('business', { action: 'report', report: rid }); r = reply.report; adoptBusiness(reply); } catch (e) { toast(e.message, 'err'); return; }
+  const b = bizList().find((x) => x.id === r.business);
+  const known = r.sid && (state.sessions.has(r.sid) || (state.chats || []).some((c) => c.id === r.sid));
+  const d = openDialog(`<h2>${esc(r.name)}<span class="help">${esc(b ? b.name + ' · ' : '')}${esc(dayTime(r.ts))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body report-body"><div class="md">${renderMarkdown(r.text || '')}</div></div>
+    <div class="foot"><span class="help plain">${r.file ? 'saved as ' + esc(shortHome(r.file)) : ''}</span><span class="spacer" style="flex:1"></span><button data-x="copy">copy</button>${known ? '<button data-x="run" title="The session that wrote it: open it to ask a follow-up">open the session</button>' : ''}<button data-x="unread">mark unread</button><button class="danger" data-x="delete" title="Takes it out of this list. The copy in the notes folder stays.">remove</button></div>`, 'report');
+  d.classList.add('reportdlg');
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    const act = x.dataset.x;
+    try {
+      if (act === 'copy') { await navigator.clipboard.writeText(r.text || ''); toast('copied', 'ok'); return; }
+      if (act === 'run') { closeDialog(); if (state.view !== 'chat') setView('chat'); openChat(r.sid); return; }
+      if (act === 'unread') adoptBusiness(await request('business', { action: 'unread', report: r.id }));
+      if (act === 'delete') adoptBusiness(await request('business', { action: 'report_remove', report: r.id }));
+    } catch (err) { toast(err.message, 'err'); return; }
+    closeDialog();
+  });
+}
+function businessDialog(b) {
+  const recent = (state.projects || []).filter((p) => p.path && !/\/worktrees\//.test(p.path)).slice(0, 10);
+  const have = new Set((b && b.folders) || []);
+  const paths = Array.from(new Set(recent.map((p) => p.path)));
+  const others = Array.from(have).filter((p) => !paths.includes(p));
+  const d = openDialog(`<h2>${b ? 'edit ' + esc(b.name) : 'set up a business'}<span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body bizform">
+      <label>name<input id="bz-name" value="${esc(b ? b.name : '')}" placeholder="Corner Shop" autocomplete="off"></label>
+      <label>what it does, in one line<input id="bz-about" value="${esc(b ? b.about || '' : '')}" placeholder="Sells coffee gear online to home baristas." autocomplete="off"></label>
+      <div class="label-h">project folders</div>
+      <div class="bz-folders">${paths.map((p) => `<label class="check"><input type="checkbox" value="${esc(p)}"${have.has(p) ? ' checked' : ''}> ${esc(shortHome(p))}</label>`).join('') || '<span class="help plain">no recent projects: type the folders below</span>'}</div>
+      <label>other folders, one per line<textarea id="bz-more" rows="2" placeholder="~/code/shop-site">${esc(others.join('\n'))}</textarea></label>
+      ${b ? `<div class="help plain">notes folder: ${esc(shortHome(b.notes))}</div>` : `<label>notes folder (made for you when left empty)<input id="bz-notes" placeholder="~/kcoder-projects/&lt;name&gt;-notes" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" id="bz-routines" checked> add the three routines: morning brief every day at 08:00, weekly review on Monday at 09:00, loose ends on Friday at 15:00</label>
+      <div class="help plain">Each routine is one read-only run on your Claude plan. You can change the times, pause them or run one now from the today screen.</div>`}
+    </div>
+    <div class="foot">${b ? '<button class="danger" data-x="delete">delete business</button>' : ''}<span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">${b ? 'save' : 'create'}</button></div>`, 'business');
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    if (x.dataset.x === 'close') { closeDialog(); return; }
+    if (x.dataset.x === 'delete') {
+      if (!(await confirmDialog(`delete ${b.name}?`, 'Its routines and its report list go with it. The notes folder, the reports saved in it and the project folders are not touched.'))) return;
+      try { adoptBusiness(await request('business', { action: 'remove', business: b.id })); closeDialog(); } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    if (x.dataset.x !== 'save') return;
+    const folders = $$('.bz-folders input:checked', d).map((i) => i.value).concat($('#bz-more', d).value.split('\n').map((s) => s.trim()).filter(Boolean));
+    const fields = { name: $('#bz-name', d).value.trim(), about: $('#bz-about', d).value.trim(), folders };
+    if (!fields.name) { toast('a business needs a name', 'err'); return; }
+    try {
+      if (b) adoptBusiness(await request('business', { action: 'update', business: b.id, ...fields }));
+      else { adoptBusiness(await request('business', { action: 'add', ...fields, notes: $('#bz-notes', d).value.trim() || null, routines: $('#bz-routines', d).checked })); state.bizSel = ''; }
+      closeDialog(); if (state.view !== 'today') setView('today'); else refreshToday();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+function routineDialog(s) {
+  if (!s) return;
+  const d = openDialog(`<h2>${esc(s.name)}<span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body bizform">
+      <div class="bz-when"><label>runs<select id="rt-every"><option value="day"${s.every === 'day' ? ' selected' : ''}>every day</option><option value="week"${s.every === 'week' ? ' selected' : ''}>every week</option></select></label>
+      <label>on<select id="rt-weekday">${WEEKDAYS.map((w, i) => `<option value="${i}"${Number(s.weekday) === i ? ' selected' : ''}>${w}</option>`).join('')}</select></label>
+      <label>at<input id="rt-at" type="time" value="${esc(s.at || '09:00')}"></label></div>
+      <label>what the report must answer<textarea id="rt-text" rows="6">${esc(s.text || '')}</textarea></label>
+      <div class="help plain">kcoder adds the facts by itself: commits, uncommitted work and open pull requests in the business's folders, and what is waiting on you. The run only reads.</div>
+    </div>
+    <div class="foot"><button data-x="toggle">${s.enabled ? 'pause' : 'resume'}</button><button class="danger" data-x="delete">delete</button><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">save</button></div>`, 'routine');
+  const sync = () => { $('#rt-weekday', d).closest('label').hidden = $('#rt-every', d).value !== 'week'; }; sync();
+  $('#rt-every', d).addEventListener('change', sync);
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    const act = x.dataset.x;
+    try {
+      if (act === 'save') { const text = $('#rt-text', d).value.trim(); if (!text) { toast('say what the report must answer', 'err'); return; } await request('schedules', { action: 'update', sched: s.id, every: $('#rt-every', d).value, weekday: Number($('#rt-weekday', d).value), at: $('#rt-at', d).value || '09:00', text }); }
+      else if (act === 'toggle') await request('schedules', { action: s.enabled ? 'disable' : 'enable', sched: s.id });
+      else if (act === 'delete') { if (!(await confirmDialog(`delete ${s.name}?`, 'The reports it already wrote stay.'))) return; await request('schedules', { action: 'remove', sched: s.id }); }
+    } catch (err) { toast(err.message, 'err'); return; }
+    closeDialog();
+  });
+}
+
 // approval inbox
 // everything waiting on you, oldest first: approvals, then questions, reviews, errors
 function waitingItems() {
@@ -2489,6 +2667,7 @@ function waitingItems() {
 // show one waiting item: approvals and questions in a pane, reviews in the changes view, errors in their details
 function showWaiting(it) {
   if (!it) return;
+  if (it.kind === 'report') { reportDialog(it.report); return; }
   if (it.kind === 'review') { changesDialog(it.sid); return; }
   if (it.kind === 'error') { errorDialog(it.sid); return; }
   state.sid = it.sid;
@@ -2510,13 +2689,13 @@ function advanceWaiting(fromSid) {
   showWaiting(items[0]);
 }
 function renderInbox() {
-  const items = waitingItems();
+  const items = waitingItems().concat(reportItems());      // reports not read yet come last
   const sel = Math.min(state.inboxSel || 0, Math.max(0, items.length - 1)); state.inboxSel = sel;
   const n = (k) => items.filter((x) => x.kind === k).length;
   const row = (it, i) => `<div class="item${i === sel ? ' sel' : ''}" data-i="${i}"><span class="sess">${esc(it.name)}</span><span class="kind ${it.kind}">${it.kind}</span><code${it.kind === 'error' ? ' class="warn"' : ''}>${esc(it.desc)}</code><span class="meta">${age(it.ts)} ago</span>` +
     (it.kind === 'approval' ? `<button class="primary" data-ap="1" data-sid="${it.sid}" data-rid="${esc(it.rid)}">yes</button><button class="danger" data-ap="0" data-sid="${it.sid}" data-rid="${esc(it.rid)}">no</button>`
-      : it.kind === 'review' ? `<button class="primary" data-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-go="${i}">details</button>` : `<button class="primary" data-go="${i}">open</button>`) + '</div>';
-  const html = `<h2>inbox <span class="help">${n('approval')} approval${n('approval') === 1 ? '' : 's'}${n('question') ? ` · ${n('question')} question${n('question') === 1 ? '' : 's'}` : ''}${n('review') ? ` · ${n('review')} in review` : ''}${n('error') ? ` · ${n('error')} error${n('error') === 1 ? '' : 's'}` : ''} · ↑↓ move · ↩ open · esc</span><span class="spacer"></span>${n('approval') > 1 ? '<button data-ib="all" title="Approve every pending tool call in the list">approve all</button>' : ''}<button data-x="close">✕</button></h2>` +
+      : it.kind === 'review' ? `<button class="primary" data-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-go="${i}">details</button>` : `<button class="primary" data-go="${i}">${it.kind === 'report' ? 'read' : 'open'}</button>`) + '</div>';
+  const html = `<h2>inbox <span class="help">${n('approval')} approval${n('approval') === 1 ? '' : 's'}${n('question') ? ` · ${n('question')} question${n('question') === 1 ? '' : 's'}` : ''}${n('review') ? ` · ${n('review')} in review` : ''}${n('error') ? ` · ${n('error')} error${n('error') === 1 ? '' : 's'}` : ''}${n('report') ? ` · ${n('report')} report${n('report') === 1 ? '' : 's'}` : ''} · ↑↓ move · ↩ open · esc</span><span class="spacer"></span>${n('approval') > 1 ? '<button data-ib="all" title="Approve every pending tool call in the list">approve all</button>' : ''}<button data-x="close">✕</button></h2>` +
     `<div class="list">${items.map(row).join('') || '<div class="empty-row">nothing waiting on you</div>'}</div>`;
   state.inboxItems = items;
   if (state.dialog === 'inbox') { $('#overlay .dialog').innerHTML = html; }
@@ -3936,6 +4115,8 @@ const SHORTCUTS = [
   { id: 'dialog-submit', keys: '⌘↩', label: 'submit a multi-line dialog', scope: 'composer' },
   // palette only
   { id: 'v-stats', palette: 'stats', run: () => setView('stats') },
+  { id: 'v-today', palette: 'today: what needs you, reports and routines', run: () => setView('today') },
+  { id: 'biz-new', palette: 'business: set one up', run: () => { setView('today'); businessDialog(null); } },
   { id: 'model', palette: 'switch model (/model)', run: () => modelPicker(state.sid) },
   { id: 'v-fun', palette: 'just for fun', run: () => setView('fun') },
   { id: 'v-mine', palette: 'just for fun: the token mine', run: () => funSelect('mine') },

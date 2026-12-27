@@ -520,6 +520,26 @@ def main() -> int:
                 got = open(ev_path, encoding="utf-8").read()
                 check("the next turn after a report gets its own answer", got.count('"turn_end"') >= 3 and got.count("hello from the fake claude") >= 2, got[-400:])
                 mode()
+                # a business: its notes folder, three routines, and a routine's run filed as a report (read only, no worktree)
+                notes = os.path.join(tmp, "biz-notes")
+                r = req("business", action="add", name="Smoke Shop", about="Sells smoke tests.", folders=[work], notes=notes)
+                routines = r.get("routines") or []
+                check("a business starts with a notes folder and three routines", r.get("ok") is True and len(routines) == 3 and os.path.isfile(os.path.join(notes, "about.md")), json.dumps(r)[:300])
+                rep = []
+                if routines:
+                    req("schedules", action="run", sched=routines[0]["id"])
+                    for _ in range(40):
+                        time.sleep(0.5)
+                        rep = req("business").get("reports") or []
+                        if rep:
+                            break
+                full = (req("business", action="report", report=rep[0]["id"]).get("report") or {}) if rep else {}
+                chat = next((m for m in (req("history").get("chats") or []) if m.get("id") == full.get("sid")), {})
+                check("a routine's run is filed as a report, in the list and in the notes folder", "hello from the fake claude" in (full.get("text") or "")
+                      and bool(full.get("file")) and os.path.isfile(full.get("file") or "") and chat.get("trust") == "read" and not chat.get("worktree")
+                      and bool(chat.get("archived")) and work in (chat.get("extra_dirs") or []), json.dumps([full, chat])[:500])
+                r = req("business", action="remove", business=(r.get("businesses") or [{}])[0].get("id"))
+                check("removing a business removes its routines and keeps its notes", r.get("ok") is True and not r.get("businesses") and not r.get("routines") and os.path.isfile(full.get("file") or ""), json.dumps(r)[:300])
                 if not WINDOWS:
                     # keep awake with the lid closed: the rule, holding on AC, letting go on battery and below the floor
                     r = req("awake")
