@@ -74,6 +74,8 @@ def site_allowed(url: str, sites=()) -> bool:
     (a name there covers its subdomains)."""
     if url in ("", "about:blank"):
         return True
+    if "\\" in url:
+        return False
     try:
         parts = urlsplit(url)
     except ValueError:
@@ -103,6 +105,10 @@ def normalize_url(url: str) -> str:
         u = ("http://" if local else "https://") + u
     if urlsplit(u).scheme not in ("http", "https"):
         raise BrowserError("only http and https pages open in the session browser")
+    u = u.replace(" ", "%20")
+    if "\\" in u or any(ord(ch) < 33 for ch in u):
+        # Chrome reads a backslash as a slash, this module does not: http://evil.example\\@localhost/ passed as "localhost"
+        raise BrowserError("that address has a backslash in it; write it with forward slashes")
     return u
 
 

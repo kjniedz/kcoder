@@ -331,10 +331,11 @@ class Manager:
         paths.ensure_data_dir()
         self.cfg = config.load()
         self._load_today()
+        failed = 0
         for sid in sorted(os.listdir(paths.SESSIONS_DIR)):
             sdir = session_dir(sid)
             meta_path = os.path.join(sdir, "meta.json")
-            if not os.path.isfile(meta_path):
+            if not os.path.isfile(meta_path) or sid in self.chats:
                 continue
             try:
                 with open(meta_path, "r", encoding="utf-8") as f:
@@ -358,7 +359,6 @@ class Manager:
                     # an answer. Never re-run it silently - offer a resume.
                     resume_text = chatlog.user_text(messages.pop())
                     was_busy = True
-                jobsmod.mark_lost(meta)
                 orphan = meta.pop("turn_pid", None)
                 owner = meta.pop("turn_daemon", None)
                 if orphan and _turn_owner_alive(owner):
@@ -378,6 +378,13 @@ class Manager:
                             meta["cwd"] = info.get("root") if os.path.isdir(info.get("root") or "") else os.path.expanduser("~")
                 session = self._build_session(meta, messages)
                 self._install_hooks(session.meta)
+                try:       # jobs the last kcoderd left running carry on; the ones that ended meanwhile report now
+                    kept = jobsmod.adopt(self, session)
+                    if kept:
+                        log.info("session %s: picked up %d background job(s)", sid, kept)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("session %s: could not pick up its jobs: %s", sid, exc)
+                    jobsmod.mark_lost(session.meta)
                 session.events.extend(load_events(sdir, EVENT_TAIL))
                 if was_busy:
                     session.meta["interrupted"] = True
@@ -393,7 +400,24 @@ class Manager:
                 session.save_meta()
                 log.info("loaded session %s (%s) in %s", sid, meta.get("name"), meta.get("cwd"))
             except Exception as exc:  # noqa: BLE001 - one bad session must not stop the daemon
+                failed += 1
                 log.exception("failed to load session %s: %s", sid, exc)
+        # A session that did not load is in no list at all until the next start. The usual cause passes by
+        # itself (Claude Code replacing its own binary for a second or two as kcoderd starts), so try again.
+        tries = getattr(self, "_load_tries", 0)
+        if failed and tries < 5:
+            self._load_tries = tries + 1
+
+            def again():
+                before = len(self.sessions)
+                self.load_from_disk()
+                if len(self.sessions) != before:
+                    self.broadcast_sessions()
+                    self.broadcast_chats()
+            try:
+                self.loop.call_later(5 * (tries + 1), again)
+            except Exception:  # noqa: BLE001
+                pass
 
     def start_backfill(self) -> None:
         """Fill usage/commit history from session logs so stats never start at zero."""
@@ -653,7 +677,8 @@ class Manager:
                 fut.set_result(True)
         job.waiters = []
         if job.notify:
-            text = (f"Background job {job.id} ({job.name}) {job.status} with exit code {job.exit} after {secs}s. "
+            how = "ended without an exit code (it was killed, or the machine restarted)" if job.status == "lost" else f"{job.status} with exit code {job.exit}"
+            text = (f"Background job {job.id} ({job.name}) {how} after {secs}s. "
                     f"Last lines of its output:\n```\n{tail[-3000:]}\n```\nFull log: {job.log_path}")
             if session.engine.busy:
                 session.meta.setdefault("queue", []).insert(0, {"text": text, "added": time.time()})
@@ -851,7 +876,9 @@ class Manager:
             if text:
                 session.meta["resume_text"] = text
             session.engine.interrupt()
-        deadline = time.monotonic() + 4.0
+        # a stopped turn of a session with background work ends by itself (its claude process stays up
+        # for that work), which takes a moment longer than ending the process
+        deadline = time.monotonic() + (4.0 + providersmod.STOP_SECONDS if any(s.bg.running() for s in busy) else 4.0)
         for session in busy:
             t = session.engine._thread
             if t is not None and t.is_alive():
@@ -862,7 +889,8 @@ class Manager:
             # with its holder and the next kcoderd picks it up (ClaudeCodeBackend.adopt)
             detach = getattr(session.engine.backend, "detach", None)
             try:
-                if detach and session not in busy and session.bg.running() and detach():
+                still = session in busy and session.engine._thread is not None and session.engine._thread.is_alive()
+                if detach and not still and session.bg.running() and detach():
                     log.info("session %s: its claude process stays up for %d background task(s)", session.id, session.bg.running())
             except Exception as exc:  # noqa: BLE001
                 log.warning("session %s: could not leave its claude process running: %s", session.id, exc)
@@ -1031,6 +1059,8 @@ class Manager:
         meta = dict(meta)
         meta["archived"] = False
         meta.pop("closed", None)
+        meta.pop("turn_pid", None)       # a turn that was running when it was archived: its pid may be anyone's by now
+        meta.pop("turn_daemon", None)
         cwd = meta.get("cwd") or os.getcwd()
         info = meta.get("worktree")
         note = None
@@ -1165,7 +1195,17 @@ class Manager:
                               name=base, trust=old.engine.trust, title=meta.get("title") or "", worktree=False,
                               account=meta.get("account") or accountsmod.DEFAULT)
         except Exception as exc:  # noqa: BLE001
+            # the message that set the handoff off must still be answered, here, and the next one must not
+            # run into the same failure: this session compacts in place from now on
             self._record(old, {"t": "error", "ts": time.time(), "text": f"handoff failed, continuing here: {exc}"})
+            old.engine.on_handoff = None
+            try:
+                old.engine.send(text, images)
+            except EngineBusy:
+                old.meta.setdefault("queue", []).insert(0, {"text": text, "added": time.time()})
+                old.save_meta()
+            except Exception as exc2:  # noqa: BLE001
+                log.warning("session %s: could not continue after the failed handoff: %s", sid, exc2)
             return
         if meta.get("browser_sites"):
             new.meta["browser_sites"] = list(meta["browser_sites"])     # sites approved for the work stay approved
@@ -2721,6 +2761,17 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         return {"session": session.snapshot()}
 
     # everything below needs an active session
+    if t == "send":
+        # a message for a session that was handed off goes to its successor. Looked up before the
+        # session is: asking for the archived one brought it back to life first.
+        seen_ = set()
+        sid_ = str(req.get("sid") or "")
+        while sid_ not in manager.sessions and sid_ in manager.chats and sid_ not in seen_ \
+                and (manager.chats[sid_].get("handed_off_to") in manager.sessions):
+            seen_.add(sid_)
+            sid_ = manager.chats[sid_]["handed_off_to"]
+        if seen_:
+            req = dict(req, sid=sid_)
     session = _session(manager, req.get("sid"))
     engine = session.engine
 
@@ -3252,7 +3303,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
     if t in ("job_tail", "job_wait", "job_stop"):
         job = session.jobs.get(int(req.get("job") or 0))     # "id" is the request id on the wire
         if job is None:
-            raise RequestError("no such job in this session (jobs do not survive a daemon restart)")
+            raise RequestError("no such job in this session")
         if t == "job_stop":
             job.stop()
             return {"job": job.info()}
@@ -3389,6 +3440,12 @@ async def _browser_agent(manager: Manager, client, session: Session, action: str
             tab = br.chrome.tab(session.id, create=False)
             if tab is None:
                 return fail("No page is open in this session's browser yet. Use open first.")
+            # the page may have moved by itself since the last action (a timer, a late redirect): nothing
+            # is read from, or done on, a site the user has not approved
+            if not br.site_allowed(tab.url, _browser_sites(manager, session)):
+                host = br.host_of(tab.url) or tab.url[:80]
+                await run(tab.navigate, "about:blank")
+                return fail(f"The page moved to {host}, a site the user has not approved for this session, so the tab was cleared. Use open with the address if the task needs that site; the user is asked first.")
             before = (len(tab.console), len(tab.network))
             text = ""
             if action == "snapshot":
@@ -3798,7 +3855,7 @@ async def _handle(ws, manager: Manager, token: str) -> None:
 
 
 # request types answered beside the connection, and the group whose members wait for each other per session
-_SLOW_REQUESTS = {"recap": "recap", "brief": "brief", "clone": "clone", "preview": "preview", "deploys": "deploys",
+_SLOW_REQUESTS = {"repos": "repos", "recap": "recap", "brief": "brief", "clone": "clone", "preview": "preview", "deploys": "deploys",
                   "pull": "git", "merge": "git", "pr": "git", "job_wait": "job_wait", "review_wait": "review_wait",
                   "search": "search", "browser": "browser", "wrapped": "stats", "stats_full": "stats", "handoffs": "handoffs", "export": "export"}
 
@@ -3969,10 +4026,10 @@ async def _serve(host: str, port: int) -> None:
         log.info("kcoderd %s listening on ws://%s:%d/ws%s (pid %d)", __version__, host, port,
                  f" and {sock_path}" if sock_path else "", os.getpid())
         updates = asyncio.create_task(_update_loop(manager))
-        prs = asyncio.create_task(_pr_loop(manager))
+        prs = asyncio.create_task(_kept("pull requests", _pr_loop, manager))
         sched = asyncio.create_task(_schedule_loop(manager))
-        pv = asyncio.create_task(_preview_loop(manager))
-        dp = asyncio.create_task(_deploy_loop(manager))
+        pv = asyncio.create_task(_kept("previews", _preview_loop, manager))
+        dp = asyncio.create_task(_kept("deploys", _deploy_loop, manager))
         cond = asyncio.create_task(_conditions_loop(manager))
         awk = asyncio.create_task(_awake_loop(manager))
         bgt = asyncio.create_task(_bgtasks_loop(manager))
@@ -4010,6 +4067,24 @@ async def _schedule_loop(manager: Manager) -> None:
                 manager.broadcast_sessions()
         except Exception as exc:  # noqa: BLE001
             log.warning("schedule loop: %s", exc)
+
+
+async def _kept(name: str, loop_fn, manager: Manager) -> None:
+    """Run one of the daemon's background loops, and start it again if it ever fails: an error in one
+    pass (a session saved mid-archive, a tab that went away) used to end the loop until the next restart."""
+    while not manager.stop.is_set():
+        try:
+            await loop_fn(manager)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("%s loop failed; starting it again", name)
+            try:
+                await asyncio.wait_for(manager.stop.wait(), timeout=5)
+                return
+            except asyncio.TimeoutError:
+                pass
 
 
 async def _preview_loop(manager: Manager) -> None:
@@ -4136,7 +4211,7 @@ def _bgtasks_scan(manager: Manager) -> bool:
         backend = engine.backend
         sid = getattr(backend, "session_id", None) or session.meta.get("claude_session")
         try:
-            if session.bg.refresh(sid, bool(getattr(backend, "process_alive", False))):
+            if session.bg.refresh(sid, bool(getattr(backend, "process_alive", False)), getattr(backend, "_proc_started", None)):
                 changed = True
             if session.bg.running() and hasattr(backend, "_bg_until"):
                 backend._bg_until = max(backend._bg_until, time.monotonic() + 300)   # the idle reaper leaves it up while they run

@@ -23,7 +23,7 @@ class CheckpointError(Exception):
 
 
 def _git(cwd: str, *args: str, check: bool = True, env: dict | None = None) -> str:
-    r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env, timeout=120)
+    r = subprocess.run(["git", "-C", cwd, "-c", "core.quotePath=false", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
     if check and r.returncode != 0:
         raise CheckpointError((r.stderr or r.stdout).strip()[-500:] or f"git {' '.join(args)} failed")
     return r.stdout
@@ -104,8 +104,10 @@ def restore(cwd: str, item: dict) -> None:
     # stage everything (so new files are known), then reset index + files to the tree
     _git(cwd, "add", "-A")
     _git(cwd, "read-tree", "--reset", "-u", item["tree"])
-    _git(cwd, "reset", "-q")        # unstage: the working tree now equals the tree, index matches HEAD
-    _git(cwd, "clean", "-fd", "-q", check=False)   # leftovers that were never in the tree
+    # unstage: the working tree now equals the tree, the index matches HEAD. Nothing is cleaned after
+    # this: a file that was new and uncommitted at the checkpoint is untracked again here, and a
+    # `git clean` took it away right after the restore had brought it back.
+    _git(cwd, "reset", "-q")
 
 
 def drop_after(session_dir: str, cwd: str, sid: str, n: int) -> list:
@@ -151,6 +153,7 @@ def diff_trees(cwd: str, tree_a: str, tree_b: str | None) -> dict:
     stat = _git(cwd, "diff", "--numstat", "-M", tree_a, to, check=False)
     names = _git(cwd, "diff", "--name-status", "-M", tree_a, to, check=False)
     diff = _git(cwd, "diff", "-M", "--no-color", tree_a, to, check=False)
+    from .review import renamed_to
     status = {}
     for line in names.splitlines():
         parts = line.split("\t")
@@ -160,7 +163,7 @@ def diff_trees(cwd: str, tree_a: str, tree_b: str | None) -> dict:
     for line in stat.splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
-            add, dele, path = parts[0], parts[1], parts[-1]
+            add, dele, path = parts[0], parts[1], renamed_to(parts[-1])
             files.append({"path": path, "additions": 0 if add == "-" else int(add), "deletions": 0 if dele == "-" else int(dele),
                           "status": status.get(path, "M"), "binary": add == "-"})
     return {"files": files, "diff": diff[:2_000_000], "from": tree_a, "to": to}

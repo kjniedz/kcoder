@@ -836,6 +836,7 @@ CLAUDE_IDLE_SECONDS = 30 * 60
 # A turn that started background work (run_in_background) keeps its process up at least this long,
 # so the report Claude Code writes when the work finishes has somewhere to go.
 CLAUDE_BACKGROUND_SECONDS = 3 * 3600
+STOP_SECONDS = 5.0                    # how long a stopped turn gets to end by itself before its process is ended
 
 
 def _starts_reply(line: str) -> bool:
@@ -1083,6 +1084,7 @@ class ClaudeCodeBackend:
         self._unprompted = False
         self.on_unprompted = None
         self._bg_until = 0.0                 # monotonic: background work may still report until then (the reaper waits)
+        self._proc_started: float | None = None   # when the process began (epoch): background work launched before it is not its work
 
     def validate(self) -> None:
         if not claude_available():
@@ -1100,6 +1102,9 @@ class ClaudeCodeBackend:
         proc, self._proc = self._proc, None
         self._proc_key = self._proc_session = self._proc_model = None
         self._proc_lines = None
+        self._proc_started = None
+        with self._turn_lock:
+            self._unprompted = False       # a report that process was writing is gone with it
         with _live_lock:
             _live_backends.discard(self)
         if proc is None:
@@ -1155,6 +1160,7 @@ class ClaudeCodeBackend:
         self._proc_session = self.session_id
         self._proc_model = None
         self._proc_used = time.monotonic()
+        self._proc_started = float(record.get("started") or 0) or None
         self._bg_until = time.monotonic() + CLAUDE_BACKGROUND_SECONDS
         _, self._proc_lines, self._proc_err = self._readers(proc, watch=True)
         with _live_lock:
@@ -1189,7 +1195,8 @@ class ClaudeCodeBackend:
                 cb = self.on_unprompted if start else None
                 if cb is not None:
                     try:
-                        cb()
+                        if cb() is False:          # a turn is just ending or starting: ask again in a moment
+                            self._ask_again(proc)
                     except Exception:  # noqa: BLE001 - the reader must keep reading
                         logging.getLogger("kcoderd").exception("claude: unprompted report")
             lines.put(None)
@@ -1224,6 +1231,15 @@ class ClaudeCodeBackend:
         last = messages[-1]
         prompt = _prompt_text(last)
         blocks = _prompt_blocks(last)      # text + image blocks: sent as a stream-json user message
+        if not self.session_id and not getattr(hooks, "claude_args", None):
+            # No Claude session to resume, yet the chat has earlier turns: the message was edited, a turn
+            # was undone, or this is a fork. Claude Code cannot rewind, so it starts over, and it used to
+            # start with the new message alone, knowing nothing of what the pane shows above it.
+            earlier = _carried_history(messages[:-1])
+            if earlier:
+                prompt = earlier + prompt
+                if blocks is not None:
+                    blocks = [{"type": "text", "text": earlier}] + blocks
         trust = getattr(hooks, "trust", "read")
         one_off = bool(getattr(hooks, "claude_args", None))   # recaps: own process, --tools "" etc.
         args = [CLAUDE_BIN, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -1304,7 +1320,9 @@ class ClaudeCodeBackend:
                 spawn_args = list(args)
                 if self.session_id:
                     spawn_args += ["--resume", self.session_id]
+                started = time.time()
                 proc, lines, err = self._spawn(spawn_args, cwd, env, watch=True, hold=(hold_dir(getattr(hooks, "sid", None)), key))
+                self._proc_started = started
                 self._proc, self._proc_lines, self._proc_err = proc, lines, err
                 self._proc_key = key
                 self._proc_session = self.session_id
@@ -1343,6 +1361,76 @@ class ClaudeCodeBackend:
         pinned = bool(model) and model != routing.PLAN_DEFAULT
         self._read_turn(self._proc, self._proc_lines, self._proc_err, messages, model, pinned, hooks, None, None)
 
+    def _ask_again(self, proc) -> None:
+        """Claude Code is writing a report and the engine could not take it yet (a turn was ending or
+        about to start). Offer it again until a turn reads it; it used to wait for the next message, and
+        that message's turn then threw it away."""
+        def run():
+            for _ in range(150):
+                time.sleep(0.2)
+                if not self._unprompted or proc is not self._proc or self._in_turn:
+                    return
+                cb = self.on_unprompted
+                try:
+                    if cb is None or cb() is not False:
+                        return
+                except Exception:  # noqa: BLE001
+                    return
+        threading.Thread(target=run, daemon=True, name="kcoder-report-wait").start()
+
+    def _more_reports(self, proc, lines) -> None:
+        """A turn on the long-lived process is over. If more of Claude Code's own turns are already
+        waiting in the queue (several background tasks finished together, or while kcoderd was down),
+        read them too, one turn each: only the first one was read before, the rest were dropped."""
+        with self._turn_lock:
+            if self._unprompted or self._in_turn or proc is not self._proc:
+                return
+            with lines.mutex:
+                waiting = list(lines.queue)
+            if not any(ln is not None and _starts_reply(ln) for ln in waiting):
+                return
+            self._unprompted = True
+        self._ask_again(proc)
+
+    def _stop_turn(self, proc, lines, hooks) -> bool:
+        """The turn was stopped. Ending the process (what a stop otherwise does) would end the agents,
+        commands and workflows the session left running in the background with it, so when there are
+        any, ask Claude Code to stop just the turn (the stream-json `interrupt` control request) and
+        read up to the result that closes it. False when that did not work out within STOP_SECONDS, or
+        there is nothing in the background to keep: the caller ends the process as before."""
+        keep = getattr(hooks, "background_busy", None)
+        try:
+            wanted = bool(keep and keep()) or self._bg_until > time.monotonic()   # tracked work, or some this turn just started
+        except Exception:  # noqa: BLE001
+            wanted = False
+        if not wanted or proc is not self._proc or proc.poll() is not None:
+            return False
+        try:
+            proc.stdin.write(json.dumps({"type": "control_request", "request_id": f"kcoder-stop-{int(time.time() * 1000)}",
+                                         "request": {"subtype": "interrupt"}}) + "\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            return False
+        deadline = time.monotonic() + STOP_SECONDS
+        while time.monotonic() < deadline:
+            try:
+                line = lines.get(timeout=0.25)
+            except queue.Empty:
+                if proc.poll() is not None:
+                    return False
+                continue
+            if line is None:
+                return False
+            try:
+                d = json.loads(line)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(d, dict) and d.get("type") == "result":
+                self.session_id = d.get("session_id") or self.session_id
+                self._proc_session = self.session_id
+                return True
+        return False
+
     def _read_turn(self, proc, lines, err, messages: list, model: str, pinned: bool, hooks, write, after_result) -> None:
         """Read one turn's stream-json up to its result. `write` sends the prompt first; `after_result`
         (a turn whose prompt waits for Claude Code to finish reporting) sends it after the first result."""
@@ -1378,6 +1466,8 @@ class ClaudeCodeBackend:
             if proc is self._proc:
                 self._proc = None
                 self._proc_key = self._proc_session = None
+                self._proc_started = None
+                self._unprompted = False
                 with _live_lock:
                     _live_backends.discard(self)
 
@@ -1557,7 +1647,8 @@ class ClaudeCodeBackend:
                     if proc is self._proc:
                         break        # the turn is over; the process stays up for the next one
         except Interrupted:
-            drop()
+            if not self._stop_turn(proc, lines, hooks):
+                drop()
             raise
         finally:
             self._in_turn = False
@@ -1566,6 +1657,7 @@ class ClaudeCodeBackend:
                 hooks.proc = None
         flush_assistant()
         if got_result and proc is self._proc:
+            self._more_reports(proc, lines)
             return
         if proc is self._proc:         # EOF without a result: the long-lived process is gone
             self._proc = None
@@ -1632,6 +1724,33 @@ def _args_as_files(args: list) -> list:
         out.append(flag)
         i += 1
     return out
+
+
+CARRY_CHARS = 60_000
+
+
+def _carried_history(messages: list) -> str:
+    """The earlier turns of a chat as text, for a Claude session that starts without them."""
+    from . import chatlog
+    from .engine import REPORT_NOTE
+    lines = []
+    for m in messages:
+        if m.get("role") == "user" and chatlog.is_user_turn(m):
+            t = chatlog.user_text(m).strip()
+            if t and t != REPORT_NOTE:
+                lines.append("User: " + t)
+        elif m.get("role") == "assistant":
+            t = chatlog.assistant_text(m).strip()
+            if t:
+                lines.append("Assistant: " + t)
+    if not lines:
+        return ""
+    body = "\n\n".join(lines)
+    if len(body) > CARRY_CHARS:
+        body = "[...]\n" + body[-CARRY_CHARS:]
+    return ("[The conversation so far in this chat, as text. It is given this way because the chat was edited, "
+            "rewound or forked, so this is a new Claude Code session. Tool calls are left out; the files on disk are the record of the work.]\n\n"
+            + body + "\n\n[The message to answer now]\n\n")
 
 
 def _prompt_text(msg: dict) -> str:

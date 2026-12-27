@@ -318,8 +318,11 @@ inside its session's Claude Code. On the Mac and Linux that process outlives
 kcoderd, so agents, backgrounded commands and workflows keep running through
 a restart or an update, and their report still arrives. Archiving a session
 with work running waits for it: the session shows "archives when done" and
-goes by itself; archive it again to stop the work and archive now. Deleting
-a session, or stopping its turn, still ends its background work.
+goes by itself; archive it again to stop the work and archive now. Stopping
+a turn leaves the background work running (kcoder asks Claude Code to end
+just the turn; if it does not within five seconds the process is ended as
+before), and so does a restart in the middle of a turn. Deleting a session
+ends its background work.
 
 When Claude Code sends an agent or a job off in the background and ends its
 turn ("I'll report back when they finish"), the report it writes once the

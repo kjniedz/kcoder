@@ -143,8 +143,11 @@ output back when it finishes, or, if it has moved on, a message with the
 result and the last lines of output when the job ends. While a job runs
 after the turn, the session's dot, border and sidebar badge are yellow
 ("job running") rather than the idle green. `kcoder job ls / tail
-/ wait / stop` work from the session's shell. Jobs do not survive a daemon
-restart; the pane marks them lost.
+/ wait / stop` work from the session's shell. A job runs under a small
+runner of its own, not under kcoderd, so it carries on through a restart or
+an update: the next kcoderd follows its log again, and a job that ended
+meanwhile still sends the session its result. Only a restart of the machine
+loses a job; the pane marks it lost.
 
 **Connectors.** The Claude plan dialog (the Claude button in the status
 bar) lists every MCP server Claude Code knows, the claude.ai connectors

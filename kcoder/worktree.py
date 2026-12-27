@@ -30,7 +30,14 @@ def _git(cwd: str, *args, check: bool = True, timeout: int = 120, env: dict | No
 
 
 def _slug(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "session"
+    """A session name as a folder and branch name. Dots never lead, end or repeat: a session named
+    ".." used to resolve to the folder that holds every worktree (which was then cleared as a
+    "stale leftover"), and git refuses such branch names anyway."""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name)
+    slug = re.sub(r"\.{2,}", ".", slug).strip("-.")
+    if slug.endswith(".lock"):
+        slug = slug[:-5] + "-lock"
+    return slug or "session"
 
 
 def create_worktree(root: str, name: str, start: str | None = None) -> dict:
@@ -38,10 +45,20 @@ def create_worktree(root: str, name: str, start: str | None = None) -> dict:
     commit or branch to branch from (default: the repo's HEAD); forks pass
     the parent session's branch so they begin with the same files."""
     root = os.path.abspath(root)
-    slug = _slug(name)
-    branch = f"kcoder/{slug}"
     repo_key = f"{os.path.basename(root.rstrip('/'))}-{hashlib.sha1(root.encode()).hexdigest()[:6]}"
-    path = os.path.join(WORKTREES_DIR, repo_key, slug)
+    # Two names can come to the same slug ("fix bug" and "fix-bug", or any two names without ASCII
+    # letters), and a branch outlives its archived session: the second session then landed on the
+    # first one's branch, or lost its worktree. Each session gets a folder and a branch of its own.
+    base_slug = slug = _slug(name)
+    n = 1
+    while True:
+        branch = f"kcoder/{slug}"
+        path = os.path.join(WORKTREES_DIR, repo_key, slug)
+        taken = os.path.exists(os.path.join(path, ".git")) or bool(_git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).strip())
+        if not taken or n > 500:
+            break
+        n += 1
+        slug = f"{base_slug}-{n}"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
         if os.path.exists(os.path.join(path, ".git")):
@@ -51,6 +68,8 @@ def create_worktree(root: str, name: str, start: str | None = None) -> dict:
     if not _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip():
         raise GitError("the repository has no commits yet; make one first")
     base = _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() or "HEAD"
+    if base == "HEAD":      # a detached HEAD (a tag, a bisect): the commit itself, or the review would compare the branch with its own tip
+        base = _git(root, "rev-parse", "HEAD").strip() or "HEAD"
     if _git(root, "rev-parse", "--verify", "--quiet", branch, check=False).strip():
         _git(root, "worktree", "add", path, branch)
     else:

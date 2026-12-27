@@ -48,9 +48,17 @@ def load_config() -> dict:
 
 def save_config(config: dict) -> None:
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(CREDENTIALS_PATH, "w", encoding="utf-8") as f:
+    # written beside the file with owner-only rights from the start, then moved into place: the keys
+    # were readable by others until the chmod, and a crash mid-write left a file that read as "no keys"
+    tmp = CREDENTIALS_PATH + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
-    os.chmod(CREDENTIALS_PATH, 0o600)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, CREDENTIALS_PATH)
 
 
 def delete_credentials() -> bool:

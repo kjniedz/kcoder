@@ -72,8 +72,9 @@ class Tracker:
         hits = glob.glob(os.path.join(claude_home(), "projects", "*", sid + ".jsonl"))
         return max(hits, key=os.path.getmtime) if hits else None
 
-    def refresh(self, claude_session: str | None, process_alive: bool) -> bool:
-        """Read what is new. Returns True when something a client would see changed."""
+    def refresh(self, claude_session: str | None, process_alive: bool, started: float | None = None) -> bool:
+        """Read what is new. Returns True when something a client would see changed. `started`: when
+        the session's Claude Code process began."""
         if not claude_session:
             return False
         if claude_session != self.claude_session:
@@ -103,6 +104,12 @@ class Tracker:
                 if not process_alive:       # the Claude Code process is gone, and its background work with it
                     t["status"], t["ended"] = "stopped", time.time()
                     t["summary"] = t.get("summary") or "Claude Code exited before it finished"
+                elif started and t.get("since") and float(t["since"]) < started - 5:
+                    # launched under an earlier process (replaced when the model, the trust level or the
+                    # instructions changed, or gone before a restart): it went with that one. Nothing would
+                    # ever say so, and the task stayed "running" for good, which held back the handoff.
+                    t["status"], t["ended"] = "stopped", time.time()
+                    t["summary"] = t.get("summary") or "Claude Code was restarted before it finished"
                 elif t["kind"] == "agent":
                     self._agent_now(t)
                 elif t["kind"] == "workflow":
@@ -129,6 +136,12 @@ class Tracker:
                 continue
             self._row(row)
 
+    def _new_launch(self, tid: str, row: dict) -> bool:
+        """A launch row starts a task, unless that same launch is already known (an id seen again with a
+        later time is a new launch under that id)."""
+        t = self.tasks.get(tid)
+        return t is None or _ts(row.get("timestamp")) > float(t.get("since") or 0)
+
     def _row(self, row: dict) -> None:
         content = _content(row)
         text = content if isinstance(content, str) else ""
@@ -152,7 +165,7 @@ class Tracker:
                     launch = self.launches.get(b.get("tool_use_id"))
                     if isinstance(res, dict) and res.get("taskType") == "local_workflow" and res.get("taskId"):
                         tid = str(res["taskId"])
-                        if tid not in self.tasks:      # a workflow: several agents under one task, in its own folder
+                        if self._new_launch(tid, row):      # a workflow: several agents under one task, in its own folder
                             self.tasks[tid] = {"id": tid, "kind": "workflow", "description": str(res.get("workflowName") or "workflow"),
                                                "command": "", "agent_type": "", "status": "running", "since": _ts(row.get("timestamp")),
                                                "ended": None, "summary": "", "doing": "", "steps": 0, "active": None, "output_file": None,
@@ -160,7 +173,7 @@ class Tracker:
                                                "dir": str(res.get("transcriptDir") or ""), "agents": []}
                     elif launch and isinstance(res, dict):
                         tid = res.get("agentId") if res.get("isAsync") else res.get("backgroundTaskId")
-                        if tid and tid not in self.tasks:
+                        if tid and self._new_launch(str(tid), row):
                             body = b.get("content")
                             body = body if isinstance(body, str) else " ".join(x.get("text", "") for x in body or [] if isinstance(x, dict))
                             m = _OUTPUT_FILE.search(body or "")

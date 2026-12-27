@@ -5,6 +5,42 @@ is in `git log`.
 
 ## Unreleased
 
+- Background jobs (`kcoder job run`) keep running through a kcoder restart or
+  update, and a job that ended meanwhile still sends its result to the
+  session. They used to be marked lost.
+- Stopping a turn no longer ends the agents, commands and workflows the
+  session left running in the background, and neither does a restart in the
+  middle of a turn.
+- After editing a message, undoing a turn or forking a chat, Claude is given
+  the conversation so far. It used to answer the new message knowing nothing
+  of what the pane showed above it.
+- Undo keeps files that were new and not yet committed at the point it goes
+  back to. It restored them and then deleted them again.
+- A session named `..` can no longer clear the folder that holds every
+  worktree, and two names that come to the same folder name ("fix bug" and
+  "fix-bug") each get their own worktree and branch.
+- Text from Claude can no longer act as part of the app: a reply carrying
+  HTML could put an invisible "approve" button over the window.
+- The session browser checks the site before every action, snapshots and
+  screenshots included, and refuses addresses with a backslash.
+- A long chat stays whole after the app reconnects, so "undo to here", edit
+  and fork go to the turn you clicked; chats with more than 3000 events show
+  new replies again.
+- A confirm or prompt opened from a dialog no longer closes that dialog:
+  rejecting one hunk keeps the changes view open, "new key" shows the new
+  phone code.
+- When several background tasks finish together, each report reaches the
+  chat. Only the first one did.
+- A background task whose Claude Code process was replaced no longer shows as
+  running for ever (which also held back handoffs).
+- The stats page has a weekly limit card for each Claude account.
+- Smaller fixes: files with non-ASCII names in the changes view and the
+  secret check; editing a hunk keeps CRLF line endings; a session started
+  from a detached HEAD reviews against the right commit; a search hit scrolls
+  to its message; a shell pane works again after a reconnect; deleting a chat
+  clears its split pane; the session browser's buttons no longer fire twice;
+  a failed handoff still answers the message; saved API keys are written
+  safely; sessions that could not load as kcoder started are tried again.
 - Background agents, backgrounded commands and workflows keep running through
   a kcoder restart or update (Mac and Linux): the session's Claude Code
   process now outlives kcoderd, and its report still arrives in the chat.

@@ -372,6 +372,12 @@ async function onConnected() {
   setTimeout(maybeMorningBrief, 1500);
   setTimeout(maybeWrapped, 4000);
   for (const sid of state.sessions.keys()) loadEvents(sid, 80);
+  // a shell open in a pane: its terminal on the daemon's side went with the connection (or with kcoderd).
+  // Open it again; before, typing into it did nothing and nothing said why.
+  for (const [sid, sh] of state.shells) {
+    if (!sh.open || !state.sessions.has(sid)) continue;
+    request('shell_open', { sid, cols: sh.term.cols, rows: sh.term.rows }).then(() => sh.term.writeln('\r\n\x1b[2m[reconnected]\x1b[0m')).catch((e) => { sh.open = false; sh.term.writeln('\r\n\x1b[31m' + e.message + '\x1b[0m'); });
+  }
   // a pane slot (or the last open chat) left pointing at a chat that was archived since is emptied, not
   // loaded: attaching to an archived chat resumes it, so it would come back to life on every start
   const gone = (sid) => !!sid && !!liveIds && !liveIds.has(sid) && !state.sessions.has(sid);
@@ -379,6 +385,9 @@ async function onConnected() {
   if (gone(state.sid)) { state.sid = null; localStorage.removeItem('kcoder.sid'); }
   for (const sid of state.layout.panes) if (sid) loadEvents(sid, -1);
   if (state.sid && !state.events.has(state.sid)) await loadEvents(state.sid, -1);
+  // the chat open in front (the wall's focused pane, the phone's only chat): whole too. With only its
+  // last 80 events its turns were counted from the cut, so "undo to here" went back to the wrong turn.
+  for (const sid of new Set([state.focus, state.sid])) if (sid && state.sessions.has(sid)) loadEvents(sid, -1);
   syncSid();
   renderAll();
   if (!state._setupShown && (((state.providers || []).length && !state.providers.some((p) => p.configured)) || (state.github && !state.github.connected))) { state._setupShown = true; setupDialog(); }
@@ -472,7 +481,10 @@ function onEvent(sid, ev) {
   if (ev.t === 'turn_end') { const s = state.sessions.get(sid); if (s && s.project && s.project.git) gitStatus(sid, false).catch(() => {}); }
   if (ev.t === 'usage' || (ev.t === 'git' && ev.commit)) mineOnEvent(sid, ev);
   store.list.push(ev);
-  if (store.list.length > 3000) store.list.splice(0, store.list.length - 3000);
+  // Only a chat that is not open (its last events, for previews) is cut. An open chat keeps every event:
+  // its turns are numbered from the first one, and cutting the head made new replies vanish (the log
+  // is appended to by count) and sent undo, edit and fork to the wrong turn.
+  if (!store.loaded && store.list.length > 3000) { store.list.splice(0, store.list.length - 2000); store.cut = (store.cut || 0) + 1; }
   if (ev.t === 'approval_request' && state.dialog === 'inbox') renderInbox();
   queueRender(sid);
 }
@@ -510,10 +522,15 @@ function renderMarkdown(text) {
   let html;
   try { html = marked.parse(text || ''); } catch { html = '<pre>' + esc(text) + '</pre>'; }
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  for (const el of doc.querySelectorAll('script,iframe,object,embed,style,link,meta')) el.remove();
+  // A reply is text to read, never part of the app: no forms or buttons, and none of the attributes the
+  // app's own click handlers and styles go by (data-act="approve" on a full-window div approved a
+  // waiting tool call on the next click; <base> sent attachment links, token included, to another host).
+  for (const el of doc.querySelectorAll('script,iframe,object,embed,style,link,meta,base,form,input,button,textarea,select,svg,math,dialog,template,frame,frameset,audio,video')) el.remove();
   for (const el of doc.querySelectorAll('*')) {
     for (const a of Array.from(el.attributes)) {
-      if (/^on/i.test(a.name) || (/^(href|src)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) el.removeAttribute(a.name);
+      if (/^on/i.test(a.name) || /^(data-|aria-)/i.test(a.name) || /^(style|id|name|formaction|xlink:href|srcset|contenteditable|draggable|tabindex|popover|popovertarget|slot|is)$/i.test(a.name)
+        || (a.name.toLowerCase() === 'class' && !(el.tagName === 'CODE' && /^language-[\w+#.-]+$/.test(a.value)))
+        || (/^(href|src|action|poster)$/i.test(a.name) && /^\s*(javascript|vbscript|data:text\/html)/i.test(a.value))) el.removeAttribute(a.name);
     }
     if (el.tagName === 'A') { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener'); }
   }
@@ -1074,7 +1091,7 @@ function renderLogInto(holder, log, sid, store, opts, scroller) {
   const working = !!(sess && sess.status === 'working') || streaming;
   if (r && working && (!r.working || store.list.slice(r.count).some((e) => e.t === 'user'))) holder._pin = true;
   const stick = !r || nearBottom(scroller) || (working && holder._pin !== false);
-  const incremental = r && r.sid === sid && r.store === store && r.optsKey === optsKey && !opts.tail && r.count <= store.list.length;
+  const incremental = r && r.sid === sid && r.store === store && r.optsKey === optsKey && !opts.tail && r.count <= store.list.length && r.cut === (store.cut || 0);
   let changed = true;
   if (!incremental) {
     log.innerHTML = buildChatHtml(store, sid, opts);
@@ -1119,7 +1136,7 @@ function renderLogInto(holder, log, sid, store, opts, scroller) {
     }
   }
   if (!incremental || changed) groupTools(log);
-  holder._rendered = { sig: 1, sid, store, optsKey, count: store.list.length, live: store.live, streaming, working, status, toolSig, toolIds: Object.keys(store.toolLive || {}) };
+  holder._rendered = { sig: 1, sid, store, optsKey, count: store.list.length, cut: store.cut || 0, live: store.live, streaming, working, status, toolSig, toolIds: Object.keys(store.toolLive || {}) };
   const jump = holder.querySelector ? holder.querySelector('.jump') : null;
   if (stick) { scroller.scrollTop = scroller.scrollHeight; if (jump) jump.hidden = true; holder._pin = true; requestAnimationFrame(() => { if (holder._pin !== false && scroller.isConnected) scroller.scrollTop = scroller.scrollHeight; }); }
   else if (jump && changed) jump.hidden = false;
@@ -1186,7 +1203,7 @@ function wirePane(pane, sid) {
     if (e.target.classList.contains('more')) { phonePaneMenu(sid); return; }
     if (e.target.classList.contains('full')) { togglePhoneFull(); return; }
     if (e.target.closest('a')) return;
-    const chip = e.target.closest('[data-act]'); if (chip) { handleAction(chip, sid); return; }
+    if (e.target.closest('[data-act]')) return;      // the pane's own click handler (below) runs the chip; here it ran a second time
     focusPane(state.focus === sid ? null : sid);
   });
   pane.addEventListener('click', (e) => {
@@ -1598,7 +1615,7 @@ async function jumpTo(sid, turn) {
   await loadEvents(sid, -1);
   assignPane(state.layout.focus, sid);
   setTimeout(() => {
-    const pane = $$('.pane[data-sid]').find((p) => p.dataset.sid === sid); if (!pane) return;
+    const pane = $$('.cpane[data-sid], .pane[data-sid]').find((p) => p.dataset.sid === sid && p.offsetParent !== null); if (!pane) return;
     const el = pane.querySelector(`.msg-user[data-turn="${turn}"]`) || pane.querySelector('.msg-user');
     if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600); }
   }, 250);
@@ -1658,7 +1675,7 @@ async function chatMenu(sid) {
     else if (choice === 'export') await exportChat(sid);
     else if (choice === 'archive') await archiveChat(sid);
     else if (choice === 'unarchive') await openChat(sid);
-    else if (choice === 'delete' && await confirmDialog('Delete this chat?', 'Its history is removed from disk.')) { await request('delete', { sid }); if (state.sid === sid) state.sid = null; }
+    else if (choice === 'delete' && await confirmDialog('Delete this chat?', 'Its history is removed from disk.')) { await request('delete', { sid }); if (state.sid === sid) state.sid = null; state.layout.panes.forEach((p, i) => { if (p === sid) assignPane(i, null); }); }
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -2262,18 +2279,40 @@ function onShellData(sid, b64, exit) {
 // ----------------------------------------------------------------------
 // dialogs
 // ----------------------------------------------------------------------
-function openDialog(html, name) {
-  const ov = $('#overlay'); ov.hidden = false; ov.innerHTML = `<div class="dialog">${html}</div>`; state.dialog = name;
+// `over`: a short question (confirm, prompt, pick) asked from inside a dialog. It sits on top of that
+// dialog and gives it back when answered; it used to replace it, so rejecting one hunk closed the
+// whole changes view and "new key" closed the phone dialog before the new code was shown.
+function openDialog(html, name, over) {
+  const ov = $('#overlay');
+  const under = over && !ov.hidden && state.dialog ? ov.lastElementChild : null;
+  if (under) {
+    const el = document.createElement('div'); el.className = 'dialog'; el.innerHTML = html;
+    state._over = { el, under, shown: under.style.display, name: state.dialog, reject: state._dialogReject, prev: state._over || null };
+    under.style.display = 'none'; ov.appendChild(el); state.dialog = name; state._dialogReject = null;
+    const first = el.querySelector('input, textarea, select, button'); if (first) setTimeout(() => first.focus(), 10);
+    return el;
+  }
+  state._over = null;
+  ov.hidden = false; ov.innerHTML = `<div class="dialog">${html}</div>`; state.dialog = name;
   const first = ov.querySelector('input, textarea, select, button'); if (first) setTimeout(() => first.focus(), 10);
   return ov.firstElementChild;
 }
-function closeDialog() { const ov = $('#overlay'); ov.hidden = true; ov.innerHTML = ''; state.dialog = null; if (state._dialogReject) { const r = state._dialogReject; state._dialogReject = null; r(null); } }
+function closeDialog() {
+  const top = state._over;
+  if (top && top.el.isConnected && top.under.isConnected) {      // the question on top goes, the dialog under it is back
+    state._over = top.prev; top.el.remove(); top.under.style.display = top.shown; state.dialog = top.name;
+    const r = state._dialogReject; state._dialogReject = top.reject; if (r) r(null);
+    return;
+  }
+  state._over = null;
+  const ov = $('#overlay'); ov.hidden = true; ov.innerHTML = ''; state.dialog = null; if (state._dialogReject) { const r = state._dialogReject; state._dialogReject = null; r(null); }
+}
 $('#overlay').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeDialog(); });
 
 function promptDialog(title, help, value = '', multiline = false) {
   return new Promise((resolve) => {
+    const d = openDialog(`<h2>${esc(title)}</h2><div class="body">${help ? `<div class="help">${esc(help)}</div>` : ''}${multiline ? `<textarea id="dlg-in">${esc(value)}</textarea>` : `<input id="dlg-in" value="${esc(value)}">`}</div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">ok</button></div>`, 'prompt', true);
     state._dialogReject = resolve;
-    const d = openDialog(`<h2>${esc(title)}</h2><div class="body">${help ? `<div class="help">${esc(help)}</div>` : ''}${multiline ? `<textarea id="dlg-in">${esc(value)}</textarea>` : `<input id="dlg-in" value="${esc(value)}">`}</div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">ok</button></div>`, 'prompt');
     const inp = $('#dlg-in', d);
     const done = (v) => { state._dialogReject = null; closeDialog(); resolve(v); };
     d.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (!b) return; done(b.dataset.x === 'ok' ? inp.value.trim() : null); });
@@ -2282,17 +2321,21 @@ function promptDialog(title, help, value = '', multiline = false) {
 }
 function confirmDialog(title, help) {
   return new Promise((resolve) => {
+    const d = openDialog(`<h2>${esc(title)}</h2><div class="body"><div class="help">${esc(help || '')}</div></div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">confirm</button></div>`, 'confirm', true);
     state._dialogReject = resolve;
-    const d = openDialog(`<h2>${esc(title)}</h2><div class="body"><div class="help">${esc(help || '')}</div></div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">confirm</button></div>`, 'confirm');
     d.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (!b) return; state._dialogReject = null; closeDialog(); resolve(b.dataset.x === 'ok'); });
   });
 }
 function chooseDialog(title, items) {
   return new Promise((resolve) => {
+    const d = openDialog(`<h2>${esc(title)}<span class="spacer"></span><button data-x="close" title="close">✕</button></h2><div class="list">${items.map(([k, l, h], i) => `<div class="item${i === 0 ? ' sel' : ''}" data-k="${esc(k)}"><span>${esc(l)}</span>${h ? `<span class="meta"><kbd>${esc(h)}</kbd></span>` : ''}</div>`).join('')}</div>`, 'choose', true);
     state._dialogReject = resolve;
-    const d = openDialog(`<h2>${esc(title)}<span class="spacer"></span><button data-x="close" title="close">✕</button></h2><div class="list">${items.map(([k, l, h], i) => `<div class="item${i === 0 ? ' sel' : ''}" data-k="${esc(k)}"><span>${esc(l)}</span>${h ? `<span class="meta"><kbd>${esc(h)}</kbd></span>` : ''}</div>`).join('')}</div>`, 'choose');
     d.addEventListener('click', (e) => { if (e.target.closest('[data-x="close"]')) { closeDialog(); return; } const it = e.target.closest('[data-k]'); if (!it) return; state._dialogReject = null; closeDialog(); resolve(it.dataset.k); });
   });
+}
+function askNotifications() {
+  if (!('Notification' in window)) { toast('this window has no browser notifications; the Mac app sends system notifications by itself'); return; }
+  Promise.resolve(Notification.requestPermission()).then((p) => toast('notifications: ' + p)).catch((e) => toast(e.message, 'err'));
 }
 function infoDialog(title, html) { openDialog(`<h2>${esc(title)}<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body">${html}</div>`, 'info').addEventListener('click', (e) => { if (e.target.closest('[data-x]')) closeDialog(); }); }
 
@@ -2453,7 +2496,7 @@ function paletteItems() {
     ['settings', () => settingsDialog()], ['customize (theme, style, colours, conditions)', () => customizeDialog()], ['about kcoder', () => aboutDialog()], ['your Claude plan (connect, limits)', () => claudeDialog()],
     ['connect your AI (sign in to a provider)', () => setupDialog()], ['connect GitHub (commit identity)', () => setupDialog()], 
 ['toggle broadcast (send to all panes)', toggleBroadcast], 
-    ['toggle sound', toggleSound], ['enable browser notifications', () => Notification.requestPermission().then((p) => toast('notifications: ' + p))],
+    ['toggle sound', toggleSound], ['enable browser notifications', askNotifications],
     ['set default trust for new sessions', async () => { const v = await chooseDialog('Default trust for new sessions', [['auto', 'auto - never ask'], ['write', 'write - gate shell'], ['read', 'read - gate writes + shell'], ['none', 'none - ask for everything']]); if (v) { const r = await request('config', { default_trust: v }); state.config = r.config; toast('default trust: ' + v, 'ok'); } }],
     ['toggle auto-publish of local folders to GitHub', async () => { const on = !(state.config && state.config.auto_publish === true); const r = await request('config', { auto_publish: on }); state.config = r.config; toast('auto-publish to GitHub: ' + (on ? 'on' : 'off'), 'ok'); }],
     ['set daily spend cap', async () => { const v = await promptDialog('Daily spend cap (USD, 0 = none)', 'Sessions pause when today\'s spend reaches it.', String(state.stats.daily_cap_usd || 0)); if (v != null) await request('config', { daily_cap_usd: Number(v) || 0 }); }],
@@ -2908,7 +2951,7 @@ async function settingsDialog() {
   d.addEventListener('click', (e) => {
     const b = e.target.closest('[data-x]'); if (!b) return;
     const x = b.dataset.x; closeDialog();
-    ({ claude: claudeDialog, setup: () => setupDialog(), phone: phoneDialog, notif: () => Notification.requestPermission().then((p) => toast('notifications: ' + p)),
+    ({ claude: claudeDialog, setup: () => setupDialog(), phone: phoneDialog, notif: askNotifications,
        update: checkUpdates, restart: restartDaemon, about: aboutDialog, uninstall: uninstallDialog, customize: customizeDialog }[x] || (() => {}))();
   });
 }
@@ -3396,7 +3439,8 @@ function renderBrowserPane(body, sid) {
     });
     typeEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key !== 'Enter') return; e.preventDefault(); const t = typeEl.value; typeEl.value = ''; if (t) act('text', { text: t }); else act('key', { key: 'Enter' }); });
     urlEl.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); urlEl.blur(); act('open', { url: urlEl.value.trim() }); } });
-    body.addEventListener('click', async (e) => {
+    if (body._brClick) body.removeEventListener('click', body._brClick);     // the pane body outlives its content: one listener, the newest
+    body.addEventListener('click', body._brClick = async (e) => {
       const b = e.target.closest('[data-br]'); if (!b) return;
       const k = b.dataset.br;
       if (k === 'go') { toast(urlEl.value.trim() ? 'opening…' : 'opening this project\'s dev server…'); await act('open', { url: urlEl.value.trim() }); }
@@ -4389,6 +4433,13 @@ async function renderStatsView(force) {
     if (state.view !== 'stats') return;
   }
   if (!statsData.quota || force) { try { statsData.quota = (await request('quota')).quota; } catch { statsData.quota = { source: 'none' }; } }
+  if (!statsData.quotas || force) {      // each added Claude account has its own week: a card for every one that has a meter
+    const more = [];
+    for (const a of (((state.claude || {}).accounts) || []).filter((x) => x.id && x.id !== 'default')) {
+      try { const q = (await request('quota', { account: a.id })).quota; if (q && q.source !== 'none') more.push({ ...q, account: q.account || a.id }); } catch {}
+    }
+    statsData.quotas = more;
+  }
   if (!statsData.wrapped || force) { try { statsData.wrapped = await request('wrapped', { action: 'list' }); } catch { statsData.wrapped = { cards: [], keys: {} }; } }
   const d = statsData; const S = d.summary; const m = state.statsMetric;
   // the period every number on the page is for: a day, today, the last N days, or all time
@@ -4523,7 +4574,7 @@ async function renderStatsView(force) {
     { k: 'insertions', label: '+', f: (c) => plus(c.insertions) }, { k: 'deletions', label: '-', f: (c) => minus(c.deletions) }, { k: 'files', label: 'files', f: (c) => fmtInt(c.files) },
     { k: 'pushed', label: 'state', f: (c) => `<span class="badge ${c.pushed ? 'pushed' : 'local'}">${c.pushed ? 'pushed' : 'local only'}</span>`, cls: 'l', sort: (c) => (c.pushed ? 1 : 0) },
   ], d.commits, { sort: { key: 'ts', dir: -1 }, tall: true, fixed: true, row: (c) => ` data-sha="${esc(c.sha)}"`, empty: 'no commits from sessions in this range' });
-  const quotaCard = quotaCardHtml(d.quota, m === 'quota');
+  const quotaCard = quotaCardHtml(d.quota, m === 'quota') + (d.quotas || []).map((q) => quotaCardHtml(q, m === 'quota', true)).join('');
   box.innerHTML = `
     <div class="stats-head"><h2>stats</h2>
       <div class="seg" id="stats-range">${[[1, 'today'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [0, 'all time']].map(([n, l]) => `<button data-days="${n}" class="${!state.statsDate && !RG && state.statsDays === n ? 'active' : ''}">${l}</button>`).join('')}</div>
@@ -4675,8 +4726,9 @@ async function saveWrappedPng(card) {
   const dataUrl = c.toDataURL('image/png');
   await saveFile(`kcoder-wrapped-${card.key}.png`, dataUrl.split(',')[1], 'image/png', { binary: true });
 }
-function quotaCardHtml(q, hl) {
+function quotaCardHtml(q, hl, extra) {
   q = q || { source: 'none' };
+  const who = quotaAccountName(q);
   const pct = Math.round((q.utilization || 0) * 100);
   const src = q.source === 'provider' ? '<span class="badge">from Claude Code</span>' : q.source === 'estimate' ? '<span class="badge est">estimate</span>' : '<span class="badge est">no data</span>';
   const days = (q.daily || []); const mx = Math.max(1, ...days.map((r) => r.tokens));
@@ -4694,7 +4746,7 @@ function quotaCardHtml(q, hl) {
       ${week}${five}${bars}
       <div class="row"><span>quota shift</span><b>${q.shift_active ? '<span class="warn">on: small turns run on the cheaper model</span>' : q.shift_enabled ? 'armed · the forecast is fine' : 'off <span class="dim">(Settings)</span>'}</b></div>
       <div class="help plain">${esc(q.source_label || '')}. Warnings at 75% and 90%.</div>`;
-  return `<div class="card quota${hl ? ' hl' : ''}" id="quota-card"><h3>${esc(q.label && q.source !== 'none' ? q.label : 'weekly plan limit')} ${src}<span class="spacer"></span><span class="dim">${q.seen ? 'reported ' + age(q.seen) + ' ago' : ''}</span></h3>${body}</div>`;
+  return `<div class="card quota${hl ? ' hl' : ''}"${extra ? '' : ' id="quota-card"'}><h3>${esc(q.label && q.source !== 'none' ? q.label : 'weekly plan limit')}${who ? ` <span class="dim">· ${esc(who)}</span>` : ''} ${src}<span class="spacer"></span><span class="dim">${q.seen ? 'reported ' + age(q.seen) + ' ago' : ''}</span></h3>${body}</div>`;
 }
 const DAILY_COLS = [
   { k: 'date', label: 'day', f: (r) => fmtDate(r.date), cls: 'l' }, { k: 'input', label: 'tokens in', f: (r) => fmtTokens(r.input) }, { k: 'output', label: 'out', f: (r) => fmtTokens(r.output) }, { k: 'total', label: 'total', f: (r) => fmtTokens(r.total) },

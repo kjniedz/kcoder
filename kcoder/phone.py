@@ -187,8 +187,13 @@ class Phone:
             self._wait_connected()
             return self.status()
         r = _call(relay, "POST", "/v1/installs", body={"name": compat.hostname()})
+        before = self.state
         self.state = {"relay": relay, "install_id": r["install_id"], "install_token": r["install_token"], "key": _b64u(secrets.token_bytes(32))}
-        self._register_key()
+        try:
+            self._register_key()
+        except Exception:
+            self.state = before        # the relay did not take the key: not enabled, as before
+            raise
         save_state(self.state)
         self.restart()   # not start(): a tunnel still retrying an earlier relay would keep its error and its target
         self._wait_connected()
@@ -210,8 +215,13 @@ class Phone:
         """A new key: every phone paired so far is cut off until it scans again."""
         if not self.enabled():
             raise PhoneError("the phone is not enabled")
+        old = self.state["key"]
         self.state["key"] = _b64u(secrets.token_bytes(32))
-        self._register_key()
+        try:
+            self._register_key()
+        except Exception:
+            self.state["key"] = old    # the relay never heard of the new key: the phones paired so far keep working
+            raise
         save_state(self.state)
         return self.status()
 

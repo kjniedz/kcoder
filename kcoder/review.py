@@ -23,7 +23,7 @@ class ReviewError(Exception):
 
 
 def _git(cwd: str, *args: str, check: bool = True, env: dict | None = None, input_text: str | None = None) -> str:
-    r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env, input=input_text)
+    r = subprocess.run(["git", "-C", cwd, "-c", "core.quotePath=false", *args], capture_output=True, text=True, encoding="utf-8", errors="surrogateescape", env=env, input=input_text)
     if check and r.returncode != 0:
         raise ReviewError((r.stderr or r.stdout).strip()[-600:] or f"git {' '.join(args)} failed")
     return r.stdout
@@ -86,10 +86,19 @@ def changes(cwd: str, base_branch: str | None) -> dict:
     for line in stat.splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
-            add, dele, path = parts[0], parts[1], parts[-1]
+            add, dele, path = parts[0], parts[1], renamed_to(parts[-1])
             files.append({"path": path, "additions": 0 if add == "-" else int(add), "deletions": 0 if dele == "-" else int(dele),
                           "status": status.get(path, "M"), "binary": add == "-"})
     return {"base": base, "tree": tree, "files": files, "diff": diff[:2_000_000], "hunks": split_hunks(diff)}
+
+
+def renamed_to(path: str) -> str:
+    """`--numstat -M` names a renamed file as `old => new` or `dir/{old => new}/file`: the new path."""
+    if " => " not in path:
+        return path
+    if "{" in path and "}" in path:
+        return re.sub(r"\{.*? => (.*?)\}", r"\1", path).replace("//", "/")
+    return path.split(" => ", 1)[1]
 
 
 def split_hunks(diff: str) -> list:
@@ -109,6 +118,11 @@ def split_hunks(diff: str) -> list:
             continue
         if cur is None and not line.startswith("@@"):
             file_header.append(line)
+            # the ---/+++ lines name each side alone (the `diff --git` line is ambiguous for a path with " b/" in it)
+            if line.startswith("--- a/"):
+                old_path = line[6:].rstrip("\n").rstrip("\t")
+            elif line.startswith("+++ b/"):
+                path = line[6:].rstrip("\n").rstrip("\t")
             continue
         if line.startswith("@@"):
             if cur:
@@ -141,17 +155,20 @@ def edit_hunk(cwd: str, hunk: dict, new_text: str) -> None:
     path = os.path.join(cwd, hunk["path"])
     if not os.path.isfile(path):
         raise ReviewError(f"{hunk['path']} does not exist in the worktree")
-    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+    with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:     # newline="": the file's own line endings stay
         lines = f.read().splitlines(keepends=True)
+    crlf = sum(1 for ln in lines if ln.endswith("\r\n")) * 2 > len(lines)
+    if crlf:
+        new_text = new_text.replace("\r\n", "\n").replace("\n", "\r\n")
     start = max(0, hunk["new_start"] - 1)
     count = hunk["new_count"]
     if hunk["new_count"] == 0:
         start = hunk["new_start"]   # a pure deletion: insert after this line
     new_lines = new_text.splitlines(keepends=True)
     if new_lines and not new_lines[-1].endswith("\n") and (start + count) < len(lines):
-        new_lines[-1] += "\n"
+        new_lines[-1] += "\r\n" if crlf else "\n"
     lines[start:start + count] = new_lines
-    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write("".join(lines))
 
 
@@ -205,7 +222,7 @@ def _tree_ok(cwd: str | None, approved: dict, tree: str) -> bool:
     # PR screenshots are added after approval: a tree that differs from an
     # approved one only under .kcoder/screenshots/ still counts
     for a in approved:
-        names = _git(cwd, "diff-tree", "--name-only", "-r", a, tree, check=False).split()
+        names = [p for p in _git(cwd, "diff-tree", "--name-only", "-z", "-r", a, tree, check=False).split("\0") if p]
         if names and all(n.startswith(SCREENSHOT_DIR) for n in names):
             return True
     return False

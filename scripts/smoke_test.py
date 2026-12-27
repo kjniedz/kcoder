@@ -65,6 +65,7 @@ FAKE_CLAUDE = textwrap.dedent('''
             print("Login successful"); sys.exit(0)
         print("Invalid code"); sys.exit(1)
     lock = threading.Lock()
+    stopped = threading.Event()
     def out(d):
         with lock:
             print(json.dumps(d)); sys.stdout.flush()
@@ -98,13 +99,17 @@ FAKE_CLAUDE = textwrap.dedent('''
     def report():                # background work finished after the turn: Claude Code writes a turn of its own
         if mode.get("bg"):
             trans({"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\\n<task-id>agent1</task-id>\\n<status>completed</status>\\n<summary>Agent finished</summary>\\n</task-notification>"})
-        say(mode["report"]["text"])
-        out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}})
+        for i in range(int(mode["report"].get("count", 1))):      # count > 1: several reports back to back, a turn each
+            say(mode["report"]["text"] + (" #%d" % (i + 1) if i else ""))
+            out({"type": "result", "subtype": "success", "session_id": "s1", "usage": {"input_tokens": 5, "output_tokens": 3}})
     def turn(n):
-        if mode.get("tool"):      # a tool call in flight for a while (the background tab shows it)
+        if mode.get("tool") and n >= mode["tool"].get("from", 1):      # a tool call in flight for a while (the background tab shows it)
             tl = mode["tool"]
             out({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tool-%d" % n, "name": tl.get("name", "Bash"), "input": tl.get("input", {})}]}})
-            time.sleep(float(tl.get("sleep", 0)))
+            if stopped.wait(float(tl.get("sleep", 0))):      # the turn was stopped: it ends here, the process stays
+                stopped.clear()
+                out({"type": "result", "subtype": "error_during_execution", "session_id": "s1", "usage": {"input_tokens": 1, "output_tokens": 0}})
+                return
             out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-%d" % n, "content": "done"}]}})
         text = "hello from the fake claude"
         out({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}})
@@ -132,11 +137,35 @@ FAKE_CLAUDE = textwrap.dedent('''
     with open(os.path.join(D, "args.log"), "a") as al:
         al.write(" ".join(sys.argv) + "\\n")
     if "--input-format" in sys.argv:        # one process, a turn per stream-json user line, until EOF
+        import queue
+        asked = queue.Queue()
+        def read():                         # stdin on its own thread: a stop request arrives while a turn runs
+            for line in sys.stdin:
+                if not line.strip():
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    d = {}
+                if d.get("type") == "control_request":
+                    if (d.get("request") or {}).get("subtype") == "interrupt" and mode.get("interrupt", True):
+                        with open(os.path.join(D, "turns.log"), "a") as tl:
+                            tl.write("interrupt %d\\n" % os.getpid())
+                        out({"type": "control_response", "response": {"subtype": "success", "request_id": d.get("request_id")}})
+                        stopped.set()
+                    continue
+                asked.put(line)
+            asked.put(None)
+        threading.Thread(target=read, daemon=True).start()
         n = 0
-        for line in sys.stdin:
-            if not line.strip():
-                continue
+        while True:
+            line = asked.get()
+            if line is None:
+                break
+            stopped.clear()
             n += 1
+            with open(os.path.join(D, "prompts.log"), "a") as pl:
+                pl.write(line.strip() + "\\n")
             with open(os.path.join(D, "turns.log"), "a") as tl:
                 tl.write("turn %d %d\\n" % (os.getpid(), n))
             turn(n)
@@ -771,6 +800,163 @@ def main() -> int:
                     mode()
             except Exception as exc:  # noqa: BLE001
                 check("background work outlives a kcoderd restart, and its report still arrives", False, f"{type(exc).__name__}: {exc}")
+
+            # jobs run under their own runner (kcoder/jobrun.py): they carry on through a kcoderd restart,
+            # and one that ended meanwhile still tells its session
+            try:
+                mode()
+                with connect("ws://127.0.0.1:47998/ws", open_timeout=10, max_size=64 * 1024 * 1024) as ws:
+                    req = rpc(ws)
+                    req("auth", token=token)
+                    sid12 = req("create", cwd=work, title="jobs through a restart")["session"]["id"]
+                    req("job_start", sid=sid12, cmd="sleep 2; echo ended-while-down; exit 3", name="short")
+                    req("job_start", sid=sid12, cmd="sleep 9; echo ended-after", name="long")
+                    req("job_start", sid=sid12, cmd="echo nap; sleep 120", name="nap")
+                kc("daemon", "stop")
+                time.sleep(2.5)
+                code, out = kc("daemon", "start")
+                with connect("ws://127.0.0.1:47998/ws", open_timeout=10, max_size=64 * 1024 * 1024) as ws:
+                    req = rpc(ws)
+                    req("auth", token=token)
+                    first = {j["id"]: j["status"] for j in req("job_list", sid=sid12).get("jobs") or []}
+                    ev12 = os.path.join(data, "sessions", sid12, "events.jsonl")
+                    got = ""
+                    for _ in range(80):
+                        time.sleep(0.25)
+                        got = open(ev12, encoding="utf-8").read()
+                        if "Background job 2 (long) done" in got and "Background job 1 (short) failed" in got:
+                            break
+                    req("job_stop", sid=sid12, job=3)
+                    time.sleep(2)
+                    last = {j["id"]: (j["status"], j["exit"]) for j in req("job_list", sid=sid12).get("jobs") or []}
+                    check("jobs outlive a kcoderd restart, and one that ended meanwhile still reports",
+                          code == 0 and first.get(3) == "running" and "Background job 1 (short) failed with exit code 3" in got and "ended-while-down" in got
+                          and "Background job 2 (long) done with exit code 0" in got and last.get(1) == ("failed", 3) and last.get(2) == ("done", 0)
+                          and (last.get(3) or ("",))[0] == "stopped", json.dumps([code, first, {str(k): v for k, v in last.items()}])[:300] + got[-300:])
+                    req("archive", sid=sid12, force=True)
+            except Exception as exc:  # noqa: BLE001
+                check("jobs outlive a kcoderd restart, and one that ended meanwhile still reports", False, f"{type(exc).__name__}: {exc}")
+
+            # stopping a turn, and a restart in the middle of one, leave the session's background work
+            # running: the turn is ended with Claude Code's interrupt request, not by ending the process
+            try:
+                mode(wf=True, tool={"sleep": 30, "from": 2})
+                with connect("ws://127.0.0.1:47998/ws", open_timeout=10, max_size=64 * 1024 * 1024) as ws:
+                    req = rpc(ws)
+                    req("auth", token=token)
+                    sid13 = req("create", cwd=work, title="stop keeps the work")["session"]["id"]
+                    req("send", sid=sid13, text="sweep in the background")
+                    for _ in range(40):
+                        time.sleep(0.25)
+                        s13 = snap_of(req, sid13)
+                        if s13.get("status") == "idle" and any(t.get("status") == "running" for t in s13.get("bg_tasks") or []):
+                            break
+                    n0 = starts()
+                    req("send", sid=sid13, text="a long turn")
+                    time.sleep(1.5)
+                    req("interrupt", sid=sid13)
+                    for _ in range(40):
+                        time.sleep(0.25)
+                        if snap_of(req, sid13).get("status") == "idle":
+                            break
+                    s13 = snap_of(req, sid13)
+                    asked = open(os.path.join(fake, "turns.log"), encoding="utf-8").read().count("interrupt ")
+                    check("stopping a turn leaves the session's background work running", s13.get("status") == "idle" and starts() == n0 and asked >= 1
+                          and any(t.get("status") == "running" for t in s13.get("bg_tasks") or []), json.dumps([s13.get("status"), n0, starts(), asked, s13.get("bg_tasks")])[:300])
+                    req("send", sid=sid13, text="another long turn")
+                    time.sleep(1.5)
+                kc("daemon", "stop", "--force")      # a session is working: stop asks for --force
+                code, out = kc("daemon", "start")
+                with connect("ws://127.0.0.1:47998/ws", open_timeout=10, max_size=64 * 1024 * 1024) as ws:
+                    req = rpc(ws)
+                    req("auth", token=token)
+                    time.sleep(4)
+                    s13 = snap_of(req, sid13)
+                    check("a restart in the middle of a turn leaves the session's background work running", code == 0 and starts() == n0 and s13.get("status") == "paused"
+                          and any(t.get("status") == "running" for t in s13.get("bg_tasks") or []), json.dumps([code, s13.get("status"), n0, starts()])[:300] + open(os.path.join(data, "sessions", sid13, "events.jsonl"), encoding="utf-8").read()[-900:])
+                    req("archive", sid=sid13, force=True)
+                    # edit and resend, and a fork, start a new Claude session: it is given the chat so far
+                    mode()
+                    plog = os.path.join(fake, "prompts.log")
+                    sid14 = req("create", cwd=work, title="edit carries the chat")["session"]["id"]
+                    for text in ("the word is heliotrope", "a second message"):
+                        req("send", sid=sid14, text=text)
+                        time.sleep(1.5)
+                    req("edit", sid=sid14, turn=1, text="what was the word?")
+                    time.sleep(2)
+                    fid = req("fork", sid=sid14, turn=0)["session"]["id"]
+                    req("send", sid=fid, text="asked in the fork")
+                    time.sleep(2)
+                    req("send", sid=fid, text="a plain next message")
+                    time.sleep(2)
+                    sent = [json.loads(ln)["message"]["content"] for ln in open(plog, encoding="utf-8").read().splitlines() if ln.strip()]
+                    edited = next((x for x in sent if isinstance(x, str) and x.rstrip().endswith("what was the word?")), "")
+                    forked = next((x for x in sent if isinstance(x, str) and x.rstrip().endswith("asked in the fork")), "")
+                    check("an edited message and a fork carry the earlier chat into the new Claude session",
+                          "heliotrope" in edited and "a second message" not in edited and "heliotrope" in forked and sent[-1] == "a plain next message",
+                          json.dumps([edited[-200:], forked[-200:], sent[-1][:80]])[:500])
+                    # two of Claude Code's own reports written back to back: each one reaches the chat
+                    mode(report={"after": 2, "text": "report back", "count": 2})
+                    sid15 = req("create", cwd=work, title="two reports")["session"]["id"]
+                    req("send", sid=sid15, text="go")
+                    ev15 = os.path.join(data, "sessions", sid15, "events.jsonl")
+                    got = ""
+                    for _ in range(60):
+                        time.sleep(0.25)
+                        got = open(ev15, encoding="utf-8").read()
+                        if "report back #2" in got:
+                            break
+                    check("reports written back to back all reach the chat", '"report back"' in got and "report back #2" in got, got[-300:])
+                    mode()
+            except Exception as exc:  # noqa: BLE001
+                check("stopping a turn leaves the session's background work running", False, f"{type(exc).__name__}: {exc}")
+
+        # undo brings back a file that was new and uncommitted at the checkpoint (a `git clean` took it away
+        # again), and the changes view names files with non-ASCII letters; in a repository of the test's own
+        fixture = os.path.join(tmp, "undo-repo")
+        genv = dict(env, GIT_AUTHOR_NAME="smoke", GIT_AUTHOR_EMAIL="smoke@example.com", GIT_COMMITTER_NAME="smoke", GIT_COMMITTER_EMAIL="smoke@example.com",
+                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        un = subprocess.run([sys.executable, "-c", "import json, os, subprocess, sys\n"
+                             "from kcoder import checkpoints as cp, review\n"
+                             "repo, sdir = sys.argv[1], sys.argv[2]\n"
+                             "g = lambda *a: subprocess.run(['git', '-C', repo, *a], check=True, capture_output=True)\n"
+                             "j = lambda n: os.path.join(repo, n)\n"
+                             "w = lambda n, t: open(j(n), 'w', encoding='utf-8', newline='').write(t)\n"
+                             "os.makedirs(repo); g('init', '-q'); w('kept.txt', 'one\\n'); w('caf\u00e9.txt', 'a\\r\\nb\\r\\nc\\r\\n'); g('add', '-A'); g('commit', '-q', '-m', 'one')\n"
+                             "w('new.py', 'new\\n')\n"
+                             "item = cp.snapshot(repo, 's', sdir, turn=1, messages=0, seq=0)\n"
+                             "w('later.py', 'later\\n'); w('new.py', 'changed\\n'); os.remove(j('kept.txt'))\n"
+                             "cp.restore(repo, item)\n"
+                             "out = {'new': open(j('new.py')).read() if os.path.exists(j('new.py')) else None, 'later': os.path.exists(j('later.py')), 'kept': os.path.exists(j('kept.txt'))}\n"
+                             "w('caf\u00e9.txt', 'a\\r\\nB\\r\\nc\\r\\n')\n"
+                             "ch = review.changes(repo, None)\n"
+                             "out['paths'] = sorted(set(h['path'] for h in ch['hunks']))\n"
+                             "hk = next(h for h in ch['hunks'] if h['path'].endswith('.txt'))\n"
+                             "review.edit_hunk(repo, hk, 'a\\nZ\\nc\\n')\n"
+                             "out['crlf'] = open(j('caf\u00e9.txt'), 'rb').read().decode('utf-8')\n"
+                             "print(json.dumps(out))\n", fixture, os.path.join(tmp, "undo-session")],
+                            cwd=ROOT, env=genv, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        try:
+            uv = json.loads(un.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            uv = {}
+        check("undo keeps a file that was new and uncommitted at the checkpoint", uv.get("new") == "new\n" and uv.get("later") is False and uv.get("kept") is True,
+              (un.stdout + un.stderr)[-400:])
+        check("the changes view names files with non-ASCII letters, and a hunk edit keeps CRLF line endings",
+              "caf\u00e9.txt" in (uv.get("paths") or []) and uv.get("crlf") == "a\r\nZ\r\nc\r\n", (un.stdout + un.stderr)[-400:])
+        nm = subprocess.run([sys.executable, "-c", "import json\nfrom kcoder import worktree, browser, review\n"
+                             "def url(u):\n"
+                             "    try:\n        return browser.normalize_url(u)\n    except browser.BrowserError:\n        return None\n"
+                             "print(json.dumps({'slugs': [worktree._slug(x) for x in ['..', '.', 'a..b', 'fix bug']], 'bad': url('http://evil.example\\\\@localhost/'), 'ok': url('localhost:3000/a b'),\n"
+                             "                  'allowed': browser.site_allowed('http://evil.example\\\\@localhost/'), 'ren': [review.renamed_to(x) for x in ['old.py => new.py', 'src/{a => b}/f.py']]}))\n"],
+                            cwd=ROOT, env=env, capture_output=True, text=True)
+        try:
+            nv = json.loads(nm.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            nv = {}
+        check("a session named with dots cannot reach outside its worktree folder; a backslash address is refused",
+              nv.get("slugs") == ["session", "session", "a.b", "fix-bug"] and nv.get("bad") is None and nv.get("allowed") is False
+              and nv.get("ok") == "http://localhost:3000/a%20b" and nv.get("ren") == ["new.py", "src/b/f.py"], (nm.stdout + nm.stderr)[-400:])
         # the weekly meter and the quota shift go by the Claude account
         qa = subprocess.run([sys.executable, "-c", "import json, time; from kcoder import quota, providers, accounts\n"
                              "providers.claude_auth = lambda refresh=False, account=None: {'email': (account or 'default') + '@example.com'}\n"

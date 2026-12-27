@@ -51,7 +51,13 @@ def install(worktree_path: str, root: str, sid: str, data_dir: str) -> str:
 
 
 def _git(cwd: str, *args: str) -> str:
-    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True).stdout
+    # quotePath off: a path with non-ASCII letters comes as it is, not as "caf\\303\\251/.env" (which no check matched)
+    return subprocess.run(["git", "-C", cwd, "-c", "core.quotePath=false", *args], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+
+
+def _names(out: str) -> list:
+    """The paths of a `-z` file list (names with spaces stay whole)."""
+    return [p for p in out.split("\0") if p.strip()]
 
 
 def _policy(data_dir: str) -> str:
@@ -122,7 +128,7 @@ def _gate(a, kind: str, trees: list, description: str) -> int:
 def pre_commit(a) -> int:
     from . import secrets as sec
     cwd = os.getcwd()
-    staged = _git(cwd, "diff", "--cached", "--name-only", "--diff-filter=ACMR").split()
+    staged = _names(_git(cwd, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"))
     findings = []
     for p in staged:
         kind = sec.scan_path(p)
@@ -172,7 +178,7 @@ def pre_push(a, stdin_text: str) -> int:
     for _, rng in ranges:
         diff = _git(cwd, "log", "-p", "--format=", "-U0", "--diff-filter=ACMR", *rng)
         findings += sec.scan_diff(diff)
-        for p in set(_git(cwd, "log", "--format=", "--name-only", "--diff-filter=ACMR", *rng).split()):
+        for p in set(_names(_git(cwd, "log", "--format=", "--name-only", "-z", "--diff-filter=ACMR", *rng))):
             kind = sec.scan_path(p)
             if kind:
                 findings.append({"kind": kind, "path": p, "line": 1, "match": p, "redacted": p, "fingerprint": sec.fingerprint(p)})
@@ -185,7 +191,7 @@ def pre_push(a, stdin_text: str) -> int:
     if rs and ranges:
         pushed = set()
         for _, rng in ranges:
-            pushed |= set(_git(cwd, "log", "--format=", "--name-only", "--diff-filter=ACMRD", *rng).split())
+            pushed |= set(_names(_git(cwd, "log", "--format=", "--name-only", "-z", "--diff-filter=ACMRD", *rng)))
         msg = R.check_commit_paths(rs, sorted(pushed))
         if msg:
             return _block("push blocked by this repo's rules", msg + "\nRewrite the commits without them, or ask the user to change the rule.")
