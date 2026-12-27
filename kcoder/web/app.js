@@ -187,6 +187,28 @@ async function phoneKeyImport() { const k = localStorage.getItem(PKEY); if (!k) 
 async function relayToken() { const k = localStorage.getItem(PKEY); if (!k) return ''; const raw = b64u.dec(k); const pre = new TextEncoder().encode('kcoder-relay-token'); const buf = new Uint8Array(pre.length + raw.length); buf.set(pre); buf.set(raw, pre.length); return b64u.enc(await crypto.subtle.digest('SHA-256', buf)); }
 async function seal(text) { const key = await phoneKeyImport(); const nonce = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, new TextEncoder().encode(text))); const out = new Uint8Array(12 + ct.length); out.set(nonce); out.set(ct, 12); return b64u.enc(out); }
 async function unseal(data) { const key = await phoneKeyImport(); const raw = b64u.dec(data); return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, key, raw.slice(12))); }
+// Past the hello, frames are numbered and tied to the connection ("2.<session>.<counter>.<sealed>", with the
+// session, the direction and the counter as associated data), so the relay cannot send one a second time, here
+// or on a later connection: see kcoder/phone.py.
+async function seal2(text) { const key = await phoneKeyImport(); const sid = state.psid, n = state.ptx++; const nonce = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: new TextEncoder().encode(`kcoder2|p|${sid}|${n}`) }, key, new TextEncoder().encode(text))); const out = new Uint8Array(12 + ct.length); out.set(nonce); out.set(ct, 12); return `2.${sid}.${n}.${b64u.enc(out)}`; }
+async function unseal2(data) {
+  const p = data.split('.'); const n = Number(p[2]);
+  if (p.length !== 4 || p[1] !== state.psid || !(n > state.prx)) return null;      // another connection's frame, or one already seen
+  const key = await phoneKeyImport(); const raw = b64u.dec(p[3]);
+  const t = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12), additionalData: new TextEncoder().encode(`kcoder2|d|${p[1]}|${n}`) }, key, raw.slice(12)));
+  state.prx = n; return t;
+}
+// one frame from the relay, in order: numbered frames go to the app; of the unnumbered kind only the hello counts
+async function phoneFrame(data) {
+  if (typeof data === 'string' && data.startsWith('2.')) { const t = await unseal2(data); if (t == null) { state.pdropped = (state.pdropped || 0) + 1; return; } onFrame(JSON.parse(t)); return; }
+  const m = JSON.parse(await unseal(data));
+  if (m.type !== 'hello' || !m.sid) return;
+  // the Mac's side of this connection is new (the first hello, or its tunnel reconnected after a sleep while
+  // this socket stayed open): take its session and sign in under it
+  state.psid = m.sid; state.ptx = 0; state.prx = -1;
+  if (state.connected) { state.connected = false; setConn('wait'); for (const [, p] of state.pending) p.reject(new Error('reconnecting')); state.pending.clear(); for (const [, st] of state.events) { st.loaded = false; st.partial = false; } }
+  wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0, via: 'phone' }));
+}
 function readToken() {
   const m = location.hash.match(/token=([^&]+)/);
   const k = location.hash.match(/key=([^&]+)/);
@@ -209,7 +231,7 @@ function phoneHomeScreen() {
 function wsSend(text, id) {
   const ws = state.ws; if (!ws || ws.readyState !== 1) return;
   if (!RELAY) { ws.send(text); return; }
-  state.txq = (state.txq || Promise.resolve()).then(() => seal(text)).then((d) => { if (ws.readyState === 1) ws.send(d); }).catch((err) => { const p = id != null && state.pending.get(id); if (p) { state.pending.delete(id); p.reject(new Error('could not send that to the Mac: ' + (err && err.message || err))); } });
+  state.txq = (state.txq || Promise.resolve()).then(() => { if (!state.psid) throw new Error('the Mac has not answered yet'); return seal2(text); }).then((d) => { if (ws.readyState === 1) ws.send(d); }).catch((err) => { const p = id != null && state.pending.get(id); if (p) { state.pending.delete(id); p.reject(new Error('could not send that to the Mac: ' + (err && err.message || err))); } });
 }
 
 async function connect() {
@@ -220,13 +242,14 @@ async function connect() {
   let url = `ws://${location.host}/ws`;
   if (RELAY) { try { await phoneKeyImport(); } catch (e) { tokenGate('The pairing key is not usable here: ' + e.message); return; } url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${RELAY.base}/ws?rt=${await relayToken()}`; }
   const ws = new WebSocket(url);
-  state.ws = ws; state.txq = Promise.resolve(); state.rxq = Promise.resolve();
+  state.ws = ws; state.txq = Promise.resolve(); state.rxq = Promise.resolve(); state.psid = null; state.ptx = 0; state.prx = -1;
   ws.onopen = () => {
-    wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0, via: RELAY ? 'phone' : undefined }));
+    if (RELAY) return;      // a phone signs in when the Mac's hello arrives: it names the session every frame is sealed under
+    wsSend(JSON.stringify({ type: 'auth', token: state.token, id: 0 }));
   };
   ws.onmessage = (e) => {
     if (!RELAY) { onFrame(JSON.parse(e.data)); return; }
-    state.rxq = state.rxq.then(() => unseal(e.data)).then((t) => { onFrame(JSON.parse(t)); }).catch((err) => { console.warn('frame', err); });   // unseal in order; onFrame is not awaited (it awaits replies of its own, which arrive through this chain)
+    state.rxq = state.rxq.then(() => phoneFrame(e.data)).catch((err) => { console.warn('frame', err); });   // unseal in order; onFrame is not awaited (it awaits replies of its own, which arrive through this chain)
   };
   ws.onclose = (e) => {
     state.connected = false; if (!state.downSince) state.downSince = Date.now(); state.closeReason = e.code === 4404 ? 'offline' : e.code === 4401 ? 'key' : ''; setConn('off'); renderClaudeButton();

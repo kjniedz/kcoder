@@ -64,6 +64,7 @@ class Tracker:
         self.size = -1
         self.launches: dict = {}           # tool_use_id -> {kind, description, command}
         self.tasks: dict = {}              # task id -> task (see _task)
+        self.lost: list = []               # tasks that just went down with their process, for the chat notice (the daemon empties it)
         self._missing_since = 0.0
 
     # ---- reading ---------------------------------------------------------------
@@ -104,12 +105,14 @@ class Tracker:
                 if not process_alive:       # the Claude Code process is gone, and its background work with it
                     t["status"], t["ended"] = "stopped", time.time()
                     t["summary"] = t.get("summary") or "Claude Code exited before it finished"
+                    self.lost.append(t)
                 elif started and t.get("since") and float(t["since"]) < started - 5:
                     # launched under an earlier process (replaced when the model, the trust level or the
                     # instructions changed, or gone before a restart): it went with that one. Nothing would
                     # ever say so, and the task stayed "running" for good, which held back the handoff.
                     t["status"], t["ended"] = "stopped", time.time()
                     t["summary"] = t.get("summary") or "Claude Code was restarted before it finished"
+                    self.lost.append(t)
                 elif t["kind"] == "agent":
                     self._agent_now(t)
                 elif t["kind"] == "workflow":

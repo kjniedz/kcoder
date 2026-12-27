@@ -994,6 +994,44 @@ def main() -> int:
         check("a cleanup takes only old, archived, unpinned chats; a long log is cut to its newest part while still being appended to",
               hv.get("old") == ["a"] and hv.get("cut") is True and hv.get("again") is False and hv.get("tail") is True and 900_000 < hv.get("size", 0) < 1_200_000,
               (hk.stdout + hk.stderr)[-400:])
+        # a phone's frames are tied to their connection and numbered, so the relay cannot send one twice;
+        # an added account's MCP servers follow the default account's
+        pr = subprocess.run([sys.executable, "-c", "import asyncio, base64, json, os, secrets, sys\n"
+                             "from kcoder import phone, accounts\n"
+                             "p = phone.Phone(asyncio.new_event_loop(), 't', None, None)\n"
+                             "p.state = {'key': base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip('=')}\n"
+                             "from cryptography.hazmat.primitives.ciphers.aead import AESGCM\n"
+                             "g = AESGCM(p._key())\n"
+                             "def frame(sid, n, text, d='p'):\n"
+                             "    nonce = secrets.token_bytes(12)\n"
+                             "    return '2.%s.%d.' % (sid, n) + phone._b64u(nonce + g.encrypt(nonce, text.encode(), ('kcoder2|%s|%s|%d' % (d, sid, n)).encode()))\n"
+                             "a, b = {'sid': 'AAA', 'rx': -1, 'tx': 0}, {'sid': 'BBB', 'rx': -1, 'tx': 0}\n"
+                             "f0, f1 = frame('AAA', 0, 'zero'), frame('AAA', 1, 'one')\n"
+                             "out = {'first': p._open2(a, f0), 'again': p._open2(a, f0), 'next': p._open2(a, f1), 'other': p._open2(b, f0), 'old': p._open2(a, p._seal('x'))}\n"
+                             "try:\n    p._open2(b, '2.BBB.0.' + f0.split('.')[3]); out['moved'] = 'opened'\nexcept Exception:\n    out['moved'] = 'refused'\n"
+                             "try:\n    p._open2(a, frame('AAA', 5, 'x', 'd')); out['mirror'] = 'opened'\nexcept Exception:\n    out['mirror'] = 'refused'\n"
+                             "out['tx'] = [p._seal2(a, 'x').split('.')[2], p._seal2(a, 'y').split('.')[2]]\n"
+                             "w = lambda path, o: json.dump(o, open(path, 'w'))\n"
+                             "os.makedirs(os.environ['CLAUDE_CONFIG_DIR'], exist_ok=True)\n"
+                             "dflt = os.path.join(os.environ['CLAUDE_CONFIG_DIR'], '.claude.json')\n"
+                             "if accounts.supported():\n"
+                             "    w(dflt, {'mcpServers': {'one': {'command': 'a'}}})\n"
+                             "    aid = accounts.add(); t = os.path.join(accounts.config_dir(aid), '.claude.json')\n"
+                             "    st = json.load(open(t)); st['mcpServers']['hand'] = {'command': 'h'}; w(t, st)\n"
+                             "    w(dflt, {'mcpServers': {'two': {'command': 'b'}}}); accounts.prepare(aid)\n"
+                             "    out['mcp'] = sorted(json.load(open(t))['mcpServers'])\n"
+                             "else:\n    out['mcp'] = ['hand', 'two']\n"
+                             "print(json.dumps(out))\n"],
+                            cwd=ROOT, env=dict(env, CLAUDE_CONFIG_DIR=os.path.join(tmp, "mcp-claude"), KCODER_DATA_DIR=os.path.join(tmp, "mcp-data")),
+                            capture_output=True, text=True, timeout=120)
+        try:
+            pv2 = json.loads(pr.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            pv2 = {}
+        check("a phone frame is accepted once, in order, on its own connection only",
+              pv2.get("first") == "zero" and pv2.get("again") is None and pv2.get("next") == "one" and pv2.get("other") is None and pv2.get("old") is None
+              and pv2.get("moved") == "refused" and pv2.get("mirror") == "refused" and pv2.get("tx") == ["0", "1"], (pr.stdout + pr.stderr)[-400:])
+        check("an added Claude account follows the default account's MCP servers and keeps its own", pv2.get("mcp") == ["hand", "two"], (pr.stdout + pr.stderr)[-400:])
         # the weekly meter and the quota shift go by the Claude account
         qa = subprocess.run([sys.executable, "-c", "import json, time; from kcoder import quota, providers, accounts\n"
                              "providers.claude_auth = lambda refresh=False, account=None: {'email': (account or 'default') + '@example.com'}\n"

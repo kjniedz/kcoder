@@ -46,7 +46,8 @@ Part of the [kcoder guide](../README.md#the-guide).
   carries the daemon token and a 256-bit key; every frame between the phone
   and the Mac is sealed with AES-GCM under that key, and the relay only ever
   sees the key's hash (the relay token a phone shows to be let through), so
-  it carries bytes it cannot read. "New key" cuts every phone off until it
+  it carries bytes it cannot read. Frames are also numbered and tied to
+  their connection, so the relay cannot send one a second time. "New key" cuts every phone off until it
   scans again; "turn off" leaves the relay. If the dialog says "not
   connected", a phone sees "your Mac is offline" until kcoderd's outbound
   websocket to the relay is up: the dialog shows the error, has a "retry

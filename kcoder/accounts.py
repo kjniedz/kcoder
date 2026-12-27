@@ -112,6 +112,10 @@ def prepare(account: str | None) -> str | None:
             os.symlink(src, dst)
         except OSError:
             pass
+    try:
+        _sync_mcp(d)
+    except Exception:  # noqa: BLE001 - a session must start even when a state file is unreadable
+        pass
     return d
 
 
@@ -143,6 +147,64 @@ def add() -> str:
     return aid
 
 
+def _default_state_path() -> str:
+    return os.path.join(base_dir(), ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.join(os.path.expanduser("~"), ".claude.json")
+
+
+_mcp_seen: dict = {}       # account folder -> signature of the two state files at the last sync
+
+
+def _sync_mcp(d: str) -> None:
+    """Keep an added account's own MCP servers in step with the default account's.
+
+    They were copied once, when the account was made, so a server added to the default account later
+    never reached the others. Before each claude process of the account: a server the default has and
+    this account lacks is added; one kcoder copied here follows a change or a removal in the default.
+    A server added to this account by hand, or one it already had, is never touched. Which names are
+    kcoder's is kept beside the state file, in .kcoder-mcp.json. (A server that signs in keeps that
+    sign-in per account: it has to be authorised once in each.)"""
+    src, target, side = _default_state_path(), os.path.join(d, ".claude.json"), os.path.join(d, ".kcoder-mcp.json")
+    if not os.path.exists(target):
+        return               # not made yet: _seed copies them all
+    sig = tuple((st.st_mtime_ns, st.st_size) for st in (os.stat(src), os.stat(target)))
+    if _mcp_seen.get(d) == sig:
+        return
+    with open(src, encoding="utf-8") as f:
+        default = json.load(f).get("mcpServers")
+    default = default if isinstance(default, dict) else {}
+    with open(target, encoding="utf-8") as f:
+        state = json.load(f)
+    if not isinstance(state, dict):
+        return
+    have = state.get("mcpServers") if isinstance(state.get("mcpServers"), dict) else {}
+    try:
+        with open(side, encoding="utf-8") as f:
+            ours = set(json.load(f))
+    except (OSError, ValueError, TypeError):
+        ours = set()
+    new = dict(have)
+    for name, cfg in default.items():
+        if name not in new:
+            new[name] = cfg
+            ours.add(name)
+        elif name in ours:
+            new[name] = cfg
+    for name in list(ours):
+        if name not in default:
+            new.pop(name, None)
+            ours.discard(name)
+    if new != have:
+        state["mcpServers"] = new
+        tmp = target + ".kcoder-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    with open(side, "w", encoding="utf-8") as f:
+        json.dump(sorted(ours), f)
+    _mcp_seen[d] = tuple((st.st_mtime_ns, st.st_size) for st in (os.stat(src), os.stat(target)))
+
+
 def _seed(d: str) -> None:
     """Claude Code's own state file for a new account folder: onboarding done, and the MCP servers
     added by hand to the default account (they live in ~/.claude.json, which is per folder)."""
@@ -151,8 +213,7 @@ def _seed(d: str) -> None:
         return
     seed = {"hasCompletedOnboarding": True}
     try:
-        home_state = os.path.join(base_dir(), ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.join(os.path.expanduser("~"), ".claude.json")
-        with open(home_state, encoding="utf-8") as f:
+        with open(_default_state_path(), encoding="utf-8") as f:
             mine = json.load(f)
         if isinstance(mine.get("mcpServers"), dict) and mine["mcpServers"]:
             seed["mcpServers"] = mine["mcpServers"]
@@ -162,6 +223,8 @@ def _seed(d: str) -> None:
         with open(target, "w", encoding="utf-8") as f:
             json.dump(seed, f, indent=2)
         os.chmod(target, 0o600)
+        with open(os.path.join(d, ".kcoder-mcp.json"), "w", encoding="utf-8") as f:
+            json.dump(sorted(seed.get("mcpServers") or {}), f)      # copied by kcoder: they follow the default from here on
     except OSError:
         pass
 

@@ -12,6 +12,14 @@ relay to be let through; rotating the key cuts every phone off until it
 scans again. Push notifications go through the relay to the phones that
 asked for them.
 
+The relay cannot read a frame, but it could keep one and send it again: a
+phone's sign-in and its "approve" would have been accepted a second time, on
+this connection or a later one. So each connection gets a session id the
+daemon picks (sealed, in the hello), and every frame after it is sealed with
+that id, its direction and a counter as associated data, and written
+"2.<session>.<counter>.<sealed>". A frame from another connection, one
+already seen, or one in the old unnumbered form is dropped.
+
 <data dir>/phone.json: {"relay", "install_id", "install_token", "key"}
 """
 
@@ -164,6 +172,8 @@ class Phone:
         self._ws = None
         self._channels: dict[str, object] = {}
         self._pumps: dict[str, asyncio.Task] = {}
+        self._sess: dict[str, dict] = {}      # channel -> {sid, rx, tx}: its session id and the frame counters each way
+        self.dropped = 0                      # frames refused as old-form, foreign or repeated (tests read it)
         self._woke = False
         self.on_phones = lambda n: None
 
@@ -327,6 +337,28 @@ class Phone:
         raw = _unb64u(data)
         return _aesgcm(self._key()).decrypt(raw[:12], raw[12:], None).decode()
 
+    def _seal2(self, st: dict, text: str) -> str:
+        """A numbered frame to the phone of one connection (see the module's note on replays)."""
+        n = st["tx"]
+        st["tx"] = n + 1
+        nonce = secrets.token_bytes(12)
+        aad = f"kcoder2|d|{st['sid']}|{n}".encode()
+        return f"2.{st['sid']}.{n}." + _b64u(nonce + _aesgcm(self._key()).encrypt(nonce, text.encode(), aad))
+
+    def _open2(self, st: dict, data: str) -> str | None:
+        """The text of a numbered frame from the phone, or None for one to drop: the old form, another
+        connection's, or a number already seen. Raises when the key does not open it."""
+        parts = data.split(".")
+        if len(parts) != 4 or parts[0] != "2" or not parts[2].isdigit():
+            return None
+        n = int(parts[2])
+        if parts[1] != st["sid"] or n <= st["rx"]:
+            return None
+        raw = _unb64u(parts[3])
+        text = _aesgcm(self._key()).decrypt(raw[:12], raw[12:], f"kcoder2|p|{st['sid']}|{n}".encode()).decode()
+        st["rx"] = n
+        return text
+
     async def _run(self) -> None:
         # A restart (the dialog's retry, a status that finds the relay blind, the wake below) starts a
         # new task while this one is still unwinding its connection, so only the task that is
@@ -445,27 +477,44 @@ class Phone:
                 await self._send({"op": "close", "ch": ch, "code": 4500, "reason": "kcoderd could not take the connection"})
                 return
             self._channels[ch] = local
-            self._pumps[ch] = self.loop.create_task(self._pump(ch, local))
+            self._sess[ch] = {"sid": _b64u(secrets.token_bytes(12)), "rx": -1, "tx": 0}
             self._set_phones()
             # The relay opens a channel for a new phone, and again for every phone that waited through a
             # tunnel reconnect (the Mac slept and woke). That phone's socket never closed, so it believes it
             # is signed in, but this local connection is new and knows nothing of it: its first tap came
             # back "unauthorized". Every channel therefore starts with a hello, and a phone that gets one
             # on a socket it already signed in on signs in again (a new phone ignores it).
+            # The hello carries this connection's session id; the phone signs in when it gets it. A page
+            # loaded before this protocol existed does not know the id and would never get through, so it
+            # is also told the version of the web files: it reloads itself onto the new ones.
             try:
-                await self._send({"op": "msg", "ch": ch, "data": self._seal(json.dumps({"type": "hello"}))})
+                await self._send({"op": "msg", "ch": ch, "data": self._seal(json.dumps({"type": "hello", "sid": self._sess[ch]["sid"]}))})
+                release, _, web = self.version.partition("+")
+                await self._send({"op": "msg", "ch": ch, "data": self._seal(json.dumps({"type": "version", "version": release, "installed": release, "web": web}))})
             except Exception as exc:  # noqa: BLE001
                 log.debug("phone: hello on %s: %s", ch, exc)
+            if self._channels.get(ch) is local:
+                self._pumps[ch] = self.loop.create_task(self._pump(ch, local))
         elif op == "msg" and ch:
             local = self._channels.get(ch)
             if local is None:
                 await self._send({"op": "close", "ch": ch, "code": 4404, "reason": "no such channel"})
                 return
+            st = self._sess.get(ch)
+            data = str(m.get("data") or "")
             try:
-                text = self._open(str(m.get("data") or ""))
+                if st is not None and data.startswith("2."):
+                    text = self._open2(st, data)
+                else:
+                    self._open(data)      # the old form: opened only to tell an old page from a phone with an old key
+                    text = None
             except Exception:  # noqa: BLE001  a frame the key does not open: a phone with an old key, or noise
                 await self._send({"op": "close", "ch": ch, "code": 4401, "reason": "the pairing key changed: scan the QR code again"})
                 await self._drop(ch)
+                return
+            if text is None:
+                self.dropped += 1
+                log.debug("phone: dropped a frame on %s (an old page, another connection's frame, or one sent twice)", ch)
                 return
             try:
                 await local.send(text)
@@ -482,19 +531,24 @@ class Phone:
             async for raw in local:
                 if isinstance(raw, bytes):
                     raw = raw.decode("utf-8", "replace")
-                await self._send({"op": "msg", "ch": ch, "data": self._seal(raw)})
+                st = self._sess.get(ch)
+                if st is None:
+                    break
+                await self._send({"op": "msg", "ch": ch, "data": self._seal2(st, raw)})
         except Exception:  # noqa: BLE001
             pass
         finally:
             if self._channels.get(ch) is local:
                 self._channels.pop(ch, None)
                 self._pumps.pop(ch, None)
+                self._sess.pop(ch, None)
                 await self._send({"op": "close", "ch": ch})
                 self._set_phones()
 
     async def _drop(self, ch: str) -> None:
         local = self._channels.pop(ch, None)
         task = self._pumps.pop(ch, None)
+        self._sess.pop(ch, None)
         if task is not None:
             task.cancel()
         if local is not None:

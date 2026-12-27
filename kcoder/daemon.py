@@ -4343,11 +4343,32 @@ def _bgtasks_scan(manager: Manager) -> bool:
         try:
             if session.bg.refresh(sid, bool(getattr(backend, "process_alive", False)), getattr(backend, "_proc_started", None)):
                 changed = True
+            if session.bg.lost:
+                _note_lost(manager, session)
             if session.bg.running() and hasattr(backend, "_bg_until"):
                 backend._bg_until = max(backend._bg_until, time.monotonic() + 300)   # the idle reaper leaves it up while they run
         except Exception as exc:  # noqa: BLE001 - one odd transcript must not stop the others
             log.debug("background tasks of %s: %s", session.id, exc)
     return changed
+
+
+def _note_lost(manager: Manager, session: Session) -> None:
+    """Background work that went down with its Claude Code process (replaced after a change of model,
+    trust or instructions, killed by a stop that had to fall back, or gone over a restart) used to end
+    without a word: the background tab said "stopped" and the chat said nothing. Say it in the chat,
+    once per task (the ids are kept in the session's meta: a later start reads the same transcript)."""
+    lost, session.bg.lost = session.bg.lost, []
+    noted = list(session.meta.get("bg_lost_noted") or [])
+    fresh = [t for t in lost if t.get("id") not in noted]
+    if not fresh:
+        return
+    session.meta["bg_lost_noted"] = (noted + [t.get("id") for t in fresh])[-200:]
+    names = [str(t.get("description") or t.get("id") or "a task")[:80] for t in fresh]
+    what = f'"{names[0]}"' + (f" and {len(names) - 1} more" if len(names) > 1 else "")
+    manager._record(session, {"t": "notice", "ts": time.time(), "kind": "bg_lost",
+                              "text": f"Background work stopped before it finished: {what}. It ended with its Claude Code process "
+                                      "(the process was replaced or exited). Nothing will report back on it; ask again to run it again."})
+    manager.loop.call_soon_threadsafe(session.save_meta)
 
 
 HOUSEKEEPING_SECONDS = 6 * 3600

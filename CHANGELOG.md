@@ -5,6 +5,14 @@ is in `git log`.
 
 ## Unreleased
 
+- Phone: the relay can no longer send a sealed message a second time. It
+  never could read one, but a kept "approve" or sign-in would have been
+  accepted again. Each connection now has its own session and numbered
+  messages. A phone page left open from before the update reloads itself.
+- When background work goes down with its Claude Code process (the process
+  was replaced or exited), the chat says so. It used to stop without a word.
+- A second Claude account gets the MCP servers you add to the first one
+  later too, not only the ones that existed when the account was added.
 - Storage: Settings → Storage (or `kcoder storage`) shows what kcoder keeps
   on disk and clears archived chats nobody has used for a while. "Keep
   archived chats for N days" does it automatically; it is off unless you turn
