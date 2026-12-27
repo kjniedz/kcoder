@@ -124,3 +124,10 @@ td { color: var(--fg-dim); }
 }
 @media (max-width: 480px) { .top nav { gap: 14px; } .top nav a:nth-child(3) { display: none; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.demo { max-width: 1100px; margin: 0 auto; padding: 24px 20px 8px; }
+.demo p { max-width: 70ch; color: var(--dim, #9aa4b2); }
+.demo video { width: 100%; height: auto; display: block; border-radius: inherit; background: #0c0e12; }
+.prose figure.shot { margin: 18px 0; }
+.prose figure.shot.phone { max-width: 300px; }
+.prose figure.shot img { width: 100%; height: auto; display: block; }

@@ -1430,3 +1430,4 @@ html[data-phone] .trow .who { max-width: 60%; }
 html[data-phone] .biz-head { flex-wrap: wrap; }
 html[data-phone] .biz-head .path { display: none; }
 .trow button { flex: 0 0 auto; white-space: nowrap; }
+.dialog.reportdlg .foot button { flex: 0 0 auto; white-space: nowrap; }

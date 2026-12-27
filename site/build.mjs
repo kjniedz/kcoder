@@ -21,6 +21,7 @@ const { marked } = require(path.join(root, 'kcoder/web/vendor/marked.min.js'));
 
 const SITE = 'https://kcoder.app';
 const REPO = 'https://github.com/kjniedz/kcoder';
+const CONTACT = 'hello@kyleniedzwiecki.com';
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const version = (read(root, 'kcoder/__init__.py').match(/__version__\s*=\s*"([^"]+)"/) || [])[1] || '';
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -62,7 +63,7 @@ function page({ url, file, title, description, body, jsonld = [], ogtype = 'webs
   let html = layout
     .replaceAll('{{title}}', esc(title)).replaceAll('{{ogtitle}}', esc(ogtitle || title)).replaceAll('{{description}}', esc(description))
     .replaceAll('{{canonical}}', SITE + url).replaceAll('{{robots}}', robots).replaceAll('{{ogtype}}', ogtype)
-    .replaceAll('{{cssv}}', cssv).replaceAll('{{year}}', String(new Date().getFullYear()))
+    .replaceAll('{{contact}}', CONTACT).replaceAll('{{cssv}}', cssv).replaceAll('{{year}}', String(new Date().getFullYear()))
     .replace('{{jsonld}}', () => ld).replace('{{body}}', () => body);
   if (robots === 'noindex') html = html.replace(/<link rel="canonical"[^>]*>\n/, '');
   if (/\u2014/.test(html)) throw new Error(`an em dash in ${url}`);
@@ -192,6 +193,37 @@ article({ url: '/changelog', file: 'changelog.html', title: 'kcoder changelog: w
 article({ url: '/security', file: 'security.html', title: 'kcoder security policy and how to report a problem', h1: 'kcoder security policy', type: 'WebPage', description: 'How to report a security problem in kcoder, which versions get fixes, and what kcoder can reach on your computer.', markdown: read(root, 'SECURITY.md'), trail: [['kcoder', '/'], ['Security', '/security']], source: 'SECURITY.md', priority: '0.4' });
 article({ url: '/privacy', file: 'privacy.html', title: 'kcoder privacy: what the app and the relay see', h1: 'kcoder privacy: what the app and the relay see', type: 'WebPage', description: 'kcoder has no account, analytics or telemetry. Every service the app contacts, and exactly what the phone relay stores.', markdown: read(src, 'privacy.md'), trail: [['kcoder', '/'], ['Privacy', '/privacy']], source: 'site/src/privacy.md', priority: '0.4' });
 
+// ---- pages written for the site: a how-to, the phone, and the comparisons
+const EXTRA = [
+  { url: '/guides/claude-code-git-worktrees', src: 'guides/claude-code-git-worktrees.md', priority: '0.8',
+    title: 'Run Claude Code in Parallel with Git Worktrees', description: 'Three ways to run several Claude Code sessions at once with git worktrees: plain git, the --worktree flag, and kcoder. Commands, trade-offs and habits.',
+    trail: [['kcoder', '/'], ['Guides', '/guides/claude-code-git-worktrees'], ['Claude Code and git worktrees', '/guides/claude-code-git-worktrees']] },
+  { url: '/phone', src: 'phone.md', priority: '0.8',
+    title: 'Use Claude Code from Your Phone | kcoder', description: 'Every Claude Code session on your phone: answer questions, approve commands and pushes, get notifications. Sealed end to end, nothing to install.',
+    trail: [['kcoder', '/'], ['Phone', '/phone']] },
+];
+const COMPARE = [
+  ['conductor', 'kcoder vs Conductor', 'kcoder and Conductor compared: platforms, agents, isolation, review, phone, price and licence, from each project\'s own pages.'],
+  ['claude-squad', 'kcoder vs Claude Squad', 'kcoder and Claude Squad compared: app or terminal, agents, isolation, review, phone, price and licence, from each project\'s own pages.'],
+  ['vibe-kanban', 'kcoder vs Vibe Kanban', 'kcoder and Vibe Kanban compared: how each runs coding agents in parallel, review, phone, price and licence, from each project\'s own pages.'],
+].filter(([slug]) => fs.existsSync(path.join(src, 'compare', slug + '.md')));
+for (const [slug, title, description] of COMPARE) {
+  EXTRA.push({ url: `/compare/${slug}`, src: `compare/${slug}.md`, priority: '0.7', title: `${title}: an honest comparison`, description,
+    trail: [['kcoder', '/'], ['Compare', '/compare/'], [title, `/compare/${slug}`]] });
+}
+for (const e of EXTRA) {
+  article({ url: e.url, file: e.url.slice(1) + '.html', title: e.title, description: e.description, markdown: read(src, e.src), trail: e.trail, source: 'site/src/' + e.src, priority: e.priority });
+}
+if (COMPARE.length) {
+  page({
+    url: '/compare/', file: 'compare/index.html', priority: '0.7',
+    title: 'kcoder compared with other ways to run Claude Code',
+    description: 'How kcoder compares with other tools for running coding agents in parallel, with every fact taken from each project\'s own pages.',
+    body: `<section class="prose"><p class="crumbs"><a href="/">kcoder</a> / Compare</p><h1>kcoder compared with other tools</h1><p>Several tools run coding agents side by side. These pages set kcoder next to three of them. Every fact about another tool comes from its own website or repository on the date shown on the page, and each page says who the other tool suits better.</p><ul class="doclist">${COMPARE.map(([slug, title, d]) => `<li><a href="/compare/${slug}">${esc(title)}</a><span>${esc(d)}</span></li>`).join('')}<li><a href="/#compare">kcoder vs Claude Code in terminal tabs</a><span>What kcoder adds to running Claude Code by itself.</span></li></ul></section>`,
+    jsonld: [crumbs([['kcoder', '/'], ['Compare', '/compare/']])],
+  });
+}
+
 page({
   url: '/404', file: '404.html', listed: false, robots: 'noindex',
   title: 'Page not found on kcoder.app', description: 'That page does not exist on kcoder.app.',
@@ -214,7 +246,7 @@ write('site.webmanifest', JSON.stringify({
 write('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
 write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${pages.map((p) => `  <url><loc>${SITE}${p.url}</loc><lastmod>${p.lastmod}</lastmod><priority>${p.priority}</priority></url>`).join('\n')}\n</urlset>\n`);
 const expires = new Date(Date.now() + 330 * 86400e3).toISOString().slice(0, 10) + 'T00:00:00Z';
-write('.well-known/security.txt', `Contact: ${REPO}/security/advisories/new\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${SITE}/.well-known/security.txt\nPolicy: ${SITE}/security\n`);
+write('.well-known/security.txt', `Contact: ${REPO}/security/advisories/new\nContact: mailto:${CONTACT}\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${SITE}/.well-known/security.txt\nPolicy: ${SITE}/security\n`);
 write('llms.txt', `# kcoder
 
 > kcoder is a free desktop, terminal and phone app for macOS, Windows and Linux that runs several Claude Code coding agents at once on the user's own computer, on their Claude subscription (never an API key), each in its own git worktree. It adds diff review per hunk, checkpoints, secret scanning, an approval step before pushes, scheduled tasks, a background service, and a phone inbox with push notifications through a relay that cannot read the messages.
@@ -228,11 +260,15 @@ ${order.map((n) => `- [${(read(root, 'docs', n + '.md').match(/^# (.+)$/m) || [,
 
 ## More
 
-- [For your business](${SITE}/business): routines, marketing drafts, deploy status and one inbox of decisions for a one-person software company
+- [For your business](${SITE}/business): businesses, a today screen, routines that report, marketing drafts and one inbox of decisions for a one-person software company
+- [Run Claude Code in parallel with git worktrees](${SITE}/guides/claude-code-git-worktrees): plain git, the --worktree flag, and kcoder
+- [Claude Code from your phone](${SITE}/phone): how the phone page and the relay work
+${COMPARE.map(([slug, title]) => `- [${title}](${SITE}/compare/${slug})`).join('\n')}
 - [Changelog](${SITE}/changelog)
 - [Privacy](${SITE}/privacy): every service the app contacts and what the phone relay stores
 - [Security](${SITE}/security)
 - [Source code](${REPO})
+- Contact: ${CONTACT}
 `);
 // long cache for files whose names or query strings change with their contents; pages are always checked
 write('_headers', `/*
@@ -241,11 +277,13 @@ write('_headers', `/*
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
   Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()
-  Content-Security-Policy: default-src 'self'; img-src 'self' https://github.com https://raw.githubusercontent.com data:; style-src 'self'; script-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; media-src 'self'; img-src 'self' https://github.com https://raw.githubusercontent.com data:; style-src 'self'; script-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
 /img/*
   Cache-Control: public, max-age=604800
+/img/demo.mp4
+  Cache-Control: public, max-age=86400
 /style.css
   Cache-Control: public, max-age=31536000, immutable
 /og.png

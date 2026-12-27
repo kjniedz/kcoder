@@ -34,9 +34,15 @@ Kyle Niedzwiecki.
 </tr>
 <tr>
 <td width="50%"><img src="docs/stats.png" alt="Stats: tokens, lines of code, commits, sessions, cache use and more"><br><sub><b>Stats</b>: tokens, lines of code, commits, cache use, activity</sub></td>
-<td width="50%"><img src="docs/phone.png" alt="kcoder on a phone: a session open full screen with the composer above the keyboard"><br><sub><b>Phone</b>: every session on your iPhone through the relay, with push notifications</sub></td>
+<td width="50%"><img src="docs/phone.png" alt="kcoder on a phone: the list of sessions, the working one on top"><br><sub><b>Phone</b>: every session on your iPhone through the relay, with push notifications</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/today.png" alt="The today screen: what needs you, the reports, the routines and the projects of a business"><br><sub><b>Today</b>: what needs you, the reports and the routines of a business</sub></td>
+<td width="50%"><img src="docs/report.png" alt="A morning brief: what needs you today, what changed since yesterday, three things worth doing"><br><sub><b>Reports</b>: a morning brief, a weekly review and loose ends, written for you</sub></td>
 </tr>
 </table>
+
+The projects in the screenshots are made up for the demo.
 
 ## Get kcoder
 
