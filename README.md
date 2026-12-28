@@ -23,21 +23,34 @@ Kyle Niedzwiecki.
   or extra-usage credits for them: at a plan limit the turn stops.
 - Each session works on its own git branch in its own worktree, with a diff
   review, secret scanning, checkpoints you can undo to, and one-click
-  draft PRs, all as your own GitHub account.
+  draft PRs, all as your own GitHub account. A worktree can have its own
+  ports, secrets and database, so several copies of the app run side by side.
+- "Done" comes with proof: kcoder records which tests, builds and lints a
+  session really ran, on exactly which files, and says so beside the session
+  and at the top of the review.
+- A project gets a page: what needs you, next steps from reports that write
+  themselves, and, once you connect them, its errors (with a fix button),
+  revenue, visitors and uptime. Errors, outages and hooks can start a
+  session by themselves if you switch that on.
+- Every session is on your phone too, sealed end to end, with approvals,
+  push notifications and a voice conversation.
+- Sessions can also run on Codex, Antigravity or OpenCode with your own
+  sign-in, and carry on there when the Claude plan is at its limit (a
+  setting, off by default).
 
 ![Three sessions side by side: one working with the live status line, one whose background job is still running, each with its "where we left off" recap](docs/chat-3-panes.png)
 
 <table>
 <tr>
 <td width="50%"><img src="docs/sessions.png" alt="The sessions grid: every live session as a pane"><br><sub><b>Sessions</b>: every live session as a pane, or 1 to 4 side by side</sub></td>
-<td width="50%"><img src="docs/changes.png" alt="Diff review: accept, edit or reject each hunk, then approve, merge or open a draft PR"><br><sub><b>Diff review</b>: accept, edit or reject each hunk, then approve, merge or open a PR</sub></td>
+<td width="50%"><img src="docs/changes.png" alt="Diff review: the check that passed on exactly these files, then accept, edit or reject each hunk and approve, merge or open a draft PR"><br><sub><b>Diff review</b>: the check that passed on these files, then accept, edit or reject each hunk</sub></td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/stats.png" alt="Stats: tokens, lines of code, commits, sessions, cache use and more"><br><sub><b>Stats</b>: tokens, lines of code, commits, cache use, activity</sub></td>
 <td width="50%"><img src="docs/phone.png" alt="kcoder on a phone: the list of sessions, the working one on top"><br><sub><b>Phone</b>: every session on your iPhone through the relay, with push notifications</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/today.png" alt="The projects tab: what needs you, the reports, the routines and the folders of a project"><br><sub><b>Projects</b>: what needs you, next steps, the reports and the routines of a project</sub></td>
+<td width="50%"><img src="docs/today.png" alt="The projects tab: revenue and visitors in one line, next steps, errors with a fix button, what needs you, the reports and the routines"><br><sub><b>Projects</b>: numbers, next steps, errors with a fix button, reports and routines</sub></td>
 <td width="50%"><img src="docs/report.png" alt="A morning brief: what needs you today, what changed since yesterday, three things worth doing"><br><sub><b>Reports</b>: a morning brief, a weekly review and loose ends, written for you</sub></td>
 </tr>
 </table>
@@ -86,7 +99,10 @@ to taskbar. Files live in `%LOCALAPPDATA%\kcoder`, settings and keys in
 
 **Linux.** The Mac command works the same way: kcoder goes into its own
 environment in `~/.local/share/kcoder-venv` and the command into
-`~/.local/bin`.
+`~/.local/bin`. On a machine with no screen, `kcoder daemon install` makes
+kcoder a service that starts with the machine and `kcoder phone on` draws
+the pairing code in the terminal
+([more](docs/terminal.md#on-a-computer-with-no-screen)).
 
 **Rather look first?** Download the repo (green **Code** button, **Download
 ZIP**, unzip) and run the installer from that folder: on a Mac
@@ -140,6 +156,9 @@ The first time the app opens it asks you to **connect your AI**:
   per-token billing. Signing in again later never needs the Terminal: type
   `/login` in any chat (or click **Reconnect Claude**) and the sign-in link
   appears in the app, with a field for the code the page shows.
+- **Another agent** (Codex, Antigravity, OpenCode). Install it and sign in
+  to it the way its maker says; kcoder finds it and shows it in the same
+  dialog. No key is asked for.
 - **An API key instead** (Anthropic API, DeepSeek, Qwen, Kimi, GLM, MiniMax,
   Xiaomi MiMo). Click the "Get a key" link, paste the key, click Connect. The
   key is checked against the provider and saved on your computer only
@@ -164,11 +183,15 @@ Everything else is in `docs/`:
 - [The app](docs/app.md): sessions, panes, the background tab, skills, the
   inbox, stats, settings and the extras (the fun tab and the conditions
   accent, both off until you turn them on).
-- [Working safely](docs/safety.md): trust levels, review, checkpoints,
-  secrets, plan-only billing, more than one Claude account.
-- [Automation](docs/automation.md): projects and their reports, model
-  routing, previews, scheduled tasks, the phone.
-- [The terminal client](docs/terminal.md) and the other AI providers.
+- [Working safely](docs/safety.md): trust levels, review, proof of what
+  was tested, checkpoints, secrets, what a worktree needs to run the app,
+  sessions that know about each other, plan-only billing, more than one
+  Claude account.
+- [Automation](docs/automation.md): projects and their reports, errors and
+  numbers from your services, work that starts by itself, hooks, routines,
+  model routing, previews, the phone, a Mac that wakes for its routines.
+- [The terminal client](docs/terminal.md), the other agents and AI
+  providers, and kcoder on a computer with no screen.
 - [Updates, uninstall, troubleshooting](docs/troubleshooting.md).
 - [For developers](docs/developing.md).
 
@@ -186,7 +209,12 @@ it talks to, and when:
 | Claude (through the Claude Code CLI) | every turn of a Claude session | the conversation, as with Claude Code itself |
 | Another AI provider's API | only for sessions on a provider you added a key for | the conversation |
 | GitHub (`git`, `gh`, api.github.com) | clone, push, PRs, issues, checks, and the daily check for a kcoder update | what those commands send, as your GitHub account |
+| Codex, Antigravity or OpenCode (their own programs) | only for sessions you start on one, or after a plan limit with "go on with another agent" switched on | the conversation, as that program sends it on your sign-in there |
 | The phone relay | only after you pair a phone | sealed messages the relay cannot read, and push notifications |
+| The phone relay, for hooks | only for a hook address you made | the body the outside service posted, readable by the relay, kept for up to a day while the computer is off |
+| Sentry, PostHog, Stripe, RevenueCat | only for a project you connected to one, with a read-only key you pasted | requests for that project's errors and numbers |
+| A web address you asked kcoder to watch | every five minutes | a plain request, to see whether it answers |
+| The package managers' audits (`npm audit`, `pip-audit` and the like) | only in the weekly dependency report | what those tools send |
 | Railway, Supabase, Cloudflare CLIs | only in a project that uses one, to show its deploy status | what those CLIs send, as your account there |
 | Google Fonts | only with the montserrat style chosen under Customize | a request for the font |
 | ipinfo.io, ipapi.co, ipwho.is | only with the conditions accent on and following your location | a request from your IP address, to find your city |

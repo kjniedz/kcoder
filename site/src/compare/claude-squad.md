@@ -16,7 +16,7 @@ kcoder.
 |---|---|---|
 | Form | Desktop app, terminal client and a phone web page | A terminal app (`cs`) that needs tmux and the GitHub CLI |
 | Runs on | macOS, Windows 10 and 11, Linux | Binaries for macOS, Linux and Windows; its install script points Windows users to WSL for tmux |
-| Agents | Claude Code; other AI providers with your own API key | Any terminal agent: Claude Code by default, also Codex, Gemini, Aider and others |
+| Agents | Claude Code; Codex, Antigravity and OpenCode on your own sign-in; other AI providers with your own API key | Any terminal agent: Claude Code by default, also Codex, Gemini, Aider and others |
 | Isolation | A git worktree and branch per session | A tmux session and a git worktree per agent |
 | Review | Per hunk: accept, edit or reject; checkpoints; secret scanning | A diff tab to look over changes before pushing |
 | GitHub | Draft pull requests as your account; red checks sent back to the session | Commits and pushes the branch |

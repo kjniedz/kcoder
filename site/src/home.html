@@ -48,6 +48,18 @@
       <p>Pair a phone with a QR code and get every session there, with an inbox of what needs you and push notifications when an agent asks for approval or finishes. Messages are sealed between the phone and your computer, so the relay carries bytes it cannot read.</p>
     </article>
     <article>
+      <h3>Proof behind "done"</h3>
+      <p>kcoder records which tests, builds and lints a session really ran, and on exactly which files. A mark says whether a check passed on the code as it is now, and turns yellow when a reply claims testing that did not happen.</p>
+    </article>
+    <article>
+      <h3>Codex, Antigravity and OpenCode too</h3>
+      <p>A session can run on another agent you are signed in to, with the same worktrees, review and phone around it. When your Claude plan reaches its limit, work can go on with one of them. It is a setting, off until you turn it on.</p>
+    </article>
+    <article>
+      <h3>Worktrees that can run the app</h3>
+      <p>A project says once what each worktree needs besides the code: secret files, linked folders, ports and a database name of its own, a setup command. Sessions side by side stop fighting over port 3000.</p>
+    </article>
+    <article>
       <h3>Local, with no account and no telemetry</h3>
       <p>Your code, chats and settings stay on your computer. kcoder has no sign-up and no analytics. The only services it talks to are the ones you connect, and the <a href="/privacy">privacy page</a> lists each of them.</p>
     </article>
@@ -66,7 +78,7 @@
 <section class="split rev">
   <div>
     <h2>Diff review built for agent work</h2>
-    <p>Agents write a lot of code quickly. kcoder puts each session's changes in a review view where you decide hunk by hunk, then approve, merge or open a draft pull request. Rules you write in plain English are checked on every change, and a session can be held to a trust level that asks before it runs commands.</p>
+    <p>Agents write a lot of code quickly. kcoder puts each session's changes in a review view where you decide hunk by hunk, then approve, merge or open a draft pull request. Code comes first and lock files and build output are folded away, a line at the top says which check passed on exactly these files, and a click on a line leaves a comment for the session. Rules you write in plain English are checked on every change, and a session can be held to a trust level that asks before it runs commands.</p>
     <p><a href="/docs/safety">How kcoder keeps agent work safe</a></p>
   </div>
   <figure class="shot"><img loading="lazy" src="/img/changes.webp" width="1600" height="1000" alt="Diff review in kcoder: accept, edit or reject each hunk, then approve, merge or open a draft pull request"></figure>
@@ -84,10 +96,10 @@
 <section class="split rev">
   <div>
     <h2>A page for each project, with what to do next</h2>
-    <p>Pick a project folder and kcoder reports on it: a morning brief every day, a review every Monday, loose ends every Friday. Each report is written by a read-only session from facts kcoder gathers itself and ends with next steps you can copy or start a session on.</p>
+    <p>Pick a project folder and kcoder reports on it: a morning brief every day, a review every Monday, loose ends every Friday. Each report is written by a read-only session from facts kcoder gathers itself and ends with next steps you can copy or start a session on. Connect Sentry, PostHog, Stripe or RevenueCat and the page also shows the errors, with a fix button that starts a session on the stack trace, a line of numbers, and a dot that says the site is up.</p>
     <p><a href="/business">kcoder for your business</a></p>
   </div>
-  <figure class="shot"><img loading="lazy" src="/img/today.webp" width="1600" height="1000" alt="The kcoder projects tab: what needs you, the reports, the routines and the projects of one business"></figure>
+  <figure class="shot"><img loading="lazy" src="/img/today.webp" width="1600" height="1000" alt="The kcoder projects tab: revenue and visitors in one line, next steps, two errors with a fix button, what needs you, the reports and the routines"></figure>
 </section>
 
 <section id="compare" class="compare">
@@ -99,8 +111,10 @@
       <tr><th scope="row">Several agents on one repository</th><td>You create and track the worktrees yourself</td><td>A worktree and branch per session, made for you</td></tr>
       <tr><th scope="row">Seeing what each one is doing</th><td>Switch between tabs</td><td>One window, one to four panes, a background tab</td></tr>
       <tr><th scope="row">Reviewing changes</th><td>git diff by hand</td><td>Hunk by hunk review, checkpoints, secret scanning</td></tr>
+      <tr><th scope="row">Knowing it was tested</th><td>Take the agent's word</td><td>A record of the checks that ran, on which files</td></tr>
       <tr><th scope="row">Closing the terminal</th><td>The session ends</td><td>Sessions keep working in a background service</td></tr>
       <tr><th scope="row">Away from the desk</th><td>Wait until you are back</td><td>Inbox, approvals and push notifications on your phone</td></tr>
+      <tr><th scope="row">At a plan limit</th><td>Wait for the reset</td><td>Wait, or go on with Codex, Antigravity or OpenCode</td></tr>
       <tr><th scope="row">What it runs on</th><td>Your Claude plan</td><td>The same plan, through the same Claude Code sign-in</td></tr>
     </tbody>
   </table>

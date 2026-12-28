@@ -16,7 +16,7 @@ maker of kcoder.
 |---|---|---|
 | Runs on | macOS, Windows 10 and 11, Linux | macOS; its install page says Windows and Linux are not available yet |
 | Form | Desktop app, terminal client and a phone web page | Mac desktop app, plus an iOS app |
-| Agents | Claude Code; other AI providers with your own API key | Claude Code, Codex, Cursor and others listed in its docs |
+| Agents | Claude Code; Codex, Antigravity and OpenCode on your own sign-in; other AI providers with your own API key | Claude Code, Codex, Cursor and others listed in its docs |
 | Isolation | A git worktree and branch per session, on your computer | Git worktrees on your Mac; cloud workspaces as an option |
 | Claude billing | Your Claude subscription through the Claude Code sign-in; never moved to an API key | Whatever Claude Code is signed in with on your Mac, subscription or API key |
 | Review | Per hunk: accept, edit or reject; checkpoints; secret scanning | A diff viewer with split and unified views |

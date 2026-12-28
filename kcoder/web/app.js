@@ -933,7 +933,7 @@ function renderSessionsBar() {
   const cur = state.view === 'wall' ? 'grid' : String(state.layout.panes.length);
   for (const b of $$('.layout-picker button', bar)) b.classList.toggle('active', b.dataset.layout === cur);
   const bc = $('#btn-broadcast'); bc.classList.toggle('active', !!state.broadcast); bc.hidden = state.view !== 'chat' || state.layout.panes.length < 2;
-  const n = state.order.length;
+  const n = state.order.filter((x) => state.sessions.has(x)).length;      // the remembered order can hold sessions that are gone
   $('#sessions-hint').textContent = state.view === 'wall' ? (n ? `${n} live session${n === 1 ? '' : 's'} · click a pane to focus it` : '') : (state.broadcast ? 'broadcast on: a prompt goes to every pane' : 'drag a chat from the sidebar onto a pane');
 }
 

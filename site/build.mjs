@@ -138,6 +138,7 @@ const FAQ = [
   ['Does kcoder work on Windows?', 'Yes. kcoder runs on Windows 10 and 11, on macOS and on Linux. One command installs it on each, and the installer sets up Git and Python if they are missing.'],
   ['Can I reach my Claude Code sessions from my phone, and is it private?', 'Yes. Pair a phone by scanning a QR code and every session is there, with approvals and push notifications. The QR code carries a 256-bit key that never reaches the relay, and every message between the phone and your computer is sealed with it, so the relay passes along bytes it cannot read. Your computer opens no port.'],
   ['Is kcoder free, and where does my code go?', 'kcoder is free and open source under the Apache 2.0 licence. It has no account, no analytics and no telemetry, and your code, chats and settings stay on your computer. A Claude session sends its conversation to Claude, exactly as Claude Code does. kcoder is an independent project and is not affiliated with Anthropic.'],
+  ['Does kcoder work with Codex or other agents?', 'Yes. A session can run on Codex, Antigravity (Google's agent) or OpenCode, through that program and your own sign-in to it, with the same worktrees, review, proof and phone around it. When your Claude plan reaches its limit, a session can go on with one of them if you switch that on. kcoder never moves work to a pay-per-token key by itself.'],
   ['What do I need before installing?', 'A Mac, a Windows PC or a Linux machine, and a Claude subscription for the Claude sessions. The installer takes care of the rest, and the first run walks you through signing in to Claude and connecting GitHub.'],
 ];
 const faqHtml = FAQ.map(([q, a]) => `  <details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('\n');
@@ -159,7 +160,7 @@ page({
       downloadUrl: SITE + '/#install', installUrl: SITE + '/#install', releaseNotes: SITE + '/changelog', softwareHelp: SITE + '/docs/',
       image: SITE + '/og.png', screenshot: [SITE + '/img/chat-3-panes.webp', SITE + '/img/sessions.webp', SITE + '/img/changes.webp'],
       author: { '@type': 'Person', name: 'Kyle Niedzwiecki' }, publisher: { '@id': SITE + '/#org' },
-      featureList: ['Several Claude Code agents in parallel', 'A git worktree and branch per session', 'Diff review hunk by hunk', 'Checkpoints and undo', 'Secret scanning', 'Push approval', 'Background service', 'Phone inbox with push notifications', 'Scheduled tasks'],
+      featureList: ['Several Claude Code agents in parallel', 'A git worktree and branch per session', 'Diff review hunk by hunk', 'Checkpoints and undo', 'Secret scanning', 'Push approval', 'A record of the checks that ran', 'Codex, Antigravity and OpenCode sessions', 'Errors, revenue and uptime per project', 'Background service', 'Phone inbox with push notifications', 'Scheduled tasks'],
     },
     { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: FAQ.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) },
   ],

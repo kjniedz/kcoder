@@ -23,7 +23,7 @@ Everything said about Vibe Kanban here comes from its
 |---|---|---|
 | Form | Desktop app, terminal client and a phone web page | A local server with a web page, started with `npx vibe-kanban` |
 | Runs on | macOS, Windows 10 and 11, Linux | Releases for macOS, Linux and Windows |
-| Agents | Claude Code; other AI providers with your own API key | Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor, OpenCode and more |
+| Agents | Claude Code; Codex, Antigravity and OpenCode on your own sign-in; other AI providers with your own API key | Claude Code, Codex, Gemini CLI, GitHub Copilot, Amp, Cursor, OpenCode and more |
 | Isolation | A git worktree and branch per session | Git worktrees per workspace |
 | Account | None | None for local use |
 | Review | Per hunk: accept, edit or reject; checkpoints; secret scanning | Diffs with inline comments sent back to the agent |

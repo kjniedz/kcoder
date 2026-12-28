@@ -3,7 +3,11 @@
 The changes people who use kcoder will notice, newest first. The full history
 is in `git log`.
 
-## Unreleased
+## 1.0.0 (2026-12-28)
+
+kcoder 1.0: the agents do the work and you approve it, with proof of what was tested, the project's errors and
+numbers beside the work, work that can start by itself, other agents when a plan is capped, and all of it on
+the phone.
 
 - **Talk to a session.** `/talk` starts a voice conversation: speak, pause to send, and the answer is read
   aloud before kcoder listens again. Code stays on screen, and an approval is never given by voice.

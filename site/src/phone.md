@@ -18,6 +18,9 @@ you look at it.
 - Read the reports your project routines wrote, on the projects tab, and copy their next steps.
 - Get a push notification when an agent asks for approval, has a question,
   or finishes.
+- Talk to a session: `/talk` listens, sends what you said when you pause and
+  reads the answer aloud. Approvals are never given by voice.
+- Keep several computers on one phone and move between them.
 
 ## How it works
 
@@ -32,7 +35,8 @@ desktop window shows, in a layout made for a small screen.
 3. On an iPhone, use Share, then Add to Home Screen, and allow notifications.
    On other phones, allow notifications when the page asks.
 
-There is no app to install and no account to make.
+There is no app to install and no account to make. On a computer with no
+screen, `kcoder phone on` draws the same QR code in the terminal.
 
 ## Is it private?
 
@@ -67,7 +71,9 @@ they have your files, your tools and your git setup.
 
 No. The page says the computer is offline until it wakes. Keep awake, in the
 phone settings on the desktop, prevents that while the computer is plugged
-in.
+in. Routines are different: "wake this Mac for routines" lets the Mac sleep
+and wakes it just for them. And kcoder runs as a service on a Linux machine
+with no screen, so a home server can be the computer that is always on.
 
 ### Does it cost anything?
 
