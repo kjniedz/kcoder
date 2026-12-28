@@ -426,7 +426,9 @@ class CliAgentBackend:
         trust = getattr(hooks, "trust", "read")
         pinned = model if model and model not in ("default", routing.PLAN_DEFAULT, routing.AUTO) else None
         note = None
-        if len(prompt) > LONG_PROMPT and agent.id != "codex":      # Codex reads stdin; the others take the message as an argument
+        # Codex reads stdin; the others take the message as an argument. On Windows such a program is often a .cmd
+        # shim, and cmd.exe cuts an argument at its first line break: there the message always goes in a file.
+        if agent.id != "codex" and (len(prompt) > LONG_PROMPT or (os.name == "nt" and ("\n" in prompt or len(prompt) > 2000 or any(ch in prompt for ch in '%^&|<>"')))):
             note = _prompt_file(getattr(hooks, "sid", None), prompt)
             if note:
                 prompt = f"Your full instructions for this turn are in the file {note}. Read that file first, then do what it says."

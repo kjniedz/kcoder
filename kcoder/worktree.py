@@ -126,8 +126,12 @@ def remove_worktree(info: dict, delete_branch: bool = False) -> None:
     root, path, branch = info.get("root"), info.get("path"), info.get("branch")
     if root and path and os.path.isdir(path):
         _git(root, "worktree", "remove", "--force", path, check=False)
-    if path and os.path.isdir(path):
+    for _ in range(8):      # a process that was just ended may hold the folder a moment longer (Windows)
+        if not (path and os.path.isdir(path)):
+            break
         shutil.rmtree(path, ignore_errors=True)
+        if os.path.isdir(path):
+            time.sleep(0.4)
     if root:
         _git(root, "worktree", "prune", check=False)
         if delete_branch and branch:
@@ -231,6 +235,23 @@ def open_pr(info: dict, title: str | None = None, body: str | None = None) -> di
     return {"url": m.group(0) if m else None, "message": text[-500:], "committed": committed}
 
 
+def _let_go(session) -> None:
+    """The agent's process lives in the worktree (Claude Code stays up between turns). It ends before the folder
+    goes: Windows cannot remove a folder a process is in, and the next turn starts in the project folder anyway."""
+    close = getattr(getattr(session.engine, "backend", None), "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001
+            pass
+    for job in list(getattr(session, "jobs", {}).values()):
+        try:
+            if getattr(job, "status", "") == "running":
+                job.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def handle_request(manager, session, t: str, req: dict) -> dict:
     from .errors import RequestError
 
@@ -262,6 +283,7 @@ def handle_request(manager, session, t: str, req: dict) -> dict:
                 raise RequestError("the session is working; merge and delete the branch when it is idle")
             msg = merge_into_root(info, req.get("message"))
             if finish:      # the work is in the project now: the branch and its folder go, the session carries on in the project folder
+                _let_go(session)
                 manager.wtenv_down(session)
                 remove_worktree(info, delete_branch=True)
                 session.meta.pop("worktree", None)
@@ -283,6 +305,7 @@ def handle_request(manager, session, t: str, req: dict) -> dict:
         if t == "discard":
             if session.engine.busy:
                 session.engine.interrupt()
+            _let_go(session)
             manager.wtenv_down(session)
             remove_worktree(info, delete_branch=True)
             session.meta.pop("worktree", None)
