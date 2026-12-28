@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- **Other agents: Codex, Antigravity and OpenCode.** A session can run on any of them, on your own sign-in,
+  with everything kcoder adds around it: worktrees, the chat, proof, review, jobs, the phone. And when a plan
+  reaches its limit, a session can go on with another agent you are signed in to (a setting, off by default),
+  never on a pay-per-token key.
 - **Sessions that know about each other.** When two sessions of one repository change the same file, both
   agents are told once and a small mark on each session names the files, long before the merge would. An agent
   can list the sessions beside it (`kcoder peers`) and leave one a note (`kcoder peers tell`). A note never

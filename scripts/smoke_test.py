@@ -230,6 +230,70 @@ print(json.dumps(out))
 '''
 
 
+# The other agent programs (codex, agy, opencode), speaking each one's documented output. Which one it is comes from
+# the name it was started under. Every run is logged to agent.log: the command line, the folder, what came on stdin.
+FAKE_AGENT = r"""
+import json, os, sys, time
+D = os.environ.get("KC_FAKE_DIR") or os.path.dirname(os.path.abspath(__file__))
+me = sys.argv[1]
+argv = sys.argv[2:]
+try:
+    mode = json.load(open(os.path.join(D, "mode.json")))
+except Exception:
+    mode = {}
+def out(d):
+    sys.stdout.write(json.dumps(d) + "\n"); sys.stdout.flush()
+if me == "codex" and argv[:2] == ["login", "status"]:
+    print("Not logged in" if "codex" in (mode.get("agent_out") or []) else "Logged in using ChatGPT"); sys.exit(1 if "codex" in (mode.get("agent_out") or []) else 0)
+if me == "agy" and argv[:2] == ["login", "--status"]:
+    sys.exit(1 if "agy" in (mode.get("agent_out") or []) else 0)
+stdin = sys.stdin.read() if me == "codex" and argv and argv[-1] == "-" else ""
+with open(os.path.join(D, "agent.log"), "a") as f:
+    f.write(json.dumps({"bin": me, "argv": argv, "cwd": os.getcwd(), "stdin": stdin, "port": os.environ.get("PORT"), "anthropic": os.environ.get("ANTHROPIC_API_KEY")}) + "\n")
+limit = me in (mode.get("agent_limit") or [])
+if me == "codex":
+    tid = argv[argv.index("resume") + 1] if "resume" in argv else "th-1"
+    out({"type": "thread.started", "thread_id": tid})
+    out({"type": "turn.started"})
+    if limit:
+        out({"type": "error", "message": "You've hit your usage limit. Try again at 5:00 PM."})
+        out({"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again at 5:00 PM."}})
+        sys.exit(1)
+    out({"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "text": "thinking"}})
+    out({"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc 'python3 -m pytest -q'", "status": "in_progress"}})
+    out({"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc 'python3 -m pytest -q'", "aggregated_output": "2 passed", "exit_code": 0, "status": "completed"}})
+    open(os.path.join(os.getcwd(), "from_codex.py"), "w").write("x = 1\n") if "workspace-write" in argv or "danger-full-access" in argv else None
+    out({"type": "item.completed", "item": {"id": "item_2", "type": "file_change", "changes": [{"path": os.path.join(os.getcwd(), "from_codex.py"), "kind": "add"}], "status": "completed"}})
+    out({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "hello from the fake codex"}})
+    out({"type": "turn.completed", "usage": {"input_tokens": 24763, "cached_input_tokens": 24448, "output_tokens": 122, "reasoning_output_tokens": 0}})
+elif me == "agy":
+    cid = argv[argv.index("--conversation") + 1] if "--conversation" in argv else "conv-1"
+    out({"event": "init", "init": {"cwd": os.getcwd(), "tools": [], "permission_mode": "auto", "model": "gemini-4-neon"}})
+    if limit:
+        out({"event": "result", "result": {"conversation_id": cid, "status": "ERROR", "error": {"message": "RESOURCE_EXHAUSTED: quota exceeded"}}})
+        sys.exit(1)
+    out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+    out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"command": "ls"}}}})
+    out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 1, "state": "DONE", "step_type": "tool", "tool_info": {"name": "run_command", "parameters": {"command": "ls"}, "output": "a.py"}}})
+    out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "hello from "}})
+    out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "the fake agy"}})
+    out({"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 2, "state": "DONE", "step_type": "agent_response"}})
+    out({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": "hello from the fake agy", "num_turns": 1, "usage": {"input_tokens": 900, "output_tokens": 40, "thinking_tokens": 5, "cache_read_tokens": 100, "total_tokens": 945}}})
+elif me == "opencode":
+    sid = argv[argv.index("--session") + 1] if "--session" in argv else "ses_1"
+    base = {"timestamp": int(time.time() * 1000), "sessionID": sid}
+    print("opencode is starting")       # a line that is not an event
+    if limit:
+        out(dict(base, type="error", error={"type": "unknown", "message": "429 Too Many Requests"}))
+        sys.exit(1)
+    out(dict(base, type="step_start", part={"id": "prt_1", "sessionID": sid, "messageID": "msg_1", "type": "step-start"}))
+    out(dict(base, type="tool_use", part={"partID": "prt_2", "sessionID": sid, "messageID": "msg_1", "type": "tool", "id": "call_1", "tool": "bash",
+                                          "state": {"status": "completed", "input": {"command": "ls"}, "output": "a.py", "title": "bash"}}))
+    out(dict(base, type="text", part={"id": "prt_3", "sessionID": sid, "messageID": "msg_1", "type": "text", "text": "hello from the fake opencode"}))
+    out(dict(base, type="step_finish", part={"id": "prt_4", "sessionID": sid, "messageID": "msg_1", "type": "step-finish", "reason": "stop", "cost": 0,
+                                             "tokens": {"input": 300, "output": 20, "reasoning": 0, "cache": {"read": 50, "write": 0}}}))
+"""
+
 class FakeServices:
     """Sentry, PostHog, Stripe, RevenueCat and a web address, answered from this process: kcoderd is pointed here
     through the environment (signals.py), so no check reaches a real service."""
@@ -316,6 +380,17 @@ def main() -> int:
         with open(p, "w", encoding="utf-8") as f:
             f.write(f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/fake_claude.py" "$@"\n')
         os.chmod(p, 0o755)
+    with open(os.path.join(fake, "fake_agent.py"), "w", encoding="utf-8") as f:
+        f.write(FAKE_AGENT)
+    for name in ("codex", "agy", "opencode"):      # the other agent programs, as fakes (none is ever really run)
+        if WINDOWS:
+            with open(os.path.join(fake, name + ".cmd"), "w", encoding="utf-8") as f:
+                f.write(f'@"{sys.executable}" "%~dp0fake_agent.py" {name} %*\r\n')
+        else:
+            p = os.path.join(fake, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/sh\nexec "{sys.executable}" "$(dirname "$0")/fake_agent.py" {name} "$@"\n')
+            os.chmod(p, 0o755)
 
     def mode(**m):
         with open(os.path.join(fake, "mode.json"), "w", encoding="utf-8") as f:
@@ -1016,6 +1091,94 @@ def main() -> int:
                       and again.get("state") == "done" and bool((back.get("wtenv") or {}).get("ports")) and (wd.get("wtenv") or {}).get("state") == "waiting",
                       json.dumps([torn, torn_b, back.get("wtenv"), again, wd.get("wtenv")])[:700])
                 for x in (wa, wb, wc, wd):
+                    try:
+                        req("archive", sid=x.get("id"), force=True, delete=True)
+                    except Exception:  # noqa: BLE001
+                        pass
+                # other agent programs (Codex, Antigravity, OpenCode), each a fake speaking that program's own output:
+                # the session's trust becomes the agent's own mode, its events reach the chat, its conversation is resumed
+                def alog():
+                    return [json.loads(x) for x in rd(fake, "agent.log").splitlines() if x.strip()]
+
+                def aturn(sid, text, n=60):
+                    before = len([e for e in (req("attach", sid=sid, replay=-1).get("events") or []) if e.get("t") == "turn_end"])
+                    req("send", sid=sid, text=text)
+                    ev = []
+                    for _ in range(n):
+                        ev = req("attach", sid=sid, replay=-1).get("events") or []
+                        if len([e for e in ev if e.get("t") == "turn_end"]) > before:
+                            break
+                        time.sleep(0.5)
+                    return ev
+                provs = {x["id"]: x for x in req("providers", refresh=True).get("providers") or []}
+                check("the other agent programs are found, and none of them is asked for a key",
+                      all(provs.get(k, {}).get("kind") == "cli" and provs[k].get("installed") and provs[k].get("configured") for k in ("codex", "antigravity", "opencode"))
+                      and provs["codex"].get("logged_in") is True and provs["opencode"].get("logged_in") is None and "npm install" in provs["codex"].get("install", ""),
+                      json.dumps({k: {f: provs.get(k, {}).get(f) for f in ("kind", "installed", "configured", "logged_in")} for k in ("codex", "antigravity", "opencode")}))
+                cx = req("create", cwd=wtwork, provider="codex", name="on-codex", trust="write").get("session") or {}
+                ev1 = aturn(cx.get("id"), "add a file")
+                ev2 = aturn(cx.get("id"), "- and go on")
+                runs = [x for x in alog() if x["bin"] == "codex"]
+                cxs = wsess(cx.get("id"))
+                cwt = (cx.get("worktree") or {}).get("path") or ""
+                a1, a2 = (runs + [{}, {}])[:2]
+                check("a session runs on Codex: its trust is the sandbox, its commands and edits show in the chat, its conversation is resumed, it costs nothing here",
+                      len(runs) == 2 and a1.get("argv", [])[:2] == ["exec", "--json"] and "workspace-write" in a1["argv"] and "resume" not in a1["argv"] and a2["argv"][-3:] == ["resume", "th-1", "-"]
+                      and os.path.realpath(a1.get("cwd") or "") == os.path.realpath(cwt) and "--add-dir" in a1["argv"] and "<kcoder-instructions>" in a1["stdin"] and a1["stdin"].rstrip().endswith("add a file")
+                      and a2["stdin"] == "- and go on" and a1.get("anthropic") is None and a1.get("port") == str(((cx.get("wtenv") or {}).get("ports") or {}).get("PORT"))
+                      and any(e.get("t") == "tool_call" and e.get("name") == "Bash" and "pytest" in str(e.get("input")) for e in ev1)
+                      and any(e.get("t") == "tool_call" and e.get("name") == "Edit" and str((e.get("input") or {}).get("file_path", "")).endswith("from_codex.py") for e in ev1)
+                      and any(e.get("t") == "assistant_end" and e.get("text") == "hello from the fake codex" for e in ev1)
+                      and all(e.get("plan") and e.get("cost") == 0 for e in ev1 if e.get("t") == "usage") and any(e.get("t") == "usage" for e in ev1)
+                      and [e.get("result") for e in ev2 if e.get("t") == "turn_end"] == ["ok", "ok"] and cxs.get("changed") == ["from_codex.py"] and (cxs.get("proven") or {}).get("state") == "checked",
+                      json.dumps([a1.get("argv"), a2.get("argv"), a1.get("stdin", "")[-80:], a1.get("port"), cxs.get("changed"), cxs.get("proven"), [e.get("t") for e in ev1][-12:]])[:1300])
+                rd_ = req("create", cwd=wtwork, provider="codex", name="codex-reads", trust="read", worktree=False).get("session") or {}
+                aturn(rd_.get("id"), "look around")
+                ag = req("create", cwd=wtwork, provider="antigravity", name="on-agy", trust="write", worktree=False).get("session") or {}
+                eg1 = aturn(ag.get("id"), "hello")
+                aturn(ag.get("id"), "again")
+                oc = req("create", cwd=wtwork, provider="opencode", name="on-opencode", trust="auto", worktree=False).get("session") or {}
+                eo1 = aturn(oc.get("id"), "hello")
+                aturn(oc.get("id"), "again")
+                log_ = alog()
+                ro = [x for x in log_ if x["bin"] == "codex"][-1]["argv"]
+                g1, g2 = ([x["argv"] for x in log_ if x["bin"] == "agy"] + [[], []])[:2]
+                o1, o2 = ([x["argv"] for x in log_ if x["bin"] == "opencode"] + [[], []])[:2]
+                conds = ["read-only" in ro, g1[:1] == ["-p"], "stream-json" in g1, "--mode" in g1 and g1[g1.index("--mode") + 1] == "accept-edits", "--conversation" not in g1,
+                         "--conversation" in g2 and g2[g2.index("--conversation") + 1] == "conv-1",
+                         any(e.get("t") == "assistant_end" and e.get("text") == "hello from the fake agy" for e in eg1), len([e for e in eg1 if e.get("t") == "assistant_end"]) == 1,
+                         any(e.get("t") == "tool_result" and "a.py" in str(e.get("content")) for e in eg1), any(e.get("t") == "usage" and e.get("model") == "gemini-4-neon" for e in eg1),
+                         o1[:3] == ["run", "--format", "json"], "--agent" in o1 and o1[o1.index("--agent") + 1] == "build", "--auto" in o1, "--session" not in o1,
+                         "--session" in o2 and o2[o2.index("--session") + 1] == "ses_1",
+                         any(e.get("t") == "assistant_end" and e.get("text") == "hello from the fake opencode" for e in eo1), any(e.get("t") == "tool_call" and e.get("name") == "Bash" for e in eo1)]
+                check("a read-only session is read-only in the agent too; Antigravity and OpenCode run the same way, each in its own words", all(conds),
+                      json.dumps([conds, [x[:60] for x in g1[1:]], [x[:60] for x in o1], [(e.get("t"), e.get("model"), str(e.get("text"))[:40]) for e in eg1][-10:]])[:1400])
+                # an agent at its limit: the session waits, unless the owner turned "go on with another agent" on
+                mode(agent_limit=["codex"])
+                lim = req("create", cwd=wtwork, provider="codex", name="codex-capped", trust="write", worktree=False).get("session") or {}
+                el1 = aturn(lim.get("id"), "do it")
+                req("config", agent_fallback=True)
+                el2 = aturn(lim.get("id"), "do it now")
+                fb = [e for e in el2 if e.get("t") == "fallback"]
+                check("an agent at its usage limit says so and waits; with the switch on the session goes on with another one, in the same folder",
+                      [e.get("result") for e in el1 if e.get("t") == "turn_end"] == ["error"] and any(e.get("t") == "error" and "usage limit" in e.get("text", "") for e in el1) and not [e for e in el1 if e.get("t") == "fallback"]
+                      and [e.get("result") for e in el2 if e.get("t") == "turn_end"] == ["error", "ok"] and bool(fb) and fb[-1].get("provider") == "claude"
+                      and any(e.get("t") == "assistant_end" and "fake claude" in e.get("text", "") for e in el2),
+                      json.dumps([[e.get("text", "")[:160] for e in el1 if e.get("t") == "error"], fb, [e.get("t") for e in el2][-10:]])[:900])
+                mode(rle={"status": "rejected", "rateLimitType": "five_hour", "resetsAt": int(time.time() + 3600)})
+                cl = req("create", cwd=wtwork, provider="claude", model="opus", name="claude-capped", worktree=False).get("session") or {}
+                ec = aturn(cl.get("id"), "carry on with the work")
+                fbc = [e for e in ec if e.get("t") == "fallback"]
+                last = [x for x in alog() if x["bin"] == "codex"][-1]
+                req("config", agent_fallback=False)
+                req("claude_plan", action="clear_limits")
+                mode()
+                check("a Claude session at its plan limit goes on with Codex when the switch is on, and Codex gets the request",
+                      [e.get("result") for e in ec if e.get("t") == "turn_end"] == ["ok"] and bool(fbc) and fbc[-1].get("provider") == "codex"
+                      and any(e.get("t") == "assistant_end" and e.get("text") == "hello from the fake codex" for e in ec) and last["stdin"].rstrip().endswith("carry on with the work")
+                      and any(e.get("t") == "notice" and "goes on with Codex" in e.get("text", "") for e in ec),
+                      json.dumps([fbc, [e.get("t") for e in ec][-12:], last["stdin"][-120:]])[:900])
+                for x in (cx, rd_, ag, oc, lim, cl):
                     try:
                         req("archive", sid=x.get("id"), force=True, delete=True)
                     except Exception:  # noqa: BLE001

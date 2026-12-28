@@ -46,6 +46,7 @@ import uuid
 from .lazylibs import anthropic, openai
 from . import projects, routing, rules as repo_rules
 from .providers import ModelUnavailable, NotOnPlan, PlanLimitReached, ProviderOutage
+from .agents import AgentError
 from .tools import DANGEROUS_TOOLS, DRY_RUN_NOTE, READ_ONLY_TOOLS, describe_tool_call, dry_run_allowed, execute_tool
 
 # after a fallback, keep using the fallback provider this long before trying the primary again
@@ -176,7 +177,9 @@ def build_user_content(text: str, image_paths: list, kind: str):
         media_type = mimetypes.guess_type(path)[0] or "image/png"
         with open(path, "rb") as f:
             data = base64.standard_b64encode(f.read()).decode()
-        if kind in ("anthropic", "claude"):     # Claude Code takes the same blocks over stream-json
+        if kind == "cli":                       # an agent program reads the image as a file
+            blocks.append({"type": "text", "text": f"[Attached image, saved at {path}: open that file to see it]"})
+        elif kind in ("anthropic", "claude"):     # Claude Code takes the same blocks over stream-json
             blocks.append({
                 "type": "image",
                 "source": {"type": "base64", "media_type": media_type, "data": data},
@@ -292,6 +295,7 @@ class Engine:
         self.on_handoff = None         # callback(summary, text, image_paths): start a fresh session instead of compacting in place
         self._last_send = ("", [])
         self.fallback_candidates = None  # callback(tier) -> [(provider, backend, model), ...]
+        self.limit_candidates = None     # callback() -> the same, for a plan that reached its limit (other agents, opt-in)
         self.next_account = None       # callback(model, tried) -> (account or None, email) or None: another Claude account of the user's to move to at a plan limit
         self.active = None             # (provider, backend, model) while running on a fallback provider
         self.fallback_since = 0.0
@@ -372,7 +376,7 @@ class Engine:
         from . import identity
         base = SYSTEM_PROMPT.format(cwd=self.cwd)
         base += "\n\n# Commits\n\n" + identity.prompt_note()
-        skip = ("CLAUDE.md",) if self.provider.kind == "claude" else ()
+        skip = ("CLAUDE.md",) if self.provider.kind == "claude" else ("AGENTS.md",) if self.provider.kind == "cli" else ()
         extra = projects.load_instructions(self.project_root, self.cwd, skip=skip)
         if extra:
             base += "\n\n# Project instructions\n\n" + extra
@@ -600,12 +604,16 @@ class Engine:
         result = "ok"
         try:
             tried: list = []
+            moved: list = []
             while True:
                 try:
                     self._run_turn_with_fallback(turn_start, model, tier or routing.classify(text, self.last_input_tokens))
                     break
                 except PlanLimitReached as exc:
-                    if not self._next_account(exc, model, tried, turn_start):
+                    if not self._next_account(exc, model, tried, turn_start) and not self._other_agent(exc, turn_start, moved):
+                        raise
+                except ProviderOutage as exc:      # an agent program at its own limit: the same opt-in applies
+                    if getattr((self._current or (self.provider,))[0], "kind", None) != "cli" or not self._other_agent(exc, turn_start, moved):
                         raise
         except Interrupted:
             result = "interrupted"
@@ -642,7 +650,9 @@ class Engine:
             result = "error"
             del self.messages[min(turn_start, len(self.messages)):]
             msg = str(exc)
-            if "credit balance" in msg.lower() or "limit" in msg.lower():
+            if getattr(self.provider, "kind", None) == "cli":
+                msg = f"{msg}. Nothing else took over, so the session is paused. Send again when the limit resets, or move the session to another agent with /model."
+            elif "credit balance" in msg.lower() or "limit" in msg.lower():
                 msg = (f"{msg}. Your Claude plan limit is used up; nothing was billed and the session is paused. "
                        "Try again after the limit resets (or turn extra usage on in claude.ai settings if you want to pay).")
             else:
@@ -656,6 +666,10 @@ class Engine:
             result = "error"
             del self.messages[turn_start:]
             self.emit("error", text=f"API error: {getattr(exc, 'message', exc)}")
+        except AgentError as exc:      # another agent program said why it stopped: its words, not a stack trace
+            result = "error"
+            del self.messages[turn_start:]
+            self.emit("error", text=str(exc))
         except Exception as exc:  # noqa: BLE001 - never let a turn thread die silently
             result = "error"
             del self.messages[turn_start:]
@@ -685,6 +699,30 @@ class Engine:
         del self.messages[turn_start + 1:]          # the message itself stays; whatever the stopped turn added goes
         self.claude_account = account
         self.emit("account", account=account or "default", email=email, limit=exc.limit, scope=exc.scope, resets_at=exc.resets_at)
+        return True
+
+    def _other_agent(self, exc, turn_start: int, moved: list) -> bool:
+        """The plan reached its limit and no other account took over. When the owner turned it on, the session goes on
+        with another agent program they are signed in to (Codex, Antigravity, OpenCode): same folder, the chat so far
+        as text. Never a pay-per-token key."""
+        if self.limit_candidates is None or self._interrupt.is_set():
+            return False
+        failed = (self._current or (self.provider,))[0]
+        moved.append(failed.id)          # each agent gets one try per message
+        try:
+            cands = [c for c in (self.limit_candidates() or []) if c[0].id not in moved]
+        except Exception:  # noqa: BLE001
+            cands = []
+        if not cands:
+            return False
+        prov, backend, mdl = cands[0]
+        moved.append(prov.id)
+        del self.messages[turn_start + 1:]
+        self.emit("notice", text=f"{failed.label} reached its limit: this session goes on with {prov.label} for now, in the same folder. It gets the chat so far as text.")
+        self.fallback_reason = f"{failed.id}: plan limit"
+        self.active = (prov, backend, mdl)
+        self.fallback_since = time.time()
+        self.emit("fallback", provider=prov.id, model=mdl, reason=self.fallback_reason, since=self.fallback_since, resets_at=getattr(exc, "resets_at", None))
         return True
 
     def _run_turn_with_fallback(self, turn_start: int, model: str, tier: str) -> None:
@@ -733,7 +771,8 @@ class Engine:
         else gets a flattened text transcript, which is lossy but lets the
         turn continue."""
         from . import chatlog
-        compatible = {("claude", "anthropic"), ("anthropic", "claude"), ("anthropic", "anthropic"), ("openai", "openai"), ("claude", "claude")}
+        compatible = {("claude", "anthropic"), ("anthropic", "claude"), ("anthropic", "anthropic"), ("openai", "openai"), ("claude", "claude"),
+                      ("claude", "cli"), ("anthropic", "cli"), ("cli", "cli"), ("cli", "claude"), ("cli", "anthropic")}      # an agent program takes the chat as text itself
         if (from_prov.kind, to_prov.kind) in compatible:
             return
         current = self.messages[turn_start]

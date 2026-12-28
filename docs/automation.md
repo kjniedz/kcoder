@@ -141,7 +141,10 @@ Part of the [kcoder guide](../README.md#the-guide).
   not auto; `auto` is for the other providers and the terminal client.
 - **Fallback**: on a rate limit or outage the turn moves to the next
   configured provider, never from your Claude plan to a paid API key, never
-  to a paid provider once the daily cap is reached.
+  to a paid provider once the daily cap is reached. At a plan limit a
+  session can go on with another agent you are signed in to (Codex,
+  Antigravity, OpenCode, Claude Code) when you turn that on in Settings; see
+  [other agents](terminal.md#other-agents-codex-antigravity-opencode).
 - **Live preview**: for web projects the pane's ▶ view starts the dev server
   inside the session's worktree on its own port and shows it in the pane;
   PRs of web projects get desktop and mobile screenshots.

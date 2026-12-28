@@ -31,6 +31,7 @@ The smoke test also runs in GitHub Actions on Windows and Linux
 | Module | Role |
 |---|---|
 | `kcoder/engine.py` | Headless agent loop: emits events (`text`, `tool_call`, `approval_request`, `usage`, `progress`, `turn_end`, …), takes `send()`, `approve()`, `interrupt()`. |
+| `kcoder/agents.py` | Codex, Antigravity and OpenCode as subprocesses: one adapter each (command line, output reader), one shared backend. |
 | `kcoder/providers.py` | Claude Code (one long-lived `claude` process per session), Anthropic and OpenAI-compatible backends; the plan-only guard. |
 | `kcoder/daemon.py` | `kcoderd`: owns sessions, runs them concurrently, persists them, streams events over WebSocket. |
 | `kcoder/client.py`, `kcoder/cli.py` | The terminal client. |

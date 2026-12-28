@@ -218,6 +218,9 @@ def resolve_backend(provider_id: str):
     if provider.kind == "claude":
         from .providers import claude_available
         return (provider, make_backend(provider, None)) if claude_available() else None
+    if provider.kind == "cli":      # another agent program on its own sign-in: usable when it is installed and not signed out
+        from . import agents
+        return (provider, make_backend(provider, None)) if agents.ready(provider_id) else None
 
     # 1. environment variable
     env_key = os.environ.get(provider.key_env)
@@ -248,6 +251,12 @@ def connect(provider_id: str, console, *, interactive: bool = True):
     if resolved is not None:
         return resolved
     provider = PROVIDERS[provider_id]
+    if provider.kind == "cli":
+        from rich.markup import escape
+        from . import agents
+        st = agents.status(provider_id, refresh=True)
+        console.print(f"[red]{escape(provider.label)}: {escape(st['problem'] or 'not ready')}[/red]", highlight=False)
+        return None
     if provider.kind == "claude":
         console.print(
             "[red]Claude Code isn't installed.[/red] Install it (https://claude.com/product/claude-code), "
@@ -311,7 +320,7 @@ def pick_provider(console, current: str | None = None) -> str | None:
         provider = PROVIDERS[pid]
         markers = []
         if (provider.key_env and os.environ.get(provider.key_env)) or pid in config["providers"] \
-                or (provider.kind == "claude" and shutil.which("claude")):
+                or (provider.kind == "claude" and shutil.which("claude")) or (provider.kind == "cli" and shutil.which(pid if pid != "antigravity" else "agy")):
             markers.append("[green]✓[/green]")
         if pid == current:
             markers.append(f"[dim {ui.ACCENT}](current)[/]")

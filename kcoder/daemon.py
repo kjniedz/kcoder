@@ -882,6 +882,8 @@ class Manager:
             p = PROVIDERS.get(pid)
             if p is None or pid == primary.id:
                 continue
+            if p.kind == "cli" or primary.kind == "cli":
+                continue          # agent programs take over only at a plan limit and only when the owner turned it on (other_agents)
             paid = p.kind != "claude"
             if primary.kind == "claude" and paid:
                 continue
@@ -895,6 +897,36 @@ class Manager:
                 continue
             prov, backend = resolved
             out.append((prov, backend, routing.model_for(prov, tier, self.cfg)))
+        return out
+
+    def other_agents(self, sid: str) -> list:
+        """[(provider, backend, model)]: the agent programs a session may go on with when its plan reached its limit.
+        Empty unless the owner turned `agent_fallback` on. Only programs on their own sign-in: never a pay-per-token key."""
+        session = self.sessions.get(sid)
+        if session is None or not self.cfg.get("agent_fallback"):
+            return []
+        from . import agents as agentsmod
+        kept = session.__dict__.setdefault("agent_backends", {})      # one backend per agent, so its conversation carries on
+        out = []
+        order = [p for p in (self.cfg.get("agent_order") or []) if p in PROVIDERS] or [p for p in PROVIDERS if PROVIDERS[p].kind in ("cli", "claude")]
+        for pid in order:
+            p = PROVIDERS.get(pid)
+            if p is None or p.kind not in ("cli", "claude"):
+                continue
+            try:
+                if p.kind == "cli":
+                    if not agentsmod.ready(pid):
+                        continue
+                    backend = kept.get(pid) or providersmod.make_backend(p, None)
+                else:
+                    resolved = auth.resolve_backend(pid)
+                    if not resolved or providersmod.plan_block_for(None):
+                        continue
+                    backend = kept.get(pid) or resolved[1]
+            except Exception:  # noqa: BLE001
+                continue
+            kept[pid] = backend
+            out.append((p, backend, p.default_model))
         return out
 
     # -- previews ----------------------------------------------------------
@@ -1037,6 +1069,7 @@ class Manager:
         # by the weekly meter and forecast of the Claude account the session runs on
         engine.quota_shift = lambda model, text, ctx, prov=provider: quotamod.shift_model(prov, model, text, ctx, self.cfg, account=getattr(engine, "claude_account", None))
         engine.fallback_candidates = lambda tier, sid=sid: self.fallbacks(sid, tier)
+        engine.limit_candidates = lambda sid=sid: self.other_agents(sid)
         if provider.kind == "claude":
             engine.next_account = lambda model, tried: self.next_account(model, tried)
         if self.cfg.get("handoff", True) is not False:
@@ -2187,7 +2220,7 @@ class Manager:
                     event.get("cache_read", 0), event.get("cache_write", 0),
                 ), 6)
             used = PROVIDERS.get(event.get("provider") or session.meta["provider"])
-            if (used.kind if used else session.engine.provider.kind) == "claude":
+            if (used.kind if used else session.engine.provider.kind) in ("claude", "cli"):
                 # covered by the user's Claude plan: keep the API-equivalent for
                 # reference, but it is not money spent
                 event["api_equivalent"] = event["cost"]
@@ -2877,6 +2910,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if "ci_autofix" in req:
             manager.cfg["ci_autofix"] = bool(req["ci_autofix"])
             config.save({"ci_autofix": bool(req["ci_autofix"])})
+        if "agent_fallback" in req:
+            manager.cfg["agent_fallback"] = bool(req["agent_fallback"])
+            config.save({"agent_fallback": bool(req["agent_fallback"])})
         if "auto_check" in req:
             manager.cfg["auto_check"] = bool(req["auto_check"])
             config.save({"auto_check": bool(req["auto_check"])})
@@ -3001,6 +3037,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
 
     if t == "providers":
         loop = asyncio.get_running_loop()
+        if req.get("refresh"):      # "check again" in the setup dialog: ask each agent program now
+            from . import agents as agentsmod
+            agentsmod._status_cache.clear()
         return {"providers": await loop.run_in_executor(None, setup.providers_info),
                 "github": await loop.run_in_executor(None, setup.github_status)}
 

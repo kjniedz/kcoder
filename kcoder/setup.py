@@ -69,6 +69,11 @@ def providers_info() -> list:
                        method=st["method"], problem=st["problem"], limits=st["limits"], usage=st.get("usage") or [],
                        accounts=st.get("accounts") or [], accounts_supported=st.get("accounts_supported"), new_sessions=st.get("new_sessions"))
             row["configured"] = st["on_plan"]
+        if p.kind == "cli":      # another agent program: installed? signed in? what to run when not
+            from . import agents
+            st = agents.status(p.id)
+            row.update(installed=st["installed"], logged_in=st["signed_in"], problem=st["problem"], install=st["install"], login=st["login"],
+                       configured=st["installed"] and st["signed_in"] is not False, auto=False)
         rows.append(row)
     return rows
 
@@ -84,6 +89,8 @@ def connect_api_key(provider_id: str, key: str) -> str:
         raise ValueError(f"unknown provider: {provider_id}")
     if provider.kind == "claude":
         raise ValueError("Claude Code signs in with your Claude account, not an API key")
+    if provider.kind == "cli":
+        raise ValueError(f"{provider.label} signs in with its own command, not an API key")
     key = (key or "").strip().strip("'\"")
     if not key:
         raise ValueError("paste the API key first")

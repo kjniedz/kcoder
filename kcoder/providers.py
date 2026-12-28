@@ -96,7 +96,7 @@ def _claude_api_failure(text: str, model: str | None) -> Exception | None:
 class Provider:
     id: str
     label: str
-    kind: str  # "anthropic" | "openai"
+    kind: str  # "claude" (Claude Code) | "cli" (another agent program, agents.py) | "anthropic" | "openai"
     key_env: str
     key_url: str
     base_url: str | None
@@ -119,6 +119,14 @@ PROVIDERS = {
         models=["default", "opus", "sonnet", "haiku", "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5", "fable", "claude-fable-5-1"],
         default_model="default",
     ),
+    # Other agent programs on the user's own sign-in (agents.py). "default" sends no model flag: the agent's own
+    # settings choose, as in its terminal.
+    "codex": Provider(id="codex", label="Codex (your ChatGPT plan)", kind="cli", key_env="", key_url="https://developers.openai.com/codex",
+                      base_url=None, models=["default"], default_model="default"),
+    "antigravity": Provider(id="antigravity", label="Antigravity (your Google plan)", kind="cli", key_env="", key_url="https://antigravity.google/docs/cli",
+                            base_url=None, models=["default"], default_model="default"),
+    "opencode": Provider(id="opencode", label="OpenCode (the providers you connected in it)", kind="cli", key_env="", key_url="https://opencode.ai/docs",
+                         base_url=None, models=["default"], default_model="default"),
     "anthropic": Provider(
         id="anthropic",
         label="Anthropic (Claude)",
@@ -211,7 +219,7 @@ PROVIDERS = {
 # models that take images. Claude (plan and API) always does; for the OpenAI-compatible
 # providers only the multimodal models are listed, so a screenshot is never sent to a model
 # that would error or silently ignore it.
-_VISION_ALL = {"claude", "anthropic"}
+_VISION_ALL = {"claude", "anthropic", "codex", "antigravity", "opencode"}      # the agent programs read an image as a file
 _VISION_MODELS = {
     "kimi": ("kimi-latest",),
     "xiaomi": ("MiMo-V2.5-Pro", "MiMo-V2.5"),
@@ -1800,6 +1808,9 @@ def _kill(proc) -> None:
 def make_backend(provider: Provider, api_key: str | None, base_url: str | None = None):
     if provider.kind == "claude":
         return ClaudeCodeBackend(provider)
+    if provider.kind == "cli":
+        from .agents import CliAgentBackend
+        return CliAgentBackend(provider)
     if provider.kind == "anthropic":
         return AnthropicBackend(provider, api_key)
     return OpenAIBackend(provider, api_key or "", base_url)

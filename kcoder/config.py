@@ -52,6 +52,7 @@ DEFAULTS = {
     "preview_idle_minutes": 20,   # stop a session's dev server after this long idle
     "pr_screenshots": True,       # attach desktop + mobile screenshots to PRs of web projects
     "storage_keep_days": 0,       # delete archived chats last used more than this many days ago (0 = keep them for ever)
+    "agent_fallback": False,      # when a plan reaches its limit, go on with another agent program the owner is signed in to (agents.py)
     "auto_check": True,           # kcoder runs the project's own check (proof.py) when work lands in review or a push waits for approval
     "ci_autofix": True,           # a red check on a session's PR sends the failing log to that session to fix (the push lands in review)
     "default_trust": "write",  # auto | write | read | none | dry - what new sessions run without asking (dry = plan only); auto never asks

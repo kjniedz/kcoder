@@ -38,6 +38,9 @@ when the turn finishes kcoder prints the exact counts (`✓ 4.2s · 12,043 in �
 | Provider | id | Default model | Env var (optional) |
 |---|---|---|---|
 | Claude Code (your Claude plan) | `claude` | `default` (the plan's choice) | - (uses the `claude` login) |
+| Codex (your ChatGPT plan) | `codex` | `default` (Codex's own choice) | - (uses the `codex` login) |
+| Antigravity (your Google plan) | `antigravity` | `default` | - (uses the `agy` login) |
+| OpenCode (the providers you connected in it) | `opencode` | `default` | - (uses OpenCode's own sign-ins) |
 | Anthropic (Claude) | `anthropic` | `claude-opus-4-8` | `ANTHROPIC_API_KEY` |
 | Xiaomi MiMo | `xiaomi` | `MiMo-V2.5-Pro` | `XIAOMI_MIMO_API_KEY` |
 | DeepSeek | `deepseek` | `deepseek-chat` | `DEEPSEEK_API_KEY` |
@@ -46,6 +49,42 @@ when the turn finishes kcoder prints the exact counts (`✓ 4.2s · 12,043 in �
 | GLM (Zhipu / Z.ai) | `glm` | `glm-4.6` | `ZAI_API_KEY` |
 | MiniMax | `minimax` | `MiniMax-M2` | `MINIMAX_API_KEY` |
 | XiaoKai | `xiaokai` | `xiaokai` | `XIAOKAI_API_KEY` |
+
+### Other agents: Codex, Antigravity, OpenCode
+
+kcoder runs these three the way it runs Claude Code: the program installed on
+this computer, on your own sign-in, started in the session's folder. kcoder
+holds no key for them. Install and sign in once from a terminal, then pick the
+agent as the provider of a new session, or move a session with `/model`.
+
+| Agent | Install | Sign in |
+|---|---|---|
+| Codex | `npm install -g @openai/codex` | `codex login` |
+| Antigravity (Google's agent, which replaced Gemini CLI in June 2026) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy login` |
+| OpenCode | `npm install -g @opencode/cli` | `opencode`, then `/connect` |
+
+- The session's trust becomes the agent's own mode. **read** and **dry run**:
+  Codex `--sandbox read-only`, Antigravity `--mode plan`, OpenCode's `plan`
+  agent. **write**: Codex `--sandbox workspace-write`, Antigravity
+  `--mode accept-edits`, OpenCode's `build` agent. **auto**: no sandbox and
+  no questions.
+- Everything around the agent is the same as for Claude: the worktree and its
+  ports, the commands and edits in the chat, the proof mark, the review
+  before a push, jobs, the same-file warning, the phone.
+- Each agent keeps its own conversation, and kcoder resumes it with every
+  message. Its usage counts against that agent's plan and shows as no cost
+  here. `default` leaves the model to the agent's own settings;
+  `/model codex/<name>` pins one.
+- Two things do not carry over: kcoder's Claude-only extras (the plan meter,
+  accounts, skills, the session browser), and the `protect` rules in
+  KCODER.md that stop an edit as it happens. The rules that run in git (never
+  commit, run before commit, review before push) hold for every agent.
+
+**At a plan limit.** Settings has "Go on with another agent at a plan limit",
+off by default. With it on, a session whose plan reaches its limit continues
+in the same folder on another agent you are signed in to, with the chat so
+far as text, and returns when the limit resets. It never moves to a
+pay-per-token key. With it off the session waits, as before.
 
 If a provider's env var is set it takes priority over saved credentials.
 `KCODER_MODEL` picks the startup model, `KCODER_BASH_TIMEOUT` (120) the shell
