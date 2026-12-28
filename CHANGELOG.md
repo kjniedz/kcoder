@@ -5,6 +5,7 @@ is in `git log`.
 
 ## Unreleased
 
+- Customize: type a hex colour code for the background and the accent, beside the swatches and the picker.
 - The new session dialog asks only for the folder and the first task. Template, provider, trust, name, follow-up tasks and the worktree box sit under "more options", and the worktree choice is remembered from the last session you started.
 - kcoder is now open source under the Apache License 2.0. The pieces it
   bundles from other projects are listed in `THIRD_PARTY_NOTICES.md`.
@@ -21,8 +22,8 @@ is in `git log`.
   folder inside the project. Green is live; it says "deploy failed" only
   when one did. Click it to open the site. Reports get the same fact.
 - Businesses: group the project folders a business lives in, give it a
-  notes folder, and kcoder reports on it. A new **today** tab (there once
-  you set up a business: ⌘K → business) shows what needs you, the reports,
+  notes folder, and kcoder reports on it. A new **today** tab (pick a project folder
+  there to set a business up in one step) shows what needs you, the reports,
   the routines and the projects. Three routines come with a business: a
   morning brief every day, a weekly review on Monday and loose ends on
   Friday. kcoder gathers the facts, a read-only session writes the report,

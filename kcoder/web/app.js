@@ -2498,8 +2498,7 @@ async function loadBusiness() {
 }
 function applyToday() {
   const b = $('.views button[data-view="today"]'); if (!b) return;
-  const has = bizList().length > 0; if (has) localStorage.setItem('kcoder.today', '1'); else if (state.biz) localStorage.removeItem('kcoder.today');
-  b.hidden = state.biz ? !has : localStorage.getItem('kcoder.today') !== '1';      // until kcoderd answers: what it said last time
+  b.hidden = false;      // always in the header: with no business yet, the screen is where one is set up
   const n = bizWaiting(); const label = 'today' + (n ? ` <b class="tab-n">${n}</b>` : '');
   if (b._label !== label) { b.innerHTML = label; b._label = label; }
 }
@@ -2538,10 +2537,10 @@ function renderTodayView() {
   const date = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   let html = `<div class="today-head"><h2>today</h2><span class="dim">${esc(date)}</span>` +
     (list.length > 1 ? `<div class="seg sm"><button data-td-biz="" class="${sel ? '' : 'active'}">all</button>${list.map((b) => `<button data-td-biz="${b.id}" class="${sel === b.id ? 'active' : ''}">${esc(b.name)}</button>`).join('')}</div>` : '') +
-    `<span class="spacer"></span>${list.length ? '<button data-td="refresh" title="Read the folders again">↻</button>' : ''}<button data-td="new">+ business</button></div>`;
+    `<span class="spacer"></span>${list.length ? '<button data-td="refresh" title="Read the folders again">↻</button>' : ''}${list.length ? '<button data-td="new">+ business</button>' : ''}</div>`;
   if (!state.biz) html += '<div class="card today-empty"><p>This kcoderd is from before businesses. Restart kcoder to use the today screen.</p></div>';
   else if (!list.length) {
-    html += `<div class="card today-empty"><h3>set up a business</h3><p>A business is the project folders it lives in, a notes folder, and three routines that report on it: a morning brief every day, a review every Monday, and loose ends every Friday. kcoder gathers the facts, a read-only session writes the report, and the report waits here and in your inbox until you read it. Routines never change, send or publish anything.</p><p><button class="primary" data-td="new">set up a business</button></p></div>`;
+    html += `<div class="card today-empty"><h3>pick a project folder to start</h3>${bizPickHtml()}<p class="dim">kcoder adds a morning brief, a Monday review and a Friday loose ends check: read-only runs on your Claude plan that you can pause or change.</p></div>`;
   } else {
     const folders = new Set(shown.flatMap((b) => b.folders || []));
     const waiting = waitingItems().filter((it) => { const s = state.sessions.get(it.sid); return !sel || (s && folders.has((s.project || {}).path)); }).concat(draftItems(sel), reportItems(sel));
@@ -2573,6 +2572,7 @@ document.addEventListener('click', async (e) => {
   const t = (sel) => e.target.closest(sel);
   let b;
   if ((b = t('[data-td-biz]'))) { state.bizSel = b.dataset.tdBiz; renderTodayView(); return; }
+  if (bizPickClick(e)) return;
   if ((b = t('[data-td="new"]'))) { businessDialog(null); return; }
   if ((b = t('[data-td="refresh"]'))) { refreshToday(); return; }
   if ((b = t('[data-td-biz-edit]'))) { businessDialog(bizList().find((x) => x.id === b.dataset.tdBizEdit)); return; }
@@ -2641,7 +2641,40 @@ function draftDialog(did) {
     closeDialog();
   });
 }
+// Setting a business up is one step: pick a project folder. The name comes from the folder, the notes folder and
+// the three routines are made for it, and everything else is under "edit" afterwards.
+function bizPickHtml() {
+  const taken = new Set(bizList().flatMap((x) => x.folders || []));
+  const paths = Array.from(new Set((state.projects || []).map((p) => p.path).filter((p) => p && !/\/worktrees\//.test(p) && !taken.has(p)))).slice(0, 8);
+  return `<div class="bz-pick">${paths.map((p) => `<button data-bz-pick="${esc(p)}" title="${esc(p)}">${esc(shortHome(p))}</button>`).join('')}</div>
+    <div class="bz-other"><input data-bz-path placeholder="${paths.length ? 'or another folder' : 'a project folder'}: ~/code/shop-site" autocomplete="off" spellcheck="false"><button data-bz-typed>add</button></div>`;
+}
+async function addBusinessFolder(path) {
+  path = String(path || '').trim().replace(/\/+$/, ''); if (!path) { toast('pick or type a folder', 'err'); return; }
+  const last = path.split(/[\\/]/).filter(Boolean).pop() || ''; const name = last === '~' || !last ? 'home' : last;
+  try {
+    adoptBusiness(await request('business', { action: 'add', name, about: '', folders: [path], notes: null, routines: true })); state.bizSel = '';
+    if (state.dialog === 'business') closeDialog();
+    if (state.view !== 'today') setView('today'); else refreshToday();
+    toast(`${name} is set up: three routines added, change them under edit`, 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+}
+function bizPickClick(e) {
+  const p = e.target.closest('[data-bz-pick]'); if (p) { addBusinessFolder(p.dataset.bzPick); return true; }
+  const t = e.target.closest('[data-bz-typed]'); if (t) { const i = t.parentElement.querySelector('[data-bz-path]'); addBusinessFolder(i ? i.value : ''); return true; }
+  return false;
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-bz-path]')) { e.preventDefault(); addBusinessFolder(e.target.value); } });
+function businessPickDialog() {
+  const d = openDialog(`<h2>add a business<span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body bizform"><div class="label-h">pick its project folder</div>${bizPickHtml()}
+    <div class="help plain">The name comes from the folder. More folders, the one-line description and the routines are under edit.</div></div>
+    <div class="foot"><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button></div>`, 'business');
+  d.addEventListener('click', (e) => { if (bizPickClick(e)) return; if (e.target.closest('[data-x="close"]')) closeDialog(); });
+  setTimeout(() => { const i = $('[data-bz-path]', d); if (i) i.focus(); }, 20);
+}
 function businessDialog(b) {
+  if (!b) { businessPickDialog(); return; }
   const recent = (state.projects || []).filter((p) => p.path && !/\/worktrees\//.test(p.path)).slice(0, 10);
   const have = new Set((b && b.folders) || []);
   const paths = Array.from(new Set(recent.map((p) => p.path)));
@@ -3299,8 +3332,8 @@ async function customizeDialog() {
     <div class="label-h">look</div>
     ${sel('theme', themeChoice(), 'Theme', [['dark', 'dark'], ['light', 'light'], ['system', 'follow the system']])}
     ${sel('style', L.style, 'Style', LOOK_STYLES)}
-    <label class="setting"><span>Background <span class="help">pick one or choose any colour; surfaces, lines and code blocks follow</span></span>${sw('bg', LOOK_BG[light ? 'light' : 'dark'], L.bg)}<input type="color" data-set="bg" value="${esc(L.bg || (light ? '#FFFFFF' : '#0C0E12'))}" title="any colour"><button data-x="reset-bg" title="back to the theme's own">reset</button></label>
-    <label class="setting"><span>Accent <span class="help">links, highlights, the banner and the focus ring</span></span>${sw('accent', LOOK_ACCENT, L.accent)}<input type="color" data-set="accent" value="${esc(L.accent || '#7FC5FF')}" title="any colour"><button data-x="reset-accent" title="back to kcoder blue">reset</button></label>
+    <label class="setting"><span>Background <span class="help">pick one or choose any colour; surfaces, lines and code blocks follow</span></span>${sw('bg', LOOK_BG[light ? 'light' : 'dark'], L.bg)}<input type="color" data-set="bg" value="${esc(L.bg || (light ? '#FFFFFF' : '#0C0E12'))}" title="any colour"><input type="text" class="hex" data-hex="bg" value="${esc(L.bg || (light ? '#FFFFFF' : '#0C0E12'))}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="type a hex colour code"><button data-x="reset-bg" title="back to the theme's own">reset</button></label>
+    <label class="setting"><span>Accent <span class="help">links, highlights, the banner and the focus ring</span></span>${sw('accent', LOOK_ACCENT, L.accent)}<input type="color" data-set="accent" value="${esc(L.accent || '#7FC5FF')}" title="any colour"><input type="text" class="hex" data-hex="accent" value="${esc(L.accent || '#7FC5FF')}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="type a hex colour code"><button data-x="reset-accent" title="back to kcoder blue">reset</button></label>
     ${sel('density', densityChoice(), 'Density', [['comfortable', 'comfortable'], ['compact', 'compact - tighter spacing, more on screen']])}
     ${(() => { const f = fontChoice(); const known = FONT_PRESETS.some(([k]) => k === f.family); return `<label class="setting"><span>Text font <span class="help">any font installed on this computer; the system monospace is used if it is missing</span></span><select data-set="font">${FONT_PRESETS.map(([k, l]) => `<option value="${esc(k)}"${k === f.family ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="__custom"${known ? '' : ' selected'}>other…</option></select></label>
     <label class="setting" id="font-custom"${known ? ' hidden' : ''}><span>Font name <span class="help">exactly as it is installed, for example "Victor Mono"</span></span><input type="text" data-set="font_custom" value="${esc(known ? '' : f.family)}" placeholder="font family"></label>
@@ -3320,7 +3353,9 @@ async function customizeDialog() {
     ${chk('conditions_moon', c.moon !== false, 'Full moon', 'in dark mode on full-moon nights: a small moon over the ridgeline and slightly cooler tones')}`; })()}
   </div><div class="foot"><span class="help plain">The day shows at the right of the status bar.</span><span class="spacer" style="flex:1"></span><button class="primary" data-x="close">Done</button></div>`, 'customize');
   d.classList.add('settings');
-  const refreshSw = () => { const L2 = lookChoice(); for (const b of $$('[data-sw]', d)) { const [k, c] = b.dataset.sw.split(':'); b.classList.toggle('on', L2[k] === c); } $('[data-set="bg"]', d).value = L2.bg || (effectiveTheme() === 'light' ? '#FFFFFF' : '#0C0E12'); $('[data-set="accent"]', d).value = L2.accent || '#7FC5FF'; };
+  const refreshSw = (force) => { const L2 = lookChoice(); for (const b of $$('[data-sw]', d)) { const [k, c] = b.dataset.sw.split(':'); b.classList.toggle('on', L2[k] === c); } $('[data-set="bg"]', d).value = L2.bg || (effectiveTheme() === 'light' ? '#FFFFFF' : '#0C0E12'); $('[data-set="accent"]', d).value = L2.accent || '#7FC5FF'; for (const h of $$('[data-hex]', d)) { if (force || h !== document.activeElement) h.value = $(`[data-set="${h.dataset.hex}"]`, d).value.toUpperCase(); h.classList.remove('bad'); } };
+  // a hex code typed by hand: #RRGGBB, with or without the #, or the three-digit short form
+  const typedHex = (v) => { v = String(v || '').trim().replace(/^#/, ''); if (/^[0-9a-f]{3}$/i.test(v)) v = v.replace(/./g, '$&$&'); return /^[0-9a-f]{6}$/i.test(v) ? '#' + v.toUpperCase() : ''; };
   const condRe = () => { const el = $('#cond-status', d); if (el) el.innerHTML = condStatusHtml(); };
   const prevRender = state._renderCondStatus; state._renderCondStatus = condRe;
   d.addEventListener('change', async (e) => {
@@ -3337,12 +3372,15 @@ async function customizeDialog() {
       if (k.startsWith('conditions_')) { const r = await request('config', { [k]: el.type === 'checkbox' ? el.checked : el.value }); state.config = r.config; if (k === 'conditions_follow') $('#cond-place', d).hidden = el.checked; toast('saved; kcoderd reads the sources again now', 'ok'); }
     } catch (err) { toast(err.message, 'err'); }
   });
-  d.addEventListener('input', (e) => { const el = e.target.closest('input[type="color"][data-set]'); if (el) setLook(el.dataset.set, el.value); });
+  d.addEventListener('input', (e) => { const el = e.target.closest('input[type="color"][data-set]'); if (el) { setLook(el.dataset.set, el.value); refreshSw(); return; }
+    const hx = e.target.closest('[data-hex]'); if (hx) { hx.classList.remove('bad'); const c = typedHex(hx.value); if (c && hx.value.trim().replace(/^#/, '').length === 6) { setLook(hx.dataset.hex, c); refreshSw(); } } });
+  d.addEventListener('focusout', (e) => { const hx = e.target.closest && e.target.closest('[data-hex]'); if (!hx) return; const c = typedHex(hx.value); if (c) { setLook(hx.dataset.hex, c); hx.value = c; refreshSw(); } else if (hx.value.trim()) hx.classList.add('bad'); else refreshSw(); });
+  d.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-hex]')) { e.preventDefault(); e.target.blur(); } });
   d.addEventListener('click', (e) => {
-    const swb = e.target.closest('[data-sw]'); if (swb) { const [k, c] = swb.dataset.sw.split(':'); setLook(k, c); refreshSw(); return; }
+    const swb = e.target.closest('[data-sw]'); if (swb) { const [k, c] = swb.dataset.sw.split(':'); setLook(k, c); refreshSw(true); return; }
     const b = e.target.closest('[data-x]'); if (!b) return;
-    if (b.dataset.x === 'reset-bg') { setLook('bg', ''); refreshSw(); return; }
-    if (b.dataset.x === 'reset-accent') { setLook('accent', ''); refreshSw(); return; }
+    if (b.dataset.x === 'reset-bg') { setLook('bg', ''); refreshSw(true); return; }
+    if (b.dataset.x === 'reset-accent') { setLook('accent', ''); refreshSw(true); return; }
     state._renderCondStatus = prevRender; closeDialog();
   });
 }
@@ -4176,8 +4214,7 @@ const SHORTCUTS = [
   { id: 'dialog-submit', keys: '⌘↩', label: 'submit a multi-line dialog', scope: 'composer' },
   // palette only
   { id: 'v-stats', palette: 'stats', run: () => setView('stats') },
-  { id: 'v-today', palette: 'today: what needs you, reports and routines', run: () => setView('today') },
-  { id: 'biz-new', palette: 'business: set one up', run: () => { setView('today'); businessDialog(null); } },
+  { id: 'v-today', palette: 'today: your businesses, what needs you, reports and routines', run: () => setView('today') },
   { id: 'model', palette: 'switch model (/model)', run: () => modelPicker(state.sid) },
   { id: 'v-fun', palette: 'just for fun', run: () => setView('fun') },
   { id: 'v-mine', palette: 'just for fun: the token mine', run: () => funSelect('mine') },

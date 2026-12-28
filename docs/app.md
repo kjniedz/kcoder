@@ -243,7 +243,7 @@ little more room; montserrat: Montserrat, a geometric sans with crisp
 corners and a little tracking on labels; in both, code and the terminal
 stay monospace; a new install starts in rounded, and Poppins comes with
 kcoder so no font service is asked for it), the
-background and the accent (six swatches each per theme, or any colour;
+background and the accent (six swatches each per theme, any colour from the picker, or a hex code you type;
 surfaces, lines, code blocks and the banner gradient follow), the density
 (comfortable or compact), the text font and size, and the conditions
 accent with its live readings. All of the look is per browser. The day

@@ -10,9 +10,10 @@ Part of the [kcoder guide](../README.md#the-guide).
   for three days); **copy** gives it as markdown.
 - **Businesses and the today screen**: a business is the project folders it
   lives in, a notes folder, and routines that report on it. Set one up from
-  ⌘K → business: name it, tick its folders, and kcoder makes a notes folder
-  with an `about.md` for you to fill in (goals, prices, who does what). A
-  **today** tab then appears with four lists: what needs you (approvals,
+  the **today** tab: pick a project folder, and kcoder names the business
+  after it and makes a notes folder with an `about.md` for you to fill in
+  (goals, prices, who does what). More folders, the name and a one-line
+  description are under **edit**. The tab then shows four lists: what needs you (approvals,
   questions, reviews, errors and unread reports), the reports, the routines,
   and the projects with their commits this week and uncommitted work.
   Three routines come with a new business: a **morning brief** every day at
