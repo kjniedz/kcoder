@@ -882,7 +882,7 @@ function renderHeader() {
   const big = $('#wall-empty .banner'); if (big && !big.textContent) big.textContent = BANNER;
   // no inbox button: with trust auto nothing waits for an approval, so the list lives in the palette (approval inbox, next item waiting on you) and on the panes; the count stays in the window title
   const st = state.stats || {};
-  const needs = Math.max((st.pending_approvals || []).length, st.waiting || 0) + bizUnread().length;   // approvals + sessions waiting on an answer + reports not read yet
+  const needs = Math.max((st.pending_approvals || []).length, st.waiting || 0) + bizWaiting();   // approvals + sessions waiting on an answer + reports not read yet + drafts to approve
   for (const b of $$('.views button')) b.classList.toggle('active', b.dataset.view === tabOf(state.view));
   renderSessionsBar();
   renderStatusBar();
@@ -2482,8 +2482,10 @@ function keysHtml() {   // the short list under Settings
 // rebuilt only when what it shows changed (a sessions frame arrives every second or two while work runs).
 const bizList = () => (state.biz && state.biz.businesses) || [];
 const bizUnread = () => ((state.biz && state.biz.reports) || []).filter((r) => !r.read);
+const bizDrafts = () => (state.biz && state.biz.drafts) || [];      // replies a routine wrote, waiting for the owner's yes
+const bizWaiting = () => bizUnread().length + bizDrafts().length;
 function adoptBusiness(msg) {
-  state.biz = { businesses: msg.businesses || [], reports: msg.reports || [], routines: msg.routines || [] };
+  state.biz = { businesses: msg.businesses || [], reports: msg.reports || [], routines: msg.routines || [], drafts: msg.drafts || [] };
   if (msg.today) { state.bizFacts = {}; for (const b of msg.today) state.bizFacts[b.id] = b.folders; }
   applyToday();
   if (state.view === 'today') renderTodayView();
@@ -2498,7 +2500,7 @@ function applyToday() {
   const b = $('.views button[data-view="today"]'); if (!b) return;
   const has = bizList().length > 0; if (has) localStorage.setItem('kcoder.today', '1'); else if (state.biz) localStorage.removeItem('kcoder.today');
   b.hidden = state.biz ? !has : localStorage.getItem('kcoder.today') !== '1';      // until kcoderd answers: what it said last time
-  const n = bizUnread().length; const label = 'today' + (n ? ` <b class="tab-n">${n}</b>` : '');
+  const n = bizWaiting(); const label = 'today' + (n ? ` <b class="tab-n">${n}</b>` : '');
   if (b._label !== label) { b.innerHTML = label; b._label = label; }
 }
 async function refreshToday() {
@@ -2515,6 +2517,18 @@ function dayTime(ts) {
 function reportItems(bid) {
   return bizUnread().filter((r) => !bid || r.business === bid).map((r) => { const b = bizList().find((x) => x.id === r.business); return { kind: 'report', report: r.id, name: b ? b.name : 'report', desc: r.name + (r.first ? ': ' + r.first : ''), ts: r.ts }; });
 }
+// a project's deploys as one small dot: it only says more (in red) when a deploy failed
+function deployNod(d) {
+  if (!d || !d.targets || !d.targets.length || d.state === 'none') return '';
+  const where = (t) => (t.domains && t.domains[0]) || (t.url || '').replace(/^https?:\/\//, '') || t.name;
+  const tip = d.targets.map((t) => `${where(t)}: ${t.state === 'error' ? 'could not be read' + (t.detail ? ' (' + t.detail + ')' : '') : t.state}${t.at ? ', deployed ' + age(t.at) + ' ago' : ''}`).join('\n');
+  const first = d.targets.find((t) => (t.domains && t.domains[0]) || t.url);
+  const url = first ? ((first.domains && first.domains[0]) ? 'https://' + first.domains[0] : first.url) : '';
+  return `<span class="dep ${esc(d.state)}"${url ? ` data-td-url="${esc(url)}"` : ''} title="${esc(tip)}"></span>`;
+}
+function draftItems(bid) {
+  return bizDrafts().filter((d) => !bid || d.business === bid).map((d) => ({ kind: 'draft', draft: d.id, name: `${(d.repo || '').split('/').pop()}#${d.number}`, desc: 'reply to: ' + (d.title || 'an issue'), ts: d.ts }));
+}
 function renderTodayView() {
   if (state.view !== 'today') return;
   const box = $('#today-body'); if (!box) return;
@@ -2530,8 +2544,8 @@ function renderTodayView() {
     html += `<div class="card today-empty"><h3>set up a business</h3><p>A business is the project folders it lives in, a notes folder, and three routines that report on it: a morning brief every day, a review every Monday, and loose ends every Friday. kcoder gathers the facts, a read-only session writes the report, and the report waits here and in your inbox until you read it. Routines never change, send or publish anything.</p><p><button class="primary" data-td="new">set up a business</button></p></div>`;
   } else {
     const folders = new Set(shown.flatMap((b) => b.folders || []));
-    const waiting = waitingItems().filter((it) => { const s = state.sessions.get(it.sid); return !sel || (s && folders.has((s.project || {}).path)); }).concat(reportItems(sel));
-    const btn = (it, i) => (it.kind === 'report' ? `<button class="primary" data-td-report="${it.report}">read</button>` : it.kind === 'approval' ? `<button class="primary" data-td-go="${i}">open</button>` : it.kind === 'review' ? `<button class="primary" data-td-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-td-go="${i}">details</button>` : `<button class="primary" data-td-go="${i}">open</button>`);
+    const waiting = waitingItems().filter((it) => { const s = state.sessions.get(it.sid); return !sel || (s && folders.has((s.project || {}).path)); }).concat(draftItems(sel), reportItems(sel));
+    const btn = (it, i) => (it.kind === 'draft' ? `<button class="primary" data-td-draft="${it.draft}">review</button>` : it.kind === 'report' ? `<button class="primary" data-td-report="${it.report}">read</button>` : it.kind === 'approval' ? `<button class="primary" data-td-go="${i}">open</button>` : it.kind === 'review' ? `<button class="primary" data-td-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-td-go="${i}">details</button>` : `<button class="primary" data-td-go="${i}">open</button>`);
     state.todayItems = waiting;
     const needs = waiting.map((it, i) => `<div class="trow"><span class="kind ${it.kind}">${it.kind}</span><span class="who">${esc(it.name)}</span><span class="what">${esc(it.desc)}</span><span class="meta">${age(it.ts)} ago</span>${btn(it, i)}</div>`).join('') || '<div class="empty-row">nothing is waiting on you</div>';
     const reports = ((state.biz.reports) || []).filter((r) => !sel || r.business === sel).slice(0, 12);
@@ -2541,13 +2555,16 @@ function renderTodayView() {
     const running = (s) => !!s.last_run && (!s.last_result || (s.last_result.ts || 0) < s.last_run);
     const routs = routines.map((s) => { const lr = s.last_result; return `<div class="trow rout${s.enabled ? '' : ' off'}"><span class="who">${esc(s.name)}</span>${!sel && list.length > 1 ? `<span class="biz">${esc(bname(s.business))}</span>` : ''}<span class="what">${esc(routineWhen(s))}${s.enabled ? ` <span class="dim">· next ${esc(dayTime(s.next_run))}</span>` : ' <span class="dim">· paused</span>'}${running(s) ? ' <span class="run">· writing now</span>' : lr ? ` <span class="${lr.ok ? 'dim' : 'warn'}">· last ${esc(dayTime(lr.ts))}${lr.ok ? '' : ': ' + esc(lr.text || 'failed')}</span>` : ''}</span><button data-td-run="${s.id}" title="Write this report now"${running(s) ? ' disabled' : ''}>run now</button><button data-td-edit="${s.id}">edit</button></div>`; }).join('') ||
       `<div class="empty-row">no routines${sel ? ` <button data-td-routines="${sel}">add the three routines</button>` : ''}</div>`;
+    // offered once per business, quietly: the routine that drafts replies to GitHub issues
+    const offer = shown.filter((b) => (b.folders || []).length && !(state.biz.routines || []).some((s) => s.business === b.id && s.preset === 'issues'))
+      .map((b) => `<div class="trow offer"><span class="what">Draft replies to new GitHub issues${shown.length > 1 ? ' for ' + esc(b.name) : ''}. Nothing is posted until you approve it.</span><button data-td-issues="${b.id}">add</button></div>`).join('');
     const facts = state.bizFacts || {};
     const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p).length;
     const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
       const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? 'not a git repository' : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
-      return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span><span class="what">${line}</span>${n ? `<span class="meta">${n} live</span>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no project folders: add some with edit</div>';
+      return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span>${deployNod(f && f.deploy)}<span class="what">${f && f.deploy && f.deploy.state === 'failed' ? '<span class="warn">deploy failed</span> · ' : ''}${line}</span>${n ? `<span class="meta">${n} live</span>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no project folders: add some with edit</div>';
     const heads = shown.map((b) => `<div class="biz-head"><b>${esc(b.name)}</b><span class="dim">${esc(b.about || '')}</span><span class="spacer"></span><span class="dim path" title="The notes folder: about.md and the reports">${esc(shortHome(b.notes))}</span><button data-td-biz-edit="${b.id}">edit</button></div>`).join('');
-    html += `<div class="today-biz">${heads}</div><div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}</div><div class="card"><h3>projects</h3>${proj}</div></div>`;
+    html += `<div class="today-biz">${heads}</div><div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>projects</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
 }
@@ -2563,6 +2580,9 @@ document.addEventListener('click', async (e) => {
   if ((b = t('[data-td-run]'))) { b.disabled = true; try { await request('schedules', { action: 'run', sched: b.dataset.tdRun }); toast('writing the report: it lands here when it is done', 'ok'); } catch (err) { toast(err.message, 'err'); } return; }
   if ((b = t('[data-td-edit]'))) { routineDialog((state.biz.routines || []).find((s) => s.id === b.dataset.tdEdit)); return; }
   if ((b = t('[data-td-routines]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdRoutines })); } catch (err) { toast(err.message, 'err'); } return; }
+  if ((b = t('[data-td-draft]'))) { draftDialog(b.dataset.tdDraft); return; }
+  if ((b = t('[data-td-issues]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdIssues, preset: 'issues' })); toast('added: it runs every day at 08:30, and only when an issue is waiting', 'ok'); } catch (err) { toast(err.message, 'err'); } return; }
+  if ((b = t('[data-td-url]'))) { openExternal(b.dataset.tdUrl); return; }
   if ((b = t('[data-td-session]'))) { openNewSession({ cwd: b.dataset.tdSession }); return; }
   if ((b = t('[data-td-report]'))) { reportDialog(b.dataset.tdReport); return; }
 });
@@ -2584,6 +2604,40 @@ async function reportDialog(rid) {
       if (act === 'unread') adoptBusiness(await request('business', { action: 'unread', report: r.id }));
       if (act === 'delete') adoptBusiness(await request('business', { action: 'report_remove', report: r.id }));
     } catch (err) { toast(err.message, 'err'); return; }
+    closeDialog();
+  });
+}
+// one draft: what it answers on top, the reply below to edit, and the yes that posts it
+function draftDialog(did) {
+  const dr = bizDrafts().find((x) => x.id === did);
+  if (!dr) { toast('that draft is gone: it was posted or discarded already', 'warn'); return; }
+  const b = bizList().find((x) => x.id === dr.business);
+  const d = openDialog(`<h2>reply to ${esc(dr.repo)}#${dr.number}<span class="help">${esc(b ? b.name + ' · ' : '')}written ${esc(dayTime(dr.ts))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body draft-body">
+      <div class="draft-about"><b>${esc(dr.title || '')}</b><span class="dim"> · ${esc(dr.author || 'someone')} wrote:</span><div class="draft-quote">${esc(dr.excerpt || '(no text)')}</div></div>
+      ${dr.unsure ? '<div class="help plain warn">kcoder stopped while this was being posted. Open the issue and check that it is not there already before you post it again.</div>' : ''}
+      <label>your reply<textarea id="dr-text" rows="11" spellcheck="true">${esc(dr.text || '')}</textarea></label>
+      <div class="help plain">Posting adds this as a comment on the issue, under your GitHub account. Nothing is posted until you press post.</div>
+    </div>
+    <div class="foot"><button class="danger" data-x="discard" title="Throw the draft away. The issue is looked at again when someone writes on it.">discard</button><span class="spacer" style="flex:1"></span>${dr.url ? '<button data-x="issue">open the issue</button>' : ''}<button data-x="copy">copy</button><button class="primary" data-x="send">post reply</button></div>`, 'draft');
+  d.classList.add('reportdlg');
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    const act = x.dataset.x; const text = $('#dr-text', d).value.trim();
+    if (act === 'close') {      // closing keeps what was typed
+      if (text && text !== (dr.text || '').trim()) request('business', { action: 'draft_save', draft: dr.id, text }).then(adoptBusiness).catch(() => {});
+      return;
+    }
+    if (act === 'issue') { openExternal(dr.url); return; }
+    if (act === 'copy') { try { await navigator.clipboard.writeText(text); toast('copied', 'ok'); } catch { toast('could not copy', 'err'); } return; }
+    try {
+      if (act === 'discard') { if (!(await confirmDialog('discard this draft?', 'Nothing is posted. The issue is looked at again when someone writes on it.'))) return; adoptBusiness(await request('business', { action: 'draft_discard', draft: dr.id })); }
+      else if (act === 'send') {
+        if (!text) { toast('the reply is empty', 'err'); return; }
+        x.disabled = true; x.textContent = 'posting…';
+        const r = await request('business', { action: 'draft_send', draft: dr.id, text }); adoptBusiness(r); toast(`posted on ${dr.repo}#${dr.number}`, 'ok');
+      } else return;
+    } catch (err) { toast(err.message, 'err'); if (act === 'send') { x.disabled = false; x.textContent = 'post reply'; } return; }
     closeDialog();
   });
 }
@@ -2630,8 +2684,8 @@ function routineDialog(s) {
       <div class="bz-when"><label>runs<select id="rt-every"><option value="day"${s.every === 'day' ? ' selected' : ''}>every day</option><option value="week"${s.every === 'week' ? ' selected' : ''}>every week</option></select></label>
       <label>on<select id="rt-weekday">${WEEKDAYS.map((w, i) => `<option value="${i}"${Number(s.weekday) === i ? ' selected' : ''}>${w}</option>`).join('')}</select></label>
       <label>at<input id="rt-at" type="time" value="${esc(s.at || '09:00')}"></label></div>
-      <label>what the report must answer<textarea id="rt-text" rows="6">${esc(s.text || '')}</textarea></label>
-      <div class="help plain">kcoder adds the facts by itself: commits, uncommitted work and open pull requests in the business's folders, and what is waiting on you. The run only reads.</div>
+      <label>${s.preset === 'issues' ? 'how to answer' : 'what the report must answer'}<textarea id="rt-text" rows="6">${esc(s.text || '')}</textarea></label>
+      <div class="help plain">${s.preset === 'issues' ? 'kcoder finds the open GitHub issues in the business\'s projects where the last word is not yours, and a read-only run drafts a reply to each. It runs only when one is waiting, and nothing is posted until you approve it.' : 'kcoder adds the facts by itself: commits, uncommitted work, open pull requests and deploys in the business\'s folders, and what is waiting on you. The run only reads.'}</div>
     </div>
     <div class="foot"><button data-x="toggle">${s.enabled ? 'pause' : 'resume'}</button><button class="danger" data-x="delete">delete</button><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">save</button></div>`, 'routine');
   const sync = () => { $('#rt-weekday', d).closest('label').hidden = $('#rt-every', d).value !== 'week'; }; sync();
@@ -2668,6 +2722,7 @@ function waitingItems() {
 function showWaiting(it) {
   if (!it) return;
   if (it.kind === 'report') { reportDialog(it.report); return; }
+  if (it.kind === 'draft') { draftDialog(it.draft); return; }
   if (it.kind === 'review') { changesDialog(it.sid); return; }
   if (it.kind === 'error') { errorDialog(it.sid); return; }
   state.sid = it.sid;
@@ -2689,13 +2744,13 @@ function advanceWaiting(fromSid) {
   showWaiting(items[0]);
 }
 function renderInbox() {
-  const items = waitingItems().concat(reportItems());      // reports not read yet come last
+  const items = waitingItems().concat(draftItems(), reportItems());      // drafts to approve, then reports not read yet, come last
   const sel = Math.min(state.inboxSel || 0, Math.max(0, items.length - 1)); state.inboxSel = sel;
   const n = (k) => items.filter((x) => x.kind === k).length;
   const row = (it, i) => `<div class="item${i === sel ? ' sel' : ''}" data-i="${i}"><span class="sess">${esc(it.name)}</span><span class="kind ${it.kind}">${it.kind}</span><code${it.kind === 'error' ? ' class="warn"' : ''}>${esc(it.desc)}</code><span class="meta">${age(it.ts)} ago</span>` +
     (it.kind === 'approval' ? `<button class="primary" data-ap="1" data-sid="${it.sid}" data-rid="${esc(it.rid)}">yes</button><button class="danger" data-ap="0" data-sid="${it.sid}" data-rid="${esc(it.rid)}">no</button>`
-      : it.kind === 'review' ? `<button class="primary" data-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-go="${i}">details</button>` : `<button class="primary" data-go="${i}">${it.kind === 'report' ? 'read' : 'open'}</button>`) + '</div>';
-  const html = `<h2>inbox <span class="help">${n('approval')} approval${n('approval') === 1 ? '' : 's'}${n('question') ? ` · ${n('question')} question${n('question') === 1 ? '' : 's'}` : ''}${n('review') ? ` · ${n('review')} in review` : ''}${n('error') ? ` · ${n('error')} error${n('error') === 1 ? '' : 's'}` : ''}${n('report') ? ` · ${n('report')} report${n('report') === 1 ? '' : 's'}` : ''} · ↑↓ move · ↩ open · esc</span><span class="spacer"></span>${n('approval') > 1 ? '<button data-ib="all" title="Approve every pending tool call in the list">approve all</button>' : ''}<button data-x="close">✕</button></h2>` +
+      : it.kind === 'review' ? `<button class="primary" data-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-go="${i}">details</button>` : `<button class="primary" data-go="${i}">${it.kind === 'report' ? 'read' : it.kind === 'draft' ? 'review' : 'open'}</button>`) + '</div>';
+  const html = `<h2>inbox <span class="help">${n('approval')} approval${n('approval') === 1 ? '' : 's'}${n('question') ? ` · ${n('question')} question${n('question') === 1 ? '' : 's'}` : ''}${n('review') ? ` · ${n('review')} in review` : ''}${n('error') ? ` · ${n('error')} error${n('error') === 1 ? '' : 's'}` : ''}${n('draft') ? ` · ${n('draft')} draft${n('draft') === 1 ? '' : 's'}` : ''}${n('report') ? ` · ${n('report')} report${n('report') === 1 ? '' : 's'}` : ''} · ↑↓ move · ↩ open · esc</span><span class="spacer"></span>${n('approval') > 1 ? '<button data-ib="all" title="Approve every pending tool call in the list">approve all</button>' : ''}<button data-x="close">✕</button></h2>` +
     `<div class="list">${items.map(row).join('') || '<div class="empty-row">nothing waiting on you</div>'}</div>`;
   state.inboxItems = items;
   if (state.dialog === 'inbox') { $('#overlay .dialog').innerHTML = html; }

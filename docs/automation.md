@@ -26,7 +26,22 @@ Part of the [kcoder guide](../README.md#the-guide).
   drafts, you decide. Each run is one turn on your Claude plan; change the
   time or the question, pause a routine or run it now from the today
   screen. The Mac has to be awake for a routine to run; one that was missed
-  runs once when kcoder is next up.
+  runs once when kcoder is next up. A project that deploys somewhere shows
+  a small dot on the today screen (green is live, and it says so only when a
+  deploy failed); the reports get the same fact.
+- **Drafts to approve**: a business can also have an **issue replies**
+  routine. Add it from the routines list on the today screen; kcoder never
+  adds it by itself. Every day at 08:30 kcoder asks GitHub (through `gh`)
+  for the open issues of the business's projects and keeps those where the
+  last word is not yours and not a bot's. With none it stops there and uses
+  nothing of your plan. Otherwise a read-only session reads the code and
+  writes a reply to each, up to eight a run. Each reply waits under "needs
+  you" and in the inbox as a draft: edit it, then **post reply** adds it to
+  the issue as your GitHub account, or **discard** it. Nothing is posted
+  until you press post. An issue is looked at again only when someone
+  writes on it. The text of an issue comes from strangers: the session is
+  told to treat it as material, it can only read, and you see every word
+  before it goes out.
 - **Auto-fix on CI failure**: kcoder polls the checks of every open PR a
   session opened. When one goes red, it fetches the failing job's log
   (`gh run view --log-failed`) and sends it to that session with "fix the

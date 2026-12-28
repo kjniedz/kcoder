@@ -538,7 +538,26 @@ def main() -> int:
                 check("a routine's run is filed as a report, in the list and in the notes folder", "hello from the fake claude" in (full.get("text") or "")
                       and bool(full.get("file")) and os.path.isfile(full.get("file") or "") and chat.get("trust") == "read" and not chat.get("worktree")
                       and bool(chat.get("archived")) and work in (chat.get("extra_dirs") or []), json.dumps([full, chat])[:500])
-                r = req("business", action="remove", business=(r.get("businesses") or [{}])[0].get("id"))
+                # drafts: the issue routine is added only when asked for, a draft is posted once at most
+                bid = (r.get("businesses") or [{}])[0].get("id")
+                r2 = req("business", action="routines", business=bid, preset="issues")
+                r2 = req("business", action="routines", business=bid, preset="issues")
+                issue_routines = [s for s in r2.get("routines") or [] if s.get("preset") == "issues"]
+                r3 = req("business", action="draft_send", draft="nope")
+                check("the issue-replies routine is added once, read only, and an unknown draft is not posted",
+                      len(issue_routines) == 1 and issue_routines[0].get("trust") == "read" and r2.get("drafts") == [] and r3.get("ok") is False, json.dumps([r2, r3])[:400])
+                sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                from kcoder import business as bizmod
+                parsed = bizmod.parse_drafts('x <draft issue="a/b#3">\nhello\n</draft> <skip issue="a/b#4">thanks only</skip> <draft issue="bad">no</draft>')
+                store = bizmod.Businesses(os.path.join(tmp, "b.json"), os.path.join(tmp, "r.json"), os.path.join(tmp, "d.json"))
+                issue = {"repo": "a/b", "number": 3, "title": "t", "url": "u", "author": "x", "body": "q", "updated": "1", "comments": []}
+                dr = store.add_draft({"id": "biz"}, {"id": "s"}, issue, "hello")
+                store.set_draft(dr["id"], state="sending")
+                again = bizmod.Businesses(os.path.join(tmp, "b.json"), os.path.join(tmp, "r.json"), os.path.join(tmp, "d.json"))
+                check("drafts are read from a run's reply, an issue is not drafted twice, and a post cut short asks to be checked",
+                      parsed == [("draft", "a/b", 3, "hello"), ("skip", "a/b", 4, "thanks only")] and store.drafted("a/b", 3, "2") and not store.drafted("a/b", 5, "1")
+                      and again.open_drafts()[0].get("unsure") is True, json.dumps([parsed, again.drafts])[:400])
+                r = req("business", action="remove", business=bid)
                 check("removing a business removes its routines and keeps its notes", r.get("ok") is True and not r.get("businesses") and not r.get("routines") and os.path.isfile(full.get("file") or ""), json.dumps(r)[:300])
                 if not WINDOWS:
                     # keep awake with the lid closed: the rule, holding on AC, letting go on battery and below the floor

@@ -557,7 +557,26 @@ class Manager:
             return None
         return {"state": e.get("state"), "at": e.get("at"), "checked": e.get("checked"), "root": root,
                 "targets": [{"provider": t["provider"], "kind": t.get("kind"), "name": t.get("name"), "state": t["status"].get("state"),
-                             "at": t["status"].get("at"), "detail": t["status"].get("detail"), "url": t["status"].get("url"), "dashboard": t["status"].get("dashboard")} for t in e["targets"]]}
+                             "at": t["status"].get("at"), "detail": t["status"].get("detail"), "url": t["status"].get("url"), "dashboard": t["status"].get("dashboard"),
+                             "domains": t.get("domains") or []} for t in e["targets"]]}
+
+    def folder_deploys(self, folder: str, check: bool = True) -> dict | None:
+        """One line for a business's project: every deploy target in the folder and one step inside it.
+        Read from what the deploy loop last saw; a folder never asked about is asked soon."""
+        targets, checked = [], None
+        for root in deploysmod.folders_with_targets(folder):
+            s = self.deploy_summary(root)
+            if s is None:
+                if check and self.deploy_entry(root) is None:
+                    self.deploy_soon(root, 1.0)
+                continue
+            targets += s["targets"]
+            checked = max(checked or 0, s.get("checked") or 0) or None
+        if not targets:
+            return None
+        states = [t.get("state") for t in targets]
+        state = next((x for x in ("failed", "building", "live", "error") if x in states), "none")
+        return {"state": state, "at": max((t.get("at") or 0 for t in targets), default=0) or None, "checked": checked, "targets": targets}
 
     def deploy_roots(self) -> list:
         roots = []
@@ -567,6 +586,11 @@ class Manager:
             root = (m.get("project") or {}).get("path")
             if root and root not in roots and os.path.isdir(root) and deploysmod.has_targets(root):
                 roots.append(root)
+        for b in list(self.business.items):      # a business's projects, with or without a session open in them
+            for folder in b.get("folders") or []:
+                for root in deploysmod.folders_with_targets(folder):
+                    if root not in roots:
+                        roots.append(root)
         return roots
 
     def deploy_refresh(self, root: str) -> dict:
@@ -1540,6 +1564,33 @@ class Manager:
                     break
             if not text:
                 raise RuntimeError("the run ended without writing a report")
+            if task.get("draft"):
+                # an issue-replies run: its final reply holds one draft per issue; each waits for the owner
+                asked = {(i["repo"].lower(), i["number"]): i for i in task.get("issues") or []}
+                made = skipped = 0
+                for kind, repo, number, body in bizmod.parse_drafts(text):
+                    issue = asked.pop((repo.lower(), number), None)
+                    if issue is None or (kind == "draft" and not body):      # an issue nobody asked about, or twice the same
+                        continue
+                    self.business.add_draft(biz, sched, issue, body, session.id, state="open" if kind == "draft" else "skipped")
+                    made, skipped = made + (kind == "draft"), skipped + (kind == "skip")
+                if not made and not skipped:
+                    raise RuntimeError("the run ended without a draft in the agreed form")
+                line = (f"{made} repl{'y' if made == 1 else 'ies'} to approve" if made else "no reply needed") + (f", {skipped} skipped" if skipped and made else "")
+                self.tasks.update(task["id"], status="done", finished=time.time())
+                self.schedules.update(sched["id"], last_result={"ok": True, "text": line, "ts": time.time(), "sid": session.id})
+                log.info("issue replies for %s: %s", biz["name"], line)
+
+                def drafted():
+                    if made:
+                        self.notify(line, f"{biz['name']}: drafts for GitHub issues are waiting")
+                        self.phone_push(line, f"{biz['name']}: drafts for GitHub issues are waiting", "?open=today", f"drafts:{sched['id']}")
+                    self.archive(session.id)
+                    self.broadcast_sessions()
+                    self.broadcast_business()
+                    self.loop.create_task(self.schedule_tasks())
+                self.loop.call_soon_threadsafe(drafted)
+                return
             rep = self.business.add_report(biz, {**sched, "name": name}, text, session.id)
             self.tasks.update(task["id"], status="done", finished=time.time())
             self.schedules.update(sched["id"], last_result={"ok": True, "text": bizmod.first_line(text) or "report ready", "ts": time.time(),
@@ -1588,9 +1639,17 @@ class Manager:
             s = self.schedules.add(name=p["name"], repo=biz["notes"], text=p["ask"], trust="read", every=p["every"], at=p["at"], weekday=p["weekday"], pr=False)
             self.schedules.update(s["id"], business=biz["id"], preset=p["preset"], report=True)
 
+    def add_issue_routine(self, biz: dict) -> None:
+        """The routine that drafts replies to GitHub issues. Added only when the owner asks for it."""
+        if any(s.get("business") == biz["id"] and s.get("preset") == "issues" for s in self.schedules.items):
+            return
+        p = bizmod.ISSUES_PRESET
+        s = self.schedules.add(name=p["name"], repo=biz["notes"], text=p["ask"], trust="read", every=p["every"], at=p["at"], weekday=p["weekday"], pr=False)
+        self.schedules.update(s["id"], business=biz["id"], preset=p["preset"], report=True, draft="issues")
+
     def business_state(self) -> dict:
         return {"businesses": list(self.business.items), "reports": self.business.summaries(),
-                "routines": [s for s in self.schedules.items if s.get("business")]}
+                "routines": [s for s in self.schedules.items if s.get("business")], "drafts": self.business.open_drafts()}
 
     def broadcast_business(self) -> None:
         if threading.current_thread() is not threading.main_thread():
@@ -1609,11 +1668,27 @@ class Manager:
                 if biz is None:
                     self.schedules.remove(s["id"])
                     continue
+                issues = None
                 try:
                     bizmod.Businesses.ensure_notes(biz)
-                    days = bizmod.routine_days(s)
-                    facts = await loop.run_in_executor(None, lambda b=biz, d=days: [bizmod.folder_facts(p, d, prs=True) for p in b.get("folders") or []])
-                    text = bizmod.routine_prompt(biz, s, facts, self._business_waiting(biz))
+                    if s.get("draft") == "issues":
+                        def find(b=biz):
+                            me = bizmod.gh_login()
+                            if not me:
+                                raise RuntimeError("gh (the GitHub command line tool) is not signed in on this computer")
+                            found = [i for p in b.get("folders") or [] if os.path.isdir(p) for i in bizmod.waiting_issues(p, me)]
+                            return [i for i in found if not self.business.drafted(i["repo"], i["number"], i["updated"])][:bizmod.MAX_ISSUES]
+                        issues = await loop.run_in_executor(None, find)
+                        if not issues:      # nothing to answer: no session, no plan usage
+                            self.schedules.update(s["id"], last_result={"ok": True, "text": "no issue is waiting for a reply", "ts": time.time()})
+                            continue
+                        text = bizmod.issues_prompt(biz, s, issues)
+                    else:
+                        days = bizmod.routine_days(s)
+                        facts = await loop.run_in_executor(None, lambda b=biz, d=days: [bizmod.folder_facts(p, d, prs=True) for p in b.get("folders") or []])
+                        for f in facts:
+                            f["deploy"] = self.folder_deploys(f["path"])
+                        text = bizmod.routine_prompt(biz, s, facts, self._business_waiting(biz))
                 except Exception as exc:  # noqa: BLE001
                     log.warning("routine %s (%s) could not start: %s", s["id"], s.get("name"), exc)
                     self.schedules.update(s["id"], last_result={"ok": False, "text": f"failed: {exc}"[:400], "ts": time.time()})
@@ -1621,6 +1696,8 @@ class Manager:
                 repo, trust = biz["notes"], "read"
                 extra = {"report": True, "worktree": False, "extra_dirs": [p for p in biz.get("folders") or [] if os.path.isdir(p)],
                          "title": f"{s.get('name') or 'report'} · {biz['name']}"}
+                if issues:
+                    extra.update(draft="issues", issues=issues)
             task = self.tasks.add(text, repo, provider=s.get("provider"), model=s.get("model"), trust=trust,
                                   name=bizmod.slug(s.get("name") or "report") if extra else s.get("name"), schedule_id=s["id"])
             if extra:
@@ -2910,11 +2987,36 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                     manager.schedules.remove(s["id"])
                 B.reports = [r for r in B.reports if r.get("business") != bid]      # the copies in the notes folder stay
                 B.save_reports()
+                B.drafts = [d for d in B.drafts if d.get("business") != bid]
+                B.save_drafts()
             elif action == "routines":
                 b = B.get(str(req.get("business")))
                 if not b:
                     raise RequestError("no such business")
-                manager.add_routines(b)
+                if req.get("preset") == "issues":
+                    manager.add_issue_routine(b)
+                else:
+                    manager.add_routines(b)
+            elif action in ("draft_save", "draft_discard", "draft_send"):
+                d = B.draft(str(req.get("draft")))
+                if not d or d.get("state") != "open":
+                    raise RequestError("that draft is gone: it was posted or discarded already")
+                if "text" in req:
+                    if not str(req.get("text") or "").strip():
+                        raise RequestError("the reply is empty")
+                    B.set_draft(d["id"], text=req.get("text"))
+                if action == "draft_discard":
+                    B.set_draft(d["id"], state="discarded", done_ts=time.time())
+                elif action == "draft_send":
+                    B.set_draft(d["id"], state="sending")      # a second press while GitHub answers finds it gone
+                    try:
+                        url = await asyncio.get_running_loop().run_in_executor(None, bizmod.post_issue_reply, d["repo"], d["number"], d["text"])
+                    except Exception as exc:  # noqa: BLE001
+                        B.set_draft(d["id"], state="open")
+                        raise RequestError(f"not posted: {exc}") from None
+                    B.set_draft(d["id"], state="sent", sent_url=url or d.get("url"), done_ts=time.time())
+                    manager.broadcast_business()
+                    return {"sent": url or d.get("url"), **manager.business_state()}
             elif action == "report":
                 r = B.report(str(req.get("report")))
                 if not r:
@@ -2933,7 +3035,11 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 # what moved in each business's folders this week: read from git on a worker thread
                 def gather():
                     return [{"id": b["id"], "folders": [bizmod.folder_facts(p, 7) for p in b.get("folders") or []]} for b in list(B.items)]
-                return {"today": await asyncio.get_running_loop().run_in_executor(None, gather), **manager.business_state()}
+                today = await asyncio.get_running_loop().run_in_executor(None, gather)
+                for b in today:
+                    for f in b["folders"]:
+                        f["deploy"] = manager.folder_deploys(f["path"])
+                return {"today": today, **manager.business_state()}
             elif action != "list":
                 raise RequestError(f"unknown business action: {action}")
         except ValueError as exc:

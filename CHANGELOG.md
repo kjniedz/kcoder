@@ -5,6 +5,20 @@ is in `git log`.
 
 ## Unreleased
 
+- kcoder is now open source under the Apache License 2.0. The pieces it
+  bundles from other projects are listed in `THIRD_PARTY_NOTICES.md`.
+- Drafts to approve: a business can have an **issue replies** routine (add
+  it from the routines list on the today screen; it is never added by
+  itself). Each day it looks for open GitHub issues in the business's
+  projects where the last word is not yours, and a read-only session drafts
+  a reply to each. A draft waits under "needs you" and in the inbox: edit
+  it, then **post reply** adds it to the issue as your GitHub account, or
+  discard it. Nothing is posted until you press post, and the routine
+  starts no session on a day with nothing to answer.
+- The today screen shows a small dot beside a project that deploys
+  somewhere (Cloudflare, Railway, Supabase), also when the deploy lives one
+  folder inside the project. Green is live; it says "deploy failed" only
+  when one did. Click it to open the site. Reports get the same fact.
 - Businesses: group the project folders a business lives in, give it a
   notes folder, and kcoder reports on it. A new **today** tab (there once
   you set up a business: ⌘K → business) shows what needs you, the reports,

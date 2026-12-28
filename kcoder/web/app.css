@@ -1431,3 +1431,14 @@ html[data-phone] .biz-head { flex-wrap: wrap; }
 html[data-phone] .biz-head .path { display: none; }
 .trow button { flex: 0 0 auto; white-space: nowrap; }
 .dialog.reportdlg .foot button { flex: 0 0 auto; white-space: nowrap; }
+.trow .dep { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-mute); margin-left: -4px; }
+.trow .dep[data-td-url] { cursor: pointer; }
+.trow .dep.live { background: var(--green); opacity: .75; } .trow .dep.building { background: var(--yellow); } .trow .dep.failed { background: var(--red); }
+.trow .dep.error { background: transparent; box-shadow: inset 0 0 0 1px var(--fg-mute); }
+.trow .kind.draft { color: var(--accent-text); }
+.trow.offer .what { white-space: normal; font-size: 11.5px; color: var(--fg-mute); }
+.dialog .draft-body { display: flex; flex-direction: column; gap: 10px; }
+.dialog .draft-about { font-size: 12.5px; }
+.dialog .draft-quote { margin-top: 6px; padding: 8px 10px; border-left: 2px solid var(--line); color: var(--fg-dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto; font-size: 12px; }
+.dialog .draft-body textarea { width: 100%; resize: vertical; font: inherit; font-size: 13px; line-height: 1.5; }
+.dialog .draft-body .warn { color: var(--err, #e06c75); }

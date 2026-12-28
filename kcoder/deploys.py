@@ -70,6 +70,40 @@ def _load_json_or_toml(path: str) -> dict:
     return {}
 
 
+def _domains(cfg: dict) -> list:
+    """The web addresses in a wrangler config's routes, without paths or wildcards."""
+    routes = cfg.get("routes") or ([cfg["route"]] if cfg.get("route") else [])
+    out = []
+    for r in routes if isinstance(routes, list) else []:
+        pat = r.get("pattern") if isinstance(r, dict) else r
+        host = str(pat or "").split("/")[0].lstrip("*.").strip()
+        if host and "." in host and host not in out:
+            out.append(host)
+    return out[:4]
+
+
+SKIP_DIRS = {"node_modules", "venv", "build", "dist", "public", "vendor", "target", "__pycache__"}
+
+
+def folders_with_targets(root: str) -> list:
+    """The folder itself and the folders one step inside it that deploy something (a site/ or a relay/
+    beside the code). What a business shows for a project."""
+    out = []
+    if not root or not os.path.isdir(root):
+        return out
+    if has_targets(root):
+        out.append(root)
+    try:
+        names = sorted(n for n in os.listdir(root) if not n.startswith(".") and n not in SKIP_DIRS)[:200]
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.join(root, n)
+        if os.path.isdir(p) and has_targets(p):
+            out.append(p)
+    return out[:8]
+
+
 def has_targets(root: str) -> bool:
     return any(os.path.isfile(os.path.join(root, f)) for f in CONFIG_FILES)
 
@@ -85,7 +119,7 @@ def detect(root: str) -> list:
             cfg = _load_json_or_toml(p)
             kind = "pages" if cfg.get("pages_build_output_dir") else "worker"
             out.append({"provider": "cloudflare", "kind": kind, "name": str(cfg.get("name") or os.path.basename(root)),
-                        "config": name, "account_id": cfg.get("account_id")})
+                        "config": name, "account_id": cfg.get("account_id"), "domains": _domains(cfg)})
             break
     for name in ("railway.json", "railway.toml"):
         p = os.path.join(root, name)
