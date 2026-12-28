@@ -87,7 +87,16 @@ It returns the output when the command finishes, or, after a minute, says
 the job is still running and shows the output so far; keep working on other
 things and kcoder sends you the result as a message when the job ends.
 `kcoder job tail <id>`, `kcoder job wait <id>` and `kcoder job stop <id>`
-check on it, wait for it, or stop it.\
+check on it, wait for it, or stop it.
+
+# Other sessions
+
+Other kcoder sessions may be working in this project at the same time, each
+in its own checkout. `kcoder peers` lists them, what each is doing and which
+files it changed. `kcoder peers tell <name> <text>` leaves a note for one of
+them (it reads it with its next message; it does not answer at once). Use
+them when kcoder says another session changed the same files, or before a
+change that reaches far (a rename, a shared type, a migration).\
 """
 
 # Tool results are stored in history in full, but events carry a bounded
@@ -385,7 +394,13 @@ class Engine:
         with self._lock:
             if self.busy:
                 raise EngineBusy("a turn is already running")
-            content = build_user_content(text, image_paths or [], self.provider.kind)
+            before = ""
+            if getattr(self, "pre_send", None) is not None:      # notes other sessions left since the last message (peers.py)
+                try:
+                    before = self.pre_send() or ""
+                except Exception:  # noqa: BLE001
+                    before = ""
+            content = build_user_content(before + text, image_paths or [], self.provider.kind)
             self.current_user_text = text
             self._last_send = (text, list(image_paths or []))
             self._interrupt.clear()

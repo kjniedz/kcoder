@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- **Sessions that know about each other.** When two sessions of one repository change the same file, both
+  agents are told once and a small mark on each session names the files, long before the merge would. An agent
+  can list the sessions beside it (`kcoder peers`) and leave one a note (`kcoder peers tell`). A note never
+  starts work by itself.
 - **Worktrees that can run the app.** A project says once, in `.kcoder/worktree.json`, what each worktree needs
   besides the code: secret files to copy, folders to link, ports and a database name of its own, a setup command
   and a teardown. Sessions working side by side no longer share a port or a database. The two commands run

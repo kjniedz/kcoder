@@ -1584,6 +1584,7 @@ html[data-phone] .dialog h2 { background: var(--bg-2); }
 .hunk-body .l[data-ln]:hover { box-shadow: inset 2px 0 0 var(--accent); }
 .hunk-body .cm { display: block; white-space: pre-wrap; margin: 2px 0 4px 14px; padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--bg-3); color: var(--fg); font-family: var(--sans, inherit); cursor: pointer; border-radius: 0 4px 4px 0; }
 .mates { color: var(--yellow); font-size: 11px; margin-left: 5px; cursor: help; flex: none; }
+.mates.clash { font-weight: 600; }
 .chat-item.cont .title { color: var(--fg-mute); }
 .chat-item.cont .dot { opacity: .4; }
 .chat-item .badge.cont { color: var(--fg-dim); white-space: nowrap; }

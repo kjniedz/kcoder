@@ -65,6 +65,7 @@ from . import business as bizmod
 from . import signals as sigmod
 from . import proof as proofmod
 from . import wtenv as wtenvmod
+from . import peers as peersmod
 from . import triggers as trigmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
@@ -184,6 +185,8 @@ class Session:
         m["browser"] = {"url": tab.url, "title": tab.title} if tab is not None else None
         m["deploy"] = self.manager.deploy_summary(root)
         m["proven"] = proofmod.verdict(self.meta)      # what stands behind its "done": a check on exactly these files, or not
+        m["overlap"] = peersmod.overlaps(self.manager, self)      # files another session of this repository changed too
+        m["peer_notes"] = len(self.meta.get("peer_notes") or [])
         return m
 
     def save_meta(self) -> None:
@@ -1029,6 +1032,7 @@ class Manager:
             engine.extra_env = dict(meta["wtenv"].get("env") or {})
             engine.env_note = self._wtenv_note(meta["wtenv"])
         engine.before_turn = lambda idx, sid=sid: self._checkpoint(sid, idx)
+        engine.pre_send = lambda sid=sid: self._take_peer_notes(sid)
         engine.router = lambda text, ctx, prov=provider: routing.pick(prov, text, ctx, self.cfg)
         # by the weekly meter and forecast of the Claude account the session runs on
         engine.quota_shift = lambda model, text, ctx, prov=provider: quotamod.shift_model(prov, model, text, ctx, self.cfg, account=getattr(engine, "claude_account", None))
@@ -2274,6 +2278,10 @@ class Manager:
         if t == "tool_call":
             if event.get("name") in proofmod.EDIT_TOOLS:
                 proofmod.note_edit(session.meta)
+                inp = event.get("input") or {}
+                rel = peersmod.rel_path(session.meta, str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or ""))
+                if rel and peersmod.note_changed(session.meta, [rel]):
+                    self.peer_overlap_check(session)
             elif event.get("name") in proofmod.SHELL_TOOLS:
                 cmd = str((event.get("input") or {}).get("command") or "")
                 kind = proofmod.check_kind(cmd)
@@ -2345,10 +2353,24 @@ class Manager:
         except Exception:  # noqa: BLE001
             pass
         text = next((e.get("text") or "" for e in reversed(list(session.events)) if e.get("t") == "assistant_end"), "")
+        files = None      # the files it changed, for the sessions working beside it (peers.py)
+        try:
+            if info and wt.is_attached(info):
+                files = [f["path"] for f in review.changes(info["path"], info.get("base")).get("files") or []]
+            elif tree:
+                out = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=session.engine.cwd, capture_output=True, text=True, timeout=20).stdout
+                top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=session.engine.cwd, capture_output=True, text=True, timeout=20).stdout.strip()
+                files = [peersmod.rel_path(session.meta, os.path.join(top, line[3:].split(" -> ")[-1].strip().strip('"'))) for line in out.splitlines() if len(line) > 3] if top else None
+        except Exception:  # noqa: BLE001
+            files = None
 
         def keep():
             if session.closed or self.sessions.get(session.id) is not session:
                 return
+            if files is not None and peersmod.note_changed(session.meta, [f for f in files if f], replace=True):
+                session.save_meta()
+                self.peer_overlap_check(session)
+                self.broadcast_sessions()
             if not changed and not (session.meta.get("proof") or {}).get("checks"):
                 return
             proofmod.stand(session.meta, tree, changed, text)
@@ -2357,6 +2379,51 @@ class Manager:
             if auto:
                 self.proof_run(session, auto=True)
         self.loop.call_soon_threadsafe(keep)
+
+    # -- sessions of one repository know about each other (peers.py) -------------------
+
+    def _take_peer_notes(self, sid: str) -> str:
+        session = self.sessions.get(sid)
+        if session is None:
+            return ""
+        text = peersmod.take_notes(session.meta)
+        if text:
+            self.loop.call_soon_threadsafe(self.broadcast_sessions)
+        return text
+
+    def peer_overlap_check(self, session: Session) -> None:
+        """Loop thread. Two sessions changed the same file: both hear it once, before the merge does."""
+        for other, files in peersmod.new_overlaps(self, session):
+            for a, b in ((session, other), (other, session)):
+                branch = (b.meta.get("worktree") or {}).get("branch") or ""
+                peersmod.add_note(a, "kcoder", "kcoder", peersmod.overlap_note(b.meta.get("name") or b.id, branch, files))
+                self._record(a, {"t": "notice", "ts": time.time(), "kind": "overlap", "peer": b.id,
+                                 "text": f"{b.meta.get('name') or b.id} changed {peersmod.files_text(files)} too: the two sets of changes can conflict when they merge. Both agents are told with their next message."})
+                a.save_meta()
+            log.info("sessions %s and %s both changed %s", session.meta.get("name"), other.meta.get("name"), ", ".join(files[:6]))
+        self.broadcast_sessions()
+
+    def peer_tell(self, sender: Session | None, target_name: str, text: str) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise peersmod.PeerError("the note is empty")
+        if len(text) > peersmod.MAX_NOTE:
+            raise peersmod.PeerError(f"the note is longer than {peersmod.MAX_NOTE} characters: say it shorter")
+        target = peersmod.find(self, sender, target_name)
+        sender_id = sender.id if sender is not None else "owner"
+        sender_name = (sender.meta.get("name") or sender.id) if sender is not None else "you"
+        if not peersmod.allow(sender_id):
+            raise peersmod.PeerError("too many notes in the last hour from this session")
+        peersmod.add_note(target, sender_id, sender_name, text)
+        self._record(target, {"t": "notice", "ts": time.time(), "kind": "peer", "peer": sender_id, "text": f"note from {sender_name}: {text}"})
+        if sender is not None:
+            self._record(sender, {"t": "system", "ts": time.time(), "kind": "peer", "peer": target.id, "text": f"note left for {target.meta.get('name') or target.id}: {text}"})
+        target.save_meta()
+        self.broadcast_sessions()
+        busy = target.engine.busy
+        return {"to": target.meta.get("name") or target.id, "sid": target.id, "busy": busy,
+                "message": f"note left for {target.meta.get('name') or target.id}. " + ("It is working: its agent reads the note with its next message, not during this turn." if busy
+                                                                                      else "It is idle: its agent reads the note with its next message, and its owner sees it in the chat now.")}
 
     def proof_run(self, session: Session, auto: bool = False, pushing: bool = False) -> dict | None:
         """kcoder runs the project's own check in the session's folder, as a job. With `auto` only when the setting
@@ -3907,6 +3974,15 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         return {**ch, "approved": approved, "policy": manager.cfg.get("review_required", "push"),
                 "needs_review": bool(session.meta.get("needs_review")), "proof": proofmod.verdict(session.meta),
                 "check_cmd": proofmod.detect_check(engine.cwd)}
+
+    if t == "peers":
+        # `kcoder peers` and `kcoder peers tell`: run by an agent from its session's shell, or by the owner from any terminal
+        if req.get("action") == "tell":
+            try:
+                return manager.peer_tell(session, str(req.get("to") or ""), str(req.get("text") or ""))
+            except peersmod.PeerError as exc:
+                raise RequestError(str(exc)) from None
+        return peersmod.listing(manager, session)
 
     if t == "wtenv":
         # the worktree's setup and teardown commands come from a file in the repository: they run once the owner said yes

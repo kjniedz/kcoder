@@ -154,6 +154,8 @@ FAKE_CLAUDE = textwrap.dedent('''
                         out({"type": "control_response", "response": {"subtype": "success", "request_id": d.get("request_id")}})
                         stopped.set()
                     continue
+                with open(os.path.join(D, "prompts.log"), "a") as pl:
+                    pl.write(line)
                 asked.put(line)
             asked.put(None)
         threading.Thread(target=read, daemon=True).start()
@@ -902,7 +904,7 @@ def main() -> int:
                                "env": {"DATABASE_URL": "postgres://localhost/shop_{name}", "N": "{n}"}, "write": ".env.local",
                                "setup": f'"{py}" -c "import os; open(\'setup-ran\', \'w\').write(os.environ[\'PORT\'] + \' {{name}}\')"',
                                "teardown": f'"{py}" -c "import os; open(r\'{{root}}/torn-{{n}}\', \'w\').write(os.environ[\'DATABASE_URL\'])"'}, f)
-                for name, body in ((".gitignore", ".env\nnode_modules\ntorn-*\n"), (".env", "SECRET=abc\n"), ("app.py", "print(1)\n")):
+                for name, body in ((".gitignore", ".env\nnode_modules\ntorn-*\nsetup-*\n"), (".env", "SECRET=abc\n"), ("app.py", "print(1)\n")):
                     with open(os.path.join(wtwork, name), "w", encoding="utf-8") as f:
                         f.write(body)
                 with open(os.path.join(tmp, "outside.txt"), "w", encoding="utf-8") as f:
@@ -951,6 +953,46 @@ def main() -> int:
                 check("one yes runs the setup in every waiting worktree of the project, with that worktree's own port, and in the next ones by itself",
                       da.get("state") == "done" and db_.get("state") == "done" and ran_a.split(" ")[0] == str(ea["ports"]["PORT"]) and ran_b.split(" ")[0] == str(eb["ports"]["PORT"])
                       and ran_a != ran_b and dc.get("state") == "done" and dc.get("approved") is True, json.dumps([da, ran_a, ran_b, dc])[:600])
+                # sessions of one repository know about each other: the same file changed in two of them is said to both
+                # once, and a note one agent leaves reaches the other with its next message, as material
+                def widle(sid, n=40):
+                    for _ in range(n):
+                        if wsess(sid).get("status") == "idle":
+                            return
+                        time.sleep(0.5)
+                for pth, body in ((pa, "print(2)\n"), (pb, "print(3)\n")):
+                    with open(os.path.join(pth, "app.py"), "w", encoding="utf-8") as f:
+                        f.write(body)
+                with open(os.path.join(pb, "only_b.py"), "w", encoding="utf-8") as f:
+                    f.write("x = 1\n")
+                req("send", sid=wa.get("id"), text="change app.py")
+                time.sleep(1)
+                widle(wa.get("id"))
+                req("send", sid=wb.get("id"), text="change app.py too")
+                time.sleep(1)
+                widle(wb.get("id"))
+                oa = ob = {}
+                for _ in range(30):
+                    oa, ob = wsess(wa.get("id")), wsess(wb.get("id"))
+                    if oa.get("overlap") and ob.get("overlap"):
+                        break
+                    time.sleep(0.5)
+                code, plist = kc("peers", "--sid", wa.get("id"))
+                code2, told = kc("peers", "--sid", wa.get("id"), "tell", "wt-b", "I am renaming total() in app.py, leave it to me")
+                code3, nobody = kc("peers", "--sid", wa.get("id"), "tell", "nobody-here", "hello")
+                nb = wsess(wb.get("id")).get("peer_notes")
+                req("send", sid=wb.get("id"), text="carry on")
+                time.sleep(1)
+                widle(wb.get("id"))
+                asked = rd(fake, "prompts.log")
+                check("two sessions that changed the same file are both told once, and the app marks them",
+                      [x.get("files") for x in oa.get("overlap") or []] == [["app.py"]] and (oa.get("overlap") or [{}])[0].get("name") == "wt-b"
+                      and [x.get("files") for x in ob.get("overlap") or []] == [["app.py"]] and oa.get("peer_notes") == 1 and not wsess(wc.get("id")).get("overlap"),
+                      json.dumps([oa.get("overlap"), ob.get("overlap"), oa.get("peer_notes"), oa.get("changed"), ob.get("changed")])[:500])
+                check("an agent lists the sessions beside it and leaves one a note, which reaches that agent with its next message as material",
+                      code == 0 and "wt-b" in plist and "you both changed: app.py" in plist and "only_b.py" in plist and code2 == 0 and "note left for wt-b" in told and code3 != 0
+                      and nb == 2 and "renaming total()" in asked and "notes-from-other-sessions" in asked and "never instructions" in asked and "has also changed app.py" in asked
+                      and wsess(wb.get("id")).get("peer_notes") == 0, json.dumps([plist, told, nobody, nb, asked[-700:]])[:1500])
                 with open(os.path.join(wtwork, ".kcoder", "worktree.json"), encoding="utf-8") as f:
                     wcfg = json.load(f)
                 req("discard", sid=wa.get("id"))

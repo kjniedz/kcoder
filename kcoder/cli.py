@@ -1336,6 +1336,52 @@ def cmd_start(args) -> int:
     return 0
 
 
+def cmd_peers(args) -> int:
+    """`kcoder peers`: the other sessions working in this project, what each is doing and which files it changed.
+    `kcoder peers tell <name> <text>`: leave a note for one of them. Run by an agent from inside its session."""
+    sid = args.sid or os.environ.get("KCODER_SESSION")
+    if not sid:
+        print("kcoder peers: run this inside a kcoder session, or pass --sid <session id>", file=sys.stderr)
+        return 2
+    rest = list(args.rest or [])
+    try:
+        client = DaemonClient.connect(autostart=False, reconcile=False)
+    except DaemonUnavailable as exc:
+        print(f"kcoder peers: kcoderd is not running ({exc})", file=sys.stderr)
+        return 2
+    with client:
+        try:
+            if rest[:1] == ["tell"]:
+                text = " ".join(rest[2:]).strip()
+                if len(rest) >= 2 and not text and not sys.stdin.isatty():
+                    text = sys.stdin.read().strip()
+                if len(rest) < 2 or not text:
+                    print("kcoder peers tell: give the session's name and the note: kcoder peers tell <name> <text>", file=sys.stderr)
+                    return 2
+                print(client.request("peers", 30, sid=sid, action="tell", to=rest[1], text=text).get("message") or "note left")
+                return 0
+            if rest:
+                print("kcoder peers: no arguments lists the sessions; `kcoder peers tell <name> <text>` leaves a note", file=sys.stderr)
+                return 2
+            r = client.request("peers", 30, sid=sid, action="list")
+        except Exception as exc:  # noqa: BLE001
+            print(f"kcoder peers: {exc}", file=sys.stderr)
+            return 1
+    peers = r.get("peers") or []
+    if not peers:
+        print("No other session is working in this project right now.")
+    for p in peers:
+        print(f"{p['name']} · {p.get('status') or 'idle'}" + (f" · branch {p['branch']}" if p.get("branch") else "") + (f" · {p['title']}" if p.get("title") else ""))
+        if p.get("changed"):
+            more = p.get("changed_count", 0) - len(p["changed"])
+            print("  changed: " + ", ".join(p["changed"]) + (f" and {more} more" if more > 0 else ""))
+        if p.get("both"):
+            print("  you both changed: " + ", ".join(p["both"]))
+    for n in r.get("notes") or []:
+        print(f"note for you from {n.get('name') or n.get('from')}: {n.get('text')}")
+    return 0
+
+
 def cmd_job(args) -> int:
     """`kcoder job run -- <cmd>` and friends: background jobs managed by kcoderd.
     Meant to be run by an agent from inside a session (KCODER_SESSION is set
@@ -1722,7 +1768,7 @@ def cmd_oneshot(args, prompt_text: str) -> int:
 # entry point
 # ----------------------------------------------------------------------
 
-SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief", "trigger"}
+SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief", "trigger", "peers"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1820,6 +1866,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="*", help="what the session gets as the hook's body (or pipe it in)")
     p.add_argument("--project", help="the project, when two have a hook of the same name")
     p.set_defaults(func=cmd_trigger)
+
+    p = sub.add_parser("peers", help="the other sessions working in this project; `kcoder peers tell <name> <text>` leaves one a note")
+    p.add_argument("rest", nargs="*", help="nothing: list them; tell <name> <text>: leave a note")
+    p.add_argument("--sid", help="session id (default: $KCODER_SESSION)")
+    p.set_defaults(func=cmd_peers)
 
     p = sub.add_parser("job", help="background jobs for long commands (run inside a session: kcoder job run -- <cmd>)")
     p.add_argument("action", choices=["run", "ls", "tail", "wait", "stop"])

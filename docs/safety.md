@@ -63,6 +63,20 @@ as every other checkout. A project says what each worktree needs in
 - Copied and linked files and the dotenv file are kept out of git in that
   worktree, so they never land in a commit.
 
+**Sessions that know about each other.** kcoder knows which files each session
+changed. When two sessions of one repository have changed the same file, both
+are told once: a line in each chat, a note to each agent, and a small `≠` mark
+on the session whose tooltip names the other session and the files. That is
+early: the merge would only say so at the end.
+
+Agents can also talk. From inside a session, `kcoder peers` lists the other
+sessions of the project, what each is doing and which files it changed, and
+`kcoder peers tell <name> <text>` leaves a note for one ("I am renaming
+`Cart.total`, leave cart.py to me"). The note shows in that session's chat at
+once and reaches its agent with its next message, marked as information from a
+colleague and never as an instruction. A note never starts a turn by itself,
+so agents cannot set each other off or spend your plan without you.
+
 **Proof behind "done".** An agent that says "all tests pass" may have run
 them before its last edit, or not at all. kcoder watches what a session
 actually runs (tests, builds, lints, type checks, in its shell tool or as a
