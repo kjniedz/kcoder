@@ -57,7 +57,11 @@ two lines (tap for all of it). Add
 the page to the Home Screen and it opens like an app; through the relay
 the pairing rides in the page's URL, so add it from the page the QR code
 opened (a Home Screen app on the iPhone keeps its own storage, apart from
-Safari's).
+Safari's). One phone can hold several computers: scan each one's code, and
+once it knows two, "this phone" (and the status bar, which then names the
+computer you are looking at) lists them to move between. The list is what
+that phone has paired through one relay address; each computer keeps its own
+key, and forgetting one leaves the others.
 Grid panes also cycle through a real **shell** (xterm.js in the session's
 folder) and the **live preview** of a web project. Broadcast (⇶, with 2 or 3
 panes) sends one prompt to every pane, handy for comparing models.
@@ -169,13 +173,25 @@ so from the phone they are sealed end to end and the relay cannot read
 them.
 
 **Voice input.** "voice input" in the palette dictates into the
-message; the words land in the input for you to edit, and nothing is ever
-sent by voice. Run it again, or pause, to stop. In the
+message; the words land in the input for you to edit, and dictation never
+sends anything. Run it again, or pause, to stop. In the
 app window the Mac's on-device speech recognition does the work (the audio
 never leaves the machine; the first use asks for microphone and speech
 recognition permission), biased towards your repo and branch names and
 common dev terms. In a browser tab the Web Speech API is used instead. On
 the phone the keyboard's own dictation key is the quickest way.
+
+**A voice conversation.** `/talk` in a session (or "talk with this session"
+in the palette) is the hands-free way: speak, pause, and what you said is
+sent; when the turn ends the answer is read aloud and kcoder listens again.
+A small bar shows whether it is listening, working or speaking, with skip
+and end; saying "stop" ends it, and so does a while of silence. What is read
+is the last reply in plain words, cut to about a minute, with code and
+tables left on screen ("there is code on screen"). An approval is never
+given by voice: kcoder says what the session asks for and waits for your
+answer on screen, because a misheard yes must not run a command. It needs a
+browser with both speech recognition and speech output, so the app window,
+Chrome and Safari; where one is missing, kcoder says so.
 
 **Deploy status per repo.** A repo with a wrangler.toml / .json / .jsonc,
 a railway.json / .toml or a supabase/config.toml gets a deploy chip in its

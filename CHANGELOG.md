@@ -5,6 +5,9 @@ is in `git log`.
 
 ## Unreleased
 
+- **Talk to a session.** `/talk` starts a voice conversation: speak, pause to send, and the answer is read
+  aloud before kcoder listens again. Code stays on screen, and an approval is never given by voice.
+- **One phone, several computers.** Pair the phone with each computer and move between them from "this phone".
 - **Work with the Mac asleep, or off.** "Wake this Mac for routines" lets the Mac sleep and wakes it a minute
   before a routine is due, for as long as the routine runs. And kcoder now runs on a computer with no screen:
   `kcoder daemon install` makes it a service on Linux, `kcoder phone on` draws the pairing code in the terminal,

@@ -1585,6 +1585,24 @@ html[data-phone] .dialog h2 { background: var(--bg-2); }
 .hunk-body .cm { display: block; white-space: pre-wrap; margin: 2px 0 4px 14px; padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--bg-3); color: var(--fg); font-family: var(--sans, inherit); cursor: pointer; border-radius: 0 4px 4px 0; }
 .mates { color: var(--yellow); font-size: 11px; margin-left: 5px; cursor: help; flex: none; }
 .mates.clash { font-weight: 600; }
+#talkbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 60; display: flex; align-items: center; gap: 10px; max-width: min(92vw, 720px);
+  padding: 8px 10px 8px 14px; border-radius: 999px; background: var(--panel, var(--bg2)); border: 1px solid var(--border); box-shadow: 0 6px 24px rgba(0, 0, 0, .28); font-size: 13px; }
+#talkbar .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+#talkbar.talk-listening .dot { background: var(--red, #e06c75); animation: talkpulse 1.1s ease-in-out infinite; }
+#talkbar.talk-speaking .dot { background: var(--green); }
+#talkbar.talk-working .dot, #talkbar.talk-sending .dot { background: var(--accent); animation: talkpulse 1.6s ease-in-out infinite; }
+#talkbar.talk-waiting .dot { background: var(--yellow); }
+#talkbar .who { font-weight: 600; white-space: nowrap; }
+#talkbar .what { color: var(--dim); white-space: nowrap; }
+#talkbar .heard { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 40vw; }
+#talkbar button { border-radius: 999px; padding: 4px 12px; min-height: 30px; }
+html[data-phone] #talkbar { bottom: calc(74px + env(safe-area-inset-bottom, 0px)); }
+html[data-phone] #talkbar button { min-height: 40px; padding: 6px 14px; }
+@keyframes talkpulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { #talkbar .dot { animation: none !important; } }
+.computers { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+.computers a.trow { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; color: inherit; text-decoration: none; min-height: 44px; }
+.computers a.trow.here { border-color: var(--accent); }
 .chat-item.cont .title { color: var(--fg-mute); }
 .chat-item.cont .dot { opacity: .4; }
 .chat-item .badge.cont { color: var(--fg-dim); white-space: nowrap; }

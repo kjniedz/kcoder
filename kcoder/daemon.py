@@ -4873,6 +4873,16 @@ async def _browser_request(manager: Manager, client, session: Session, req: dict
         raise RequestError(str(exc))
 
 
+def _computer_name() -> str:
+    """What a phone paired with several computers calls this one."""
+    import socket
+    try:
+        name = socket.gethostname().split(".")[0]
+    except OSError:
+        name = ""
+    return (name or "computer")[:40]
+
+
 def _session(manager: Manager, sid, follow: bool = True) -> Session:
     if not sid:
         raise RequestError("missing sid")
@@ -5110,7 +5120,7 @@ async def _handle(ws, manager: Manager, token: str) -> None:
     sender = asyncio.create_task(_client_sender(client))
     await ws.send(json.dumps({"type": "reply", "id": hello.get("id"), "ok": True, "version": __version__,
                               "installed": updater.installed_version(), "dev": updater.is_dev_install(),
-                              "web": _web_hash()}))
+                              "web": _web_hash(), "computer": _computer_name()}))
     client.queue.put_nowait(manager.sessions_frame())
     client.queue.put_nowait(manager.chats_frame())
     slow_locks: dict = {}

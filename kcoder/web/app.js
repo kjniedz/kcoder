@@ -19,6 +19,7 @@ const SLASH = [
   ['/archive', 'archive this chat'], ['/shell', 'toggle the shell pane'], ['/grid', 'sessions: the grid'],
   ['/panes', 'sessions: 1 to 4 panes (/panes 2)'], ['/terminal', 'toggle this pane between chat and terminal view'],
   ['/login', 'sign in to your Claude plan again (the link and the code, right here)'],
+  ['/talk', 'a voice conversation with this session: speak, pause to send, the answer is read aloud (again to end)'],
   ['/background', 'what every session is doing, its agents and the background jobs'],
   ['/handoffs', 'the handoff summaries written so far, to read or copy (/handoffs all for every session)'],
   ['/storage', 'what kcoder keeps on disk, and clearing old archived chats'],
@@ -380,6 +381,7 @@ window.addEventListener('online', checkSocket);
 // itself instead of surfacing protocol errors
 function handleVersion(msg) {
   state.version = { running: msg.version, installed: msg.installed, dev: !!msg.dev };
+  if (RELAY && msg.computer) { try { localStorage.setItem('kcoder.name:' + RELAY.install, String(msg.computer).slice(0, 40)); } catch {} }
   if (msg.installed && msg.version && msg.installed !== msg.version) restartForMismatch(`kcoder ${msg.installed} is installed but kcoderd ${msg.version} is running`);
   // the daemon names the web files it serves; after an update (or any restart onto new files) this page is
   // still the old app.js and app.css in memory, so load the new ones as soon as nothing typed would be lost
@@ -554,6 +556,7 @@ function statusChanged(s, prev) {
 }
 
 function onEvent(sid, ev) {
+  if (talk.on && sid === talk.sid && (ev.t === 'turn_end' || ev.t === 'approval_request')) setTimeout(() => talkEvent(ev), 60);
   if (ev.t === 'error' && ev.fix) { refreshClaude().then(() => { if (ev.fix === 'claude-login' && !state.dialog) claudeDialog(); }); }
   let store = state.events.get(sid);
   if (!store) { store = { list: [], live: '', streaming: false, loaded: false, partial: true }; state.events.set(sid, store); }
@@ -949,6 +952,7 @@ function renderStatusBar() {
   if (ph.enabled && !RELAY) items.push(`<button class="status-item${ph.connected ? '' : ' warn'}" data-phone="1" title="${ph.connected ? `the relay is connected · ${ph.phones || 0} phone${ph.phones === 1 ? '' : 's'} on now · click to pair or manage` : 'the relay is not connected · click for details'}">📱 ${ph.connected ? (ph.phones ? `${ph.phones} on` : 'ready') : 'off'}</button>`);
   const aw = st.awake || {};
   if (aw.held && !RELAY) items.push(`<button class="status-item" data-phone="1" title="kcoder keeps this Mac awake with the lid closed${aw.mode === 'always' ? ', on battery too' : ', while it is plugged in'} · click to change">☼ awake</button>`);
+  if (RELAY && pairedComputers().length > 1) items.push(`<button class="status-item" data-phone="1" title="this phone is paired with ${pairedComputers().length} computers · tap to switch">${esc((pairedComputers().find((c) => c.here) || {}).name || 'computer')} ⇄</button>`);
   if (RELAY && aw.battery && !aw.ac) items.push(`<span class="status-item${aw.pct <= 20 ? ' warn' : ''}" title="the Mac is on battery${aw.held ? ' and kept awake with the lid closed' : ''}">Mac ${aw.pct}%</span>`);
   const up = st.update || {};
   if (st.restarting) items.push(`<span class="status-item warn">restarting kcoderd…</span>`);
@@ -2257,6 +2261,7 @@ async function slashCommand(sid, line) {
       case '/shell': setPaneView(sid, paneViewOf(sid) === 'shell' ? 'chat' : 'shell'); if (state.view !== 'wall') { setView('wall'); } focusPane(sid); return true;
       case '/wall': case '/grid': setLayout('grid'); return true;
       case '/chat': case '/panes': setLayout(arg && /^[1234]$/.test(arg) ? arg : (state.view === 'chat' ? String(state.layout.panes.length) : '1')); return true;
+      case '/talk': if (talk.on) stopTalk(); else startTalk(sid); return true;
       case '/terminal': { const p = state.view === 'chat' ? $$('#split .cpane').find((x) => x.dataset.sid === sid) : null; if (p) toggleCpaneView(p); else { setPaneView(sid, paneViewOf(sid) === 'term' ? 'chat' : 'term'); if (state.view !== 'wall') setView('wall'); focusPane(sid); } return true; }
       default: {
         // a skill's alias (/reddit plan a month on r/NewSkaters): the turn asks Claude Code for that custom agent
@@ -3329,6 +3334,7 @@ function dictationContext() {
 }
 let voiceComp = null;   // the composer dictation is going into (one at a time)
 window.kcoderDictation = (m) => {   // called by the app window with partial and final results
+  if (talk.sink) { talk.sink(m); return; }      // a voice conversation is listening, not a composer
   const comp = voiceComp; if (!comp) return;
   const ta = comp.ta;
   if (m.text != null) { ta.value = comp._voiceBase + m.text; ta.dispatchEvent(new Event('input')); if (m.final) comp._voiceBase = ta.value.replace(/\s*$/, ' '); }
@@ -3379,6 +3385,113 @@ function toggleVoice(comp) {
   rec.onend = () => { comp._rec = null; if (mic) { mic.classList.remove('listening'); mic.title = micTitle(); } ta.value = (base + finals).replace(/\s+$/, ''); ta.dispatchEvent(new Event('input')); ta.focus(); };
   try { rec.start(); } catch (e) { toast('voice input could not start: ' + e.message, 'err'); return; }
   comp._rec = rec; if (mic) { mic.classList.add('listening'); mic.title = 'Listening… click to stop'; }
+}
+
+// ---- talk: a voice conversation with one session. You speak, a pause sends it, the answer is read aloud, then it
+// listens again. Hands free, but never eyes free for anything that matters: an approval is announced and waits on
+// screen (a misheard "yes" must not run a command), and code is not read out.
+const talk = { on: false, sid: null, phase: 'idle', rec: null, since: 0 };
+function talkSupported() { return speechSupported() && 'speechSynthesis' in window; }
+function spokenText(md) {
+  let t = String(md || '');
+  const code = (t.match(/```/g) || []).length >= 2;
+  t = t.replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/^\s*[-*+]\s+/gm, '').replace(/^\s*\|.*\|\s*$/gm, ' ').replace(/[*_~>#|]/g, '').replace(/https?:\/\/\S+/g, 'a link').replace(/\s+/g, ' ').trim();
+  let cut = false;
+  if (t.length > 900) { const end = t.slice(0, 900).lastIndexOf('. '); t = t.slice(0, end > 300 ? end + 1 : 900); cut = true; }
+  return t + (cut ? ' The rest is on screen.' : '') + (code ? ' There is code on screen.' : '');
+}
+function talkBar() {
+  let bar = $('#talkbar');
+  if (!talk.on) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'talkbar'; document.body.appendChild(bar); bar.addEventListener('click', (e) => { if (e.target.closest('[data-talk="stop"]')) stopTalk(); else if (e.target.closest('[data-talk="skip"]')) { if (talk.phase === 'speaking') { speechSynthesis.cancel(); } else if (talk.phase === 'waiting') talkListen(); } }); }
+  const s = state.sessions.get(talk.sid) || {};
+  const label = { listening: 'listening…', sending: 'sending…', working: 'working…', speaking: 'speaking…', waiting: 'waits for you on screen' }[talk.phase] || '';
+  bar.className = 'talk-' + talk.phase;
+  bar.innerHTML = `<span class="dot"></span><span class="who">${esc(s.name || 'session')}</span><span class="what">${esc(label)}</span><span class="heard">${esc(talk.heard || '')}</span><span class="spacer" style="flex:1"></span>${talk.phase === 'speaking' ? '<button data-talk="skip">skip</button>' : talk.phase === 'waiting' ? '<button data-talk="skip">listen</button>' : ''}<button data-talk="stop" class="danger">end</button>`;
+}
+function talkPhase(p, heard) { talk.phase = p; if (heard != null) talk.heard = heard; talkBar(); }
+function startTalk(sid) {
+  if (!talkSupported()) { toast('a voice conversation needs speech recognition and speech output, and this browser lacks one of them', 'warn'); return; }
+  if (!sid || !state.sessions.has(sid)) { toast('open a session first', 'warn'); return; }
+  if (talk.on) stopTalk();
+  if (voiceComp) stopVoice(voiceComp);
+  talk.on = true; talk.sid = sid; talk.heard = '';
+  try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); } catch {}      // a phone lets speech start only from a tap: this is that tap
+  toast('talking with ' + (state.sessions.get(sid).name || 'the session') + ': speak, pause to send. Approvals stay on screen.', 'ok');
+  talkListen();
+}
+function stopTalk() {
+  const was = talk.on; talk.on = false; talk.phase = 'idle';
+  try { speechSynthesis.cancel(); } catch {}
+  if (talk.rec) { try { talk.rec.abort(); } catch {} talk.rec = null; }
+  if (talk.native) { talk.native = false; const api = nativeDictation(); if (api) api.dictate_stop().catch(() => {}); }
+  talkBar(); if (was) toast('voice conversation ended');
+}
+// one utterance: resolves with what was said (or '' after silence)
+function talkHear() {
+  return new Promise((resolve) => {
+    const api = nativeDictation();
+    if (api) {      // the app window: on-device dictation, ended at the first finished phrase
+      talk.native = true; let said = '';
+      talk.sink = (m) => {
+        if (m.text != null) { said = m.text; talkPhase('listening', said); if (m.final && said.trim()) api.dictate_stop().catch(() => {}); }
+        if (m.done) { talk.sink = null; talk.native = false; resolve(m.error ? '' : said.trim()); }
+      };
+      api.dictate_start(dictationContext(), navigator.language || 'en-US').then((r) => { if (!r || !r.ok) { talk.sink = null; talk.native = false; resolve(''); if (r && r.error) { toast(r.error, 'err'); stopTalk(); } } }).catch(() => { talk.sink = null; talk.native = false; resolve(''); });
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SR(); rec.continuous = false; rec.interimResults = true; rec.lang = navigator.language || 'en-US';
+    let said = '', refused = false;
+    rec.onresult = (e) => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; said = t; talkPhase('listening', said); };
+    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { refused = true; toast('microphone access was refused; allow it for kcoder and try again', 'err'); } };
+    rec.onend = () => { talk.rec = null; if (refused) stopTalk(); resolve(said.trim()); };
+    try { rec.start(); talk.rec = rec; } catch { resolve(''); }
+  });
+}
+async function talkListen() {
+  let quiet = 0;
+  while (talk.on) {
+    const s = state.sessions.get(talk.sid);
+    if (!s) { stopTalk(); return; }
+    if (s.status === 'working') { talkPhase('working'); return; }      // the turn's end brings us back
+    talkPhase('listening', '');
+    const text = await talkHear();
+    if (!talk.on) return;
+    if (!text) { if (++quiet >= 4) { toast('nothing heard for a while', 'warn'); stopTalk(); return; } continue; }
+    quiet = 0;
+    if (/^(stop|end|goodbye|stop talking|end conversation)[.!]?$/i.test(text)) { stopTalk(); return; }
+    talkPhase('sending', text);
+    talk.since = Date.now() / 1000 - 1;
+    try { await request('send', { sid: talk.sid, text }); } catch (err) { await talkSay('That could not be sent: ' + err.message); continue; }
+    talkPhase('working', text); return;
+  }
+}
+function talkSay(text) {
+  return new Promise((resolve) => {
+    if (!talk.on || !text) { resolve(); return; }
+    talkPhase('speaking');
+    const u = new SpeechSynthesisUtterance(text); u.lang = navigator.language || 'en-US';
+    let done = false; const fin = () => { if (!done) { done = true; resolve(); } };
+    u.onend = fin; u.onerror = fin; setTimeout(fin, Math.min(90000, 4000 + text.length * 90));      // some browsers never fire onend
+    try { speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { fin(); }
+  });
+}
+// the session's events while a conversation is on: the answer is spoken when the turn ends
+async function talkEvent(ev) {
+  if (ev.t === 'approval_request') { talkPhase('waiting'); await talkSay('It asks for your approval: ' + spokenText(ev.description || 'a tool call').slice(0, 200) + '. Answer on screen.'); if (talk.on) talkPhase('waiting'); return; }
+  if (ev.t !== 'turn_end') return;
+  const list = (state.events.get(talk.sid) || { list: [] }).list;
+  let i = list.length - 1; while (i >= 0 && list[i].t !== 'turn_start') i--;
+  const turn = list.slice(Math.max(0, i));
+  const said = turn.filter((e) => e.t === 'assistant_end' && e.text).map((e) => e.text);
+  const err = turn.filter((e) => e.t === 'error').pop();
+  const s = state.sessions.get(talk.sid) || {};
+  if (ev.result === 'interrupted') await talkSay('Stopped.');
+  else if (err) await talkSay('It stopped with an error: ' + spokenText(err.text).slice(0, 300));
+  else await talkSay(spokenText(said[said.length - 1] || 'Done.') + (s.needs_review ? ' Its changes wait for your review.' : ''));
+  if (talk.on) talkListen();
 }
 
 // ---- the morning brief: what every session did and what is in review (approvals are not listed: with trust auto there are none) ----
@@ -4428,6 +4541,22 @@ function awakeSectionHtml(aw) {
     <label class="setting"><span>Wake this Mac for routines <span class="help">the Mac sleeps as usual. kcoder asks macOS to wake it a minute before the next routine is due, keeps it awake while the routine runs, then lets it sleep again${(aw.wake || {}).at ? ` · next wake ${esc(dayTime((aw.wake || {}).at))}` : ''}. Plugged in is the dependable case; on battery with the lid closed macOS may wake only briefly. A routine that was missed runs once when the Mac next wakes.</span></span><input type="checkbox" data-x="awake-wake"${(aw.wake || {}).on ? ' checked' : ''}></label>
     ${aw.helper ? '<div class="row"><span class="spacer" style="flex:1"></span><button data-x="awake-remove" class="danger" title="kcoder lets the Mac sleep and deletes /etc/sudoers.d/kcoder-awake">remove the rule</button></div>' : ''}`;
 }
+// One phone, several computers: each pairing keeps its own key under its own address, so the computers this phone
+// knows are the keys it holds. The name comes from the computer when it connects.
+function pairedComputers() {
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const m = (localStorage.key(i) || '').match(/^kcoder\.key:(.+)$/); if (!m) continue;
+      out.push({ install: m[1], name: localStorage.getItem('kcoder.name:' + m[1]) || 'computer ' + m[1].slice(0, 6), here: !!RELAY && RELAY.install === m[1] });
+    }
+  } catch {}
+  return out.sort((a, b) => (b.here - a.here) || a.name.localeCompare(b.name));
+}
+function computersHtml() {
+  const all = pairedComputers(); if (all.length < 2) return '';
+  return `<div class="label-h">computers on this phone</div><div class="computers">${all.map((c) => `<a class="trow${c.here ? ' here' : ''}" ${c.here ? '' : `href="/m/${encodeURIComponent(c.install)}/"`}><span class="who">${esc(c.name)}</span><span class="what dim">${c.here ? 'this one' : 'open'}</span></a>`).join('')}</div>`;
+}
 // on the phone itself: notifications on or off, and forgetting the Mac
 async function phoneHereDialog() {
   const d = openDialog(`<h2>this phone<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body" id="ph-body"></div>`, 'phone');
@@ -4441,6 +4570,8 @@ async function phoneHereDialog() {
       <div class="label-h">notifications</div>
       <p class="help plain">${sub ? 'on: a push arrives when a session asks for an approval or finishes while the app on the Mac is closed.' : standalone ? 'off. Allow them and a push arrives when a session waits on you.' : 'iPhone delivers push only to a page added to the Home Screen: Share › Add to Home Screen, then open kcoder from there and allow notifications.'}</p>
       <div class="row">${sub ? '<button data-x="unsub">turn notifications off</button>' : `<button class="primary" data-x="sub"${'Notification' in window && 'serviceWorker' in navigator ? '' : ' disabled'}>allow notifications</button>`}</div>
+      ${computersHtml()}
+      <p class="help plain">To add another computer, scan its code (kcoder › phone on that computer, or <code>kcoder phone</code> in its terminal) with this phone. Each one keeps its own key, and they show up here.</p>
       <div class="label-h">this phone</div>
       <div class="row"><button data-x="forget" class="danger">forget this Mac</button><span class="help">clears the key and the token here; the Mac keeps running</span></div>`;
   };
@@ -4460,7 +4591,7 @@ async function phoneHereDialog() {
         toast('notifications on', 'ok'); await render();
       }
       else if (b.dataset.x === 'unsub') { const reg = await navigator.serviceWorker.getRegistration(RELAY.base + '/'); const sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); toast('notifications off', 'warn'); await render(); }
-      else if (b.dataset.x === 'forget') { if (await confirmDialog('Forget this Mac?', 'The key and the token leave this phone. Scan the QR code to pair again.')) { localStorage.removeItem(PKEY); localStorage.removeItem(PTOK); location.reload(); } }
+      else if (b.dataset.x === 'forget') { if (await confirmDialog('Forget this Mac?', 'The key and the token leave this phone. Scan the QR code to pair again.')) { localStorage.removeItem(PKEY); localStorage.removeItem(PTOK); localStorage.removeItem('kcoder.name:' + RELAY.install); const other = pairedComputers().find((c) => !c.here); if (other) location.href = '/m/' + encodeURIComponent(other.install) + '/'; else location.reload(); } }
     } catch (err) { toast(err.message, 'err'); }
   });
 }
@@ -4506,7 +4637,7 @@ function uninstallDialog() {
 }
 
 function tokenGate(msg) {
-  if (RELAY) { $('#main').innerHTML = `<div class="token-gate"><p>${esc(msg || 'This phone is not paired with a Mac yet.')}</p><p>On the Mac, open kcoder, press ⌘K, pick <b>phone</b>, and scan the QR code with this phone. The code carries the key that seals everything between this phone and the Mac; the relay never sees it. Add kcoder to the Home Screen from the page the code opens, since a Home Screen app keeps its own storage.</p><p class="muted">${esc(`opened ${location.pathname}${location.hash ? ' with a fragment' : ' without a fragment'}, ${localStorage.getItem(PKEY) ? 'a key' : 'no key'} in this app's storage, ${navigator.standalone ? 'from the Home Screen' : 'in the browser'}`)}</p></div>`; return; }
+  if (RELAY) { $('#main').innerHTML = `<div class="token-gate"><p>${esc(msg || 'This phone is not paired with a Mac yet.')}</p><p>On the Mac, open kcoder, press ⌘K, pick <b>phone</b>, and scan the QR code with this phone. The code carries the key that seals everything between this phone and the Mac; the relay never sees it. Add kcoder to the Home Screen from the page the code opens, since a Home Screen app keeps its own storage.</p><p class="muted">${esc(`opened ${location.pathname}${location.hash ? ' with a fragment' : ' without a fragment'}, ${localStorage.getItem(PKEY) ? 'a key' : 'no key'} in this app's storage, ${navigator.standalone ? 'from the Home Screen' : 'in the browser'}`)}</p>${computersHtml()}</div>`; return; }
   $('#main').innerHTML = `<div class="token-gate"><p>${esc(msg || 'This page needs the daemon token.')}</p><p>Run <code>kcoder ui</code> in a terminal - it opens this page with the token attached - or paste the contents of <code>~/.local/share/kcoder/token</code>:</p><input id="tok" placeholder="token"><button class="primary" id="tok-go">connect</button></div>`;
   const go = () => { const v = $('#tok').value.trim(); if (v) { localStorage.setItem(PTOK, v); location.reload(); } };
   $('#tok-go').onclick = go; $('#tok').onkeydown = (e) => { if (e.key === 'Enter') go(); };
@@ -4626,6 +4757,7 @@ const SHORTCUTS = [
   { id: 'waiting', palette: 'next item waiting on you', run: () => cycleWaiting() },
   { id: 'view', palette: 'pane view: chat / terminal', run: () => { if (state.focus) cyclePaneView(state.focus); else if (state.view === 'chat') { const p = chatPane(); if (p && p.dataset.sid) toggleCpaneView(p); } } },
   { id: 'archive-idle', palette: 'archive idle chats', run: () => archiveIdle() },
+  { id: 'talk', palette: 'talk with this session (voice conversation: speak, it answers aloud)', when: () => talkSupported(), run: () => { if (talk.on) stopTalk(); else startTalk(state.view === 'chat' ? focusedSid() : (state.focus || state.sid)); } },
   { id: 'voice', palette: 'voice input (dictate into the composer)', when: () => speechSupported(), run: () => { const comp = activeComposer(); if (comp) toggleVoice(comp); } },
   { id: 'shellhere', palette: 'terminal here (a shell in the session\'s folder, under the chat)', run: () => { const comp = activeComposer(); if (comp) toggleShellDrawer(comp.form); } },
   { id: 'split', palette: 'split: add a pane', run: () => { toChat(); splitAdd(null); } },

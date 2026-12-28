@@ -260,10 +260,10 @@ if me == "codex":
         out({"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again at 5:00 PM."}})
         sys.exit(1)
     out({"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "text": "thinking"}})
-    out({"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc 'python3 -m pytest -q'", "status": "in_progress"}})
-    out({"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc 'python3 -m pytest -q'", "aggregated_output": "2 passed", "exit_code": 0, "status": "completed"}})
     open(os.path.join(os.getcwd(), "from_codex.py"), "w").write("x = 1\n") if "workspace-write" in argv or "danger-full-access" in argv else None
     out({"type": "item.completed", "item": {"id": "item_2", "type": "file_change", "changes": [{"path": os.path.join(os.getcwd(), "from_codex.py"), "kind": "add"}], "status": "completed"}})
+    out({"type": "item.started", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc 'python3 -m pytest -q'", "status": "in_progress"}})
+    out({"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "bash -lc 'python3 -m pytest -q'", "aggregated_output": "2 passed", "exit_code": 0, "status": "completed"}})
     out({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": "hello from the fake codex"}})
     out({"type": "turn.completed", "usage": {"input_tokens": 24763, "cached_input_tokens": 24448, "output_tokens": 122, "reasoning_output_tokens": 0}})
 elif me == "agy":
@@ -561,6 +561,8 @@ def main() -> int:
                     return {}
                 hello = req("auth", token=token)
                 check("websocket auth", hello.get("ok") is True, json.dumps(hello)[:200])
+                check("the computer says its name when a client connects (a phone with several computers shows it)",
+                      isinstance(hello.get("computer"), str) and 0 < len(hello["computer"]) <= 40, json.dumps(hello)[:200])
                 r = req("create", cwd=work, provider="claude", model="opus", name="smoke", worktree=False)
                 sid = ((r.get("session") or {}).get("id")) if r.get("ok", True) else None
                 check("create session over websocket", bool(sid), json.dumps(r)[:300])
