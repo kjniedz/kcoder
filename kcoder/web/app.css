@@ -848,6 +848,12 @@ html[data-phone] .br-bar .br-url, html[data-phone] .br-type input { font-size: 1
 .planrow .fill.hot { background: var(--warn, #e0b341); }
 .planrow .pv { text-align: right; font-variant-numeric: tabular-nums; }
 
+.ns-more { margin-top: 4px; }
+.ns-more > summary { cursor: pointer; color: var(--fg-dim); list-style: none; padding: 4px 0; user-select: none; }
+.ns-more > summary::-webkit-details-marker { display: none; }
+.ns-more > summary .tri::before { content: "▸ "; color: var(--accent); }
+.ns-more[open] > summary .tri::before { content: "▾ "; }
+.ns-more > summary:hover { color: var(--fg); }
 .tplrow { align-items: flex-end; }
 .tplrow label { flex: 1; }
 .tplrow button { margin-bottom: 2px; }

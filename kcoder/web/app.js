@@ -2789,21 +2789,27 @@ async function openNewSession(pre = {}) {
   const cfg = state.config || {};
   const cwd = pre.cwd || '';
   const tpls = (cfg.templates || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+  // the dialog asks for the two things every session needs, where and what; the rest sits folded under "more options".
+  // The worktree choice is remembered from the last session started here, and starts as the config says.
+  const wtLast = localStorage.getItem('kcoder.ns.wt'); const wtOn = wtLast ? wtLast === '1' : cfg.worktrees !== false;
+  const moreOpen = !!pre.template || !def || !def.configured;
   const d = openDialog(`<h2>new session</h2><div class="body">
-    <div class="row tplrow"><label>template<select id="ns-tpl"><option value="">none (fill in below)</option>${tpls.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label><button data-x="tpl-save" title="save the fields below as a template: one click (or kcoder start NAME) starts a session like this">save as template</button><button data-x="tpl-del" title="delete the selected template" hidden>delete template</button></div>
-    <label>repo / folder <span class="help" style="text-transform:none;letter-spacing:0">local path, owner/name, or a GitHub URL (cloned into ${esc(shortHome(cfg.projects_dir || '~/kcoder-projects'))} on first use); leave it blank to work in your home folder</span>
+    <label>repo / folder <span class="help" style="text-transform:none;letter-spacing:0">a folder, owner/name or a GitHub link; blank works in your home folder</span>
       <input id="ns-cwd" value="${esc(cwd)}" placeholder="/path/to/project  ·  owner/repo  ·  https://github.com/owner/repo" autocomplete="off">
       <div class="menu repo-menu" id="ns-repos" hidden></div>
     </label>
-    <div class="row">
-      <label>provider<select id="ns-provider">${provs.map((p) => `<option value="${p.id}"${p === def ? ' selected' : ''}${p.configured ? '' : ' disabled'}>${esc(p.label)}${p.configured ? '' : ' (not set up)'}</option>`).join('')}</select></label>
-      <label>trust<select id="ns-trust"><option value="auto">auto (never ask)</option><option value="write">write (gate shell)</option><option value="read">read (gate writes + shell)</option><option value="none">none (ask for everything)</option><option value="dry">dry run (plan + diff only, changes nothing)</option></select></label>
-    </div>
-    <label>session name (optional)<input id="ns-name" placeholder="defaults to the folder name"></label>
-    <label>initial task<textarea id="ns-task" placeholder="what should it do first? A GitHub issue URL works too: the issue becomes the task and the PR closes it"></textarea></label>
-    <label>follow-up tasks, one per line (optional)<textarea id="ns-queue" placeholder="run the tests&#10;open a PR"></textarea></label>
-    <label class="check"><input type="checkbox" id="ns-wt" ${cfg.worktrees === false ? '' : 'checked'}> use a separate git worktree + branch (recommended when running several sessions on one repo)</label>
-    <div class="help" style="text-transform:none;letter-spacing:0">Provider not set up yet? <a href="#" id="ns-setup">Connect your AI</a></div>
+    <label>first task (optional)<textarea id="ns-task" placeholder="what should it do first? A GitHub issue URL works too: the issue becomes the task and the PR closes it"></textarea></label>
+    <details class="ns-more"${moreOpen ? ' open' : ''}><summary><span class="tri"></span>more options</summary>
+      <div class="row tplrow"><label>template<select id="ns-tpl"><option value="">none</option>${tpls.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label><button data-x="tpl-save" title="save these fields as a template: one click (or kcoder start NAME) starts a session like this">save as template</button><button data-x="tpl-del" title="delete the selected template" hidden>delete template</button></div>
+      <div class="row">
+        <label>provider<select id="ns-provider">${provs.map((p) => `<option value="${p.id}"${p === def ? ' selected' : ''}${p.configured ? '' : ' disabled'}>${esc(p.label)}${p.configured ? '' : ' (not set up)'}</option>`).join('')}</select></label>
+        <label>trust<select id="ns-trust"><option value="auto">auto (never ask)</option><option value="write">write (gate shell)</option><option value="read">read (gate writes + shell)</option><option value="none">none (ask for everything)</option><option value="dry">dry run (plan + diff only, changes nothing)</option></select></label>
+      </div>
+      <label>session name<input id="ns-name" placeholder="defaults to the folder name"></label>
+      <label>follow-up tasks, one per line<textarea id="ns-queue" placeholder="run the tests&#10;open a PR"></textarea></label>
+      <label class="check"><input type="checkbox" id="ns-wt" ${wtOn ? 'checked' : ''}> separate git worktree and branch (your choice is remembered)</label>
+      <div class="help" style="text-transform:none;letter-spacing:0">Provider not set up yet? <a href="#" id="ns-setup">Connect your AI</a></div>
+    </details>
   </div><div class="foot"><span class="help" id="ns-status"></span><span class="spacer" style="flex:1"></span><button data-x="cancel">cancel</button><button class="primary" data-x="ok">start</button></div>`, 'new');
   const provSel = $('#ns-provider', d), cwdIn = $('#ns-cwd', d), repoMenu = $('#ns-repos', d), status = $('#ns-status', d), tplSel = $('#ns-tpl', d);
   const collect = () => ({ cwd: cwdIn.value.trim(), provider: provSel.value, trust: $('#ns-trust', d).value, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked });
@@ -2834,7 +2840,7 @@ async function openNewSession(pre = {}) {
     const spec = cwdIn.value.trim();
     const fields = { cwd: spec, provider: provSel.value, trust: $('#ns-trust', d).value, name: $('#ns-name', d).value.trim() || undefined, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked };
     if (/^(https?:\/\/github\.com\/|git@github\.com:)?[\w.-]+\/[\w.-]+\/?$/.test(spec) && !spec.startsWith('/') && !spec.startsWith('~') && !spec.startsWith('.')) status.textContent = 'cloning ' + spec + '…';
-    $('[data-x="ok"]', d).disabled = true;
+    $('[data-x="ok"]', d).disabled = true; localStorage.setItem('kcoder.ns.wt', fields.worktree ? '1' : '0');
     try { const r = await request('create', fields); closeDialog(); state.repoCache = null; state.sid = r.session.id; localStorage.setItem('kcoder.sid', r.session.id); loadEvents(r.session.id, -1); if (state.view === 'wall') focusPane(r.session.id); else if (state.view === 'chat') assignPane(pre.pane != null ? pre.pane : state.layout.focus, r.session.id); toast('started ' + r.session.name + ' in ' + shortHome(r.session.cwd), 'ok'); }
     catch (e) { toast(e.message, 'err'); status.textContent = e.message; $('[data-x="ok"]', d).disabled = false; }
   };

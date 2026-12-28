@@ -5,6 +5,7 @@ is in `git log`.
 
 ## Unreleased
 
+- The new session dialog asks only for the folder and the first task. Template, provider, trust, name, follow-up tasks and the worktree box sit under "more options", and the worktree choice is remembered from the last session you started.
 - kcoder is now open source under the Apache License 2.0. The pieces it
   bundles from other projects are listed in `THIRD_PARTY_NOTICES.md`.
 - Drafts to approve: a business can have an **issue replies** routine (add
