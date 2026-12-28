@@ -385,6 +385,16 @@ function tellFocus() {
   state._focusTold = on; state._focusWs = ws;
   request('focus', { on }).catch(() => {});
 }
+// on a phone the page itself must stay at the top: the keyboard can leave it scrolled, which slides the
+// header under the status bar (cut off, and drawn blurred by iOS)
+function pageToTop() {
+  if (!isPhone()) return;
+  const vv = window.visualViewport, kb = vv && window.innerHeight - vv.height > 120;
+  const el = document.scrollingElement || document.documentElement;
+  if (!kb && (window.scrollY || el.scrollTop || document.body.scrollTop)) { window.scrollTo(0, 0); el.scrollTop = 0; document.body.scrollTop = 0; }
+}
+if (window.visualViewport) { window.visualViewport.addEventListener('resize', () => setTimeout(pageToTop, 60)); window.visualViewport.addEventListener('scroll', () => setTimeout(pageToTop, 60)); }
+document.addEventListener('focusout', () => setTimeout(pageToTop, 250));
 window.addEventListener('focus', tellFocus); window.addEventListener('blur', tellFocus);
 document.addEventListener('visibilitychange', tellFocus);
 setInterval(tellFocus, 5000);

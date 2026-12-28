@@ -11,8 +11,9 @@ is in `git log`.
   stays a toast. The Script Editor fallback is gone: without the kcoder app there is no Mac notification.
 - **The brief reads for everyone and fits a phone.** It starts with what needs you, says what got done in
   plain words (what you asked, what it answered, changes saved) and covers the time since you last saw it.
-- **Phone tabs always fit.** The tab bar no longer scrolls sideways, so no tab is cut off, and a Home Screen
-  app no longer draws it blurred under the status bar.
+- **The phone header has two rows.** The kcoder logo, search and new on top; the tabs below, across the whole
+  width with their whole names. The tabs no longer scroll sideways, and the page can no longer be left
+  scrolled under the status bar after the keyboard closes.
 
 ## 1.0.0 (2026-12-28)
 

@@ -1130,10 +1130,14 @@ html[data-phone] .banner.compact { display: none; } html[data-phone] .wordmark {
 html[data-phone] .omni, html[data-phone] #cond-tag { display: none; }
 html[data-phone] .phone-only { display: inline-block; }
 html[data-phone] #btn-search { margin-left: auto; font-size: 15px; line-height: 1; padding: 3px 7px; }
-/* the tabs always fit: they shrink instead of scrolling sideways (a sideways scroller under the iPhone status bar is drawn blurred by a Home Screen app, and hides the first tab) */
-html[data-phone] .views button { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 4px 5px; font-size: clamp(10.5px, 3.1vw, 12px); white-space: nowrap; }
-html[data-phone] .views { flex: 0 1 auto; min-width: 0; overflow: hidden; }
-@media (max-width: 480px) { html[data-phone] .brand { display: none; } html[data-phone] .views button { padding: 4px; } }
+/* two rows on a phone: the logo, search and new on top, the tabs below across the whole width. One row cannot hold
+   the logo and every tab's whole name; the tabs share their row evenly and never scroll sideways */
+html[data-phone] #header { flex-wrap: wrap; row-gap: 5px; padding-bottom: 5px; }
+html[data-phone] .wordmark { font-size: 15px; }
+html[data-phone] .views { order: 9; flex: 1 0 100%; min-width: 0; overflow: hidden; }
+html[data-phone] .views button { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; padding: 5px 4px; font-size: clamp(11px, 3.2vw, 12.5px); white-space: nowrap; }
+/* the page itself never scrolls on a phone: a page left a little scrolled (after the keyboard) puts the header under the status bar, where iOS draws it blurred */
+html[data-phone], html[data-phone] body { overflow: hidden; overscroll-behavior: none; }
 html[data-phone] .tools { flex-shrink: 0; }
 html[data-phone] .tools button { padding: 4px 7px; font-size: 12px; }
 html[data-phone] .sessions-bar { padding: 3px 8px; }
