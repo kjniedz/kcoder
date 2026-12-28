@@ -257,9 +257,22 @@ def handle_request(manager, session, t: str, req: dict) -> dict:
             from . import config, review
             if config.load().get("review_required", "push") in ("push", "commit") and not review.approved_now(session.dir, cwd):
                 raise RequestError("review required before merging: open this session's changes view and approve")
+            finish = bool(req.get("finish"))
+            if finish and session.engine.busy:
+                raise RequestError("the session is working; merge and delete the branch when it is idle")
             msg = merge_into_root(info, req.get("message"))
+            if finish:      # the work is in the project now: the branch and its folder go, the session carries on in the project folder
+                remove_worktree(info, delete_branch=True)
+                session.meta.pop("worktree", None)
+                session.engine.cwd = info["root"]
+                session.engine.scope = None
+                session.meta["cwd"] = info["root"]
+                session.meta.pop("needs_review", None)
+                session.save_meta()
+                msg += f"; deleted {info['branch']} and its worktree, the session is now in {info['root']}"
+                manager.broadcast_sessions()
             manager._record(session, {"t": "git", "ts": time.time(), "text": msg})
-            return {"ok": True, "message": msg}
+            return {"ok": True, "message": msg, "finished": finish}
         if t == "pr":
             from . import pr as prmod
             r = prmod.open_pr(manager, session, info, req.get("title"), req.get("body"), draft=bool(req.get("draft", True)))

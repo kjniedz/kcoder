@@ -1126,10 +1126,23 @@ class Manager:
             return active[0]
         raise KeyError(f"ambiguous session {ref!r}")
 
-    def get(self, ref: str) -> Session:
-        """Active session by ref, resuming an archived chat if needed."""
+    def successor(self, sid: str) -> Session | None:
+        """The live session an archived, handed-off chat's work went on in, if there is one."""
+        seen = set()
+        while sid in self.chats and sid not in self.sessions and sid not in seen:
+            seen.add(sid)
+            sid = self.chats[sid].get("handed_off_to") or ""
+        return self.sessions.get(sid) if seen else None
+
+    def get(self, ref: str, follow: bool = True) -> Session:
+        """Active session by ref, resuming an archived chat if needed. A chat that handed its work
+        off answers through the session that work continues in: a pane's git status check, a second
+        after the handoff, used to bring the archived one back to sit beside it. `follow` False is
+        for opening the old chat itself."""
         meta = self.find_chat(ref)
         session = self.sessions.get(meta["id"])
+        if session is None and follow:
+            session = self.successor(meta["id"])
         if session is None:
             session = self.resume(meta["id"])
         return session
@@ -1343,7 +1356,8 @@ class Manager:
         base = re.sub(r"-\d+$", "", meta["name"]) or meta["name"]
         try:
             new = self.create(cwd=info["root"] if info else meta["cwd"], provider=meta["provider"], model=old.engine.model,
-                              name=base, trust=old.engine.trust, title=meta.get("title") or "", worktree=False,
+                              name=base, trust=old.engine.trust, worktree=False,
+                              title="" if chatlog.name_title(meta.get("title"), meta["name"]) else meta.get("title") or "",
                               account=meta.get("account") or accountsmod.DEFAULT)
         except Exception as exc:  # noqa: BLE001
             # the message that set the handoff off must still be answered, here, and the next one must not
@@ -1380,9 +1394,11 @@ class Manager:
         old.engine.on_handoff = None
         new.meta["queue"] = list(meta.get("queue") or [])
         meta["queue"] = []
-        for k in ("pinned", "instructions_note"):
+        for k in ("pinned", "instructions_note", "step", "business", "extra_dirs"):   # what the work is for goes with the work
             if k in meta:
                 new.meta[k] = meta[k]
+        if meta.get("extra_dirs"):
+            new.engine.extra_dirs = list(meta["extra_dirs"])
         tokens = old.engine.last_input_tokens
         self._record(old, {"t": "handoff", "ts": time.time(), "to": new.id, "name": new.meta["name"], "tokens": tokens, "summary": summary,
                            "text": f"context reached {tokens:,} tokens: handed off to {new.meta['name']} with a summary; this session is archived"})
@@ -1468,6 +1484,8 @@ class Manager:
                                       trust=task.get("trust") or self.cfg.get("default_trust") or "write",
                                       worktree=task.get("worktree"), title=(task.get("title") or task["text"])[:80])
                 session.meta["task"] = task["id"]
+                if task.get("business"):       # a routine's session belongs to its project, though it works in the notes folder
+                    session.meta["business"] = task["business"]
                 if task.get("extra_dirs"):
                     session.meta["extra_dirs"] = [d for d in task["extra_dirs"] if os.path.isdir(d)]
                     session.engine.extra_dirs = list(session.meta["extra_dirs"])
@@ -1695,11 +1713,12 @@ class Manager:
                     continue
                 repo, trust = biz["notes"], "read"
                 extra = {"report": True, "worktree": False, "extra_dirs": [p for p in biz.get("folders") or [] if os.path.isdir(p)],
-                         "title": f"{s.get('name') or 'report'} · {biz['name']}"}
+                         "title": f"{s.get('name') or 'report'} · {biz['name']}", "business": biz["id"],
+                         "name": f"{bizmod.slug(biz['name'])[:24]}-{bizmod.slug(s.get('name') or 'report')}"}
                 if issues:
                     extra.update(draft="issues", issues=issues)
             task = self.tasks.add(text, repo, provider=s.get("provider"), model=s.get("model"), trust=trust,
-                                  name=bizmod.slug(s.get("name") or "report") if extra else s.get("name"), schedule_id=s["id"])
+                                  name=extra.pop("name", None) or bizmod.slug(s.get("name") or "report") if extra else s.get("name"), schedule_id=s["id"])
             if extra:
                 self.tasks.update(task["id"], **extra)
             self.schedules.update(s["id"], last_task=task["id"])
@@ -1887,8 +1906,10 @@ class Manager:
             if hasattr(session.engine.backend, "session_id"):
                 session.meta["claude_session"] = session.engine.backend.session_id
             session.save_messages()
-            if not session.meta.get("title"):
-                session.meta["title"] = chatlog.auto_title(session.engine.messages, session.meta["name"])
+            if not session.meta.get("title") or chatlog.name_title(session.meta["title"], session.meta["name"]):
+                # no title yet (a first turn that failed leaves none: the next one names it), or one that is
+                # only an old session name, which handoffs used to copy forward
+                session.meta["title"] = chatlog.auto_title(session.engine.messages, "")
         self._record(session, event)
         if t in ("tool_call", "tool_result"):
             self._doing_changed()
@@ -2882,7 +2903,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if sid == "*":
             client.all = True
             return {"sessions": [s.snapshot() for s in manager.sessions.values()], "stats": manager.stats()}
-        session = _session(manager, sid)
+        session = _session(manager, sid, follow=False)       # opening a chat opens that chat, handed off or not
         replay = int(req.get("replay", 0) or 0)
         if replay < 0:
             # the whole log, read and parsed on a worker thread (tens of megabytes for a long chat),
@@ -3206,7 +3227,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             return {}
 
     if t == "resume":
-        session = _session(manager, req.get("sid"))
+        session = _session(manager, req.get("sid"), follow=False)
         return {"session": session.snapshot()}
 
     if t == "fanout":
@@ -4106,11 +4127,11 @@ async def _browser_request(manager: Manager, client, session: Session, req: dict
         raise RequestError(str(exc))
 
 
-def _session(manager: Manager, sid) -> Session:
+def _session(manager: Manager, sid, follow: bool = True) -> Session:
     if not sid:
         raise RequestError("missing sid")
     try:
-        return manager.get(str(sid))
+        return manager.get(str(sid), follow)
     except KeyError as exc:
         raise RequestError(str(exc))
     except ValueError as exc:

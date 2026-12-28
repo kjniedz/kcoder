@@ -1548,3 +1548,9 @@ html[data-phone] .chgdlg .foot .help { flex: 1 0 100%; white-space: normal; font
 html[data-phone] .chgdlg .foot .spacer { display: none; }
 html[data-phone] .chgdlg .foot button { flex: 1; padding: 9px 8px; white-space: nowrap; }
 html[data-phone] .dialog h2 { background: var(--bg-2); }
+
+/* sessions that overlap: a nod for a shared folder, and the earlier part of a handed-off task steps back */
+.mates { color: var(--yellow); font-size: 11px; margin-left: 5px; cursor: help; flex: none; }
+.chat-item.cont .title { color: var(--fg-mute); }
+.chat-item.cont .dot { opacity: .4; }
+.chat-item .badge.cont { color: var(--fg-dim); white-space: nowrap; }

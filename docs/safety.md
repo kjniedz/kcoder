@@ -18,7 +18,10 @@ new-session dialog, the trust control on the pane, or `/trust dry`.
 **Worktrees.** Every session in a git repo works on its own `kcoder/<name>`
 branch in its own worktree, so parallel sessions on one repo never touch each
 other's files (uncheck "worktree" in the new-session dialog or pass
-`--no-worktree` to work in place). A folder that is not a repo yet gets
+`--no-worktree` to work in place; a session started from a project's next
+step always gets one). Sessions that do work in the same folder with no
+worktree show a small mark, and its tooltip names the others. Merging can
+delete the branch and its worktree once the work is in the project. A folder that is not a repo yet gets
 `git init` and an initial commit. Work gets back to the main branch through
 **merge** (`--no-ff`, aborts cleanly on conflict) or **open PR** (pushes and
 creates a **draft** PR with a description written from the session's work);

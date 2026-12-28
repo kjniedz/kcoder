@@ -5,6 +5,13 @@ is in `git log`.
 
 ## Unreleased
 
+- Sessions that overlap are easier to tell apart. A session that handed its work to a fresh one no longer comes
+  back to sit beside it, and one that is still open shows where the work went. A small mark on a session says
+  another session is working in the same folder without a worktree of its own.
+- A session started from a **next step** always starts in its own worktree and branch. **Merge** can now also
+  delete the branch and its worktree afterwards, which is ticked for a step's session.
+- A routine's session is named for its project (`shop-morning-brief`) and listed on the project's page while it
+  runs. A session title is no longer filled with a session name when its first turn fails.
 - The today tab is now **projects**, and a business is now a project. Nothing moves: the same folders, notes,
   routines and reports under the new names.
 - Reports end with **next steps**. The newest report's steps sit at the top of the projects tab; **copy steps**

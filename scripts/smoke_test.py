@@ -175,6 +175,59 @@ FAKE_CLAUDE = textwrap.dedent('''
 ''')
 
 
+OVERLAP_CHECK = r'''
+import json, os, subprocess, sys, types
+from kcoder import chatlog, daemon, identity, review, worktree as wt
+from kcoder.errors import RequestError
+out = {}
+m = daemon.Manager.__new__(daemon.Manager)
+live = types.SimpleNamespace(id="new")
+m.sessions = {"new": live}
+m.chats = {"old": {"id": "old", "name": "a-1", "archived": True, "handed_off_to": "new"},
+           "older": {"id": "older", "name": "a-0", "archived": True, "handed_off_to": "old"},
+           "arch": {"id": "arch", "name": "b", "archived": True},
+           "new": {"id": "new", "name": "a-2"}}
+m.resume = lambda sid: "resumed:" + sid
+out["follow"] = getattr(m.get("old"), "id", None)
+out["chain"] = getattr(m.get("older"), "id", None)
+out["open"] = m.get("old", False)
+out["plain"] = m.get("arch")
+out["live"] = getattr(m.get("new"), "id", None)
+out["names"] = [chatlog.name_title("kcoder-56", "kcoder-75"), chatlog.name_title("kcoder", "kcoder-75"),
+                chatlog.name_title("fix kcoder-56", "kcoder-75"), chatlog.name_title("", "kcoder-75"), chatlog.name_title("kcoder-5 6", "kcoder-75")]
+u = lambda t: {"role": "user", "content": t}
+hand = "[Handoff from an earlier session of this same task. Its summary of the work so far:]\n\n# Summary\n\nlong"
+out["t_fail"] = chatlog.auto_title([], "")
+out["t_hand"] = chatlog.auto_title([u(hand + "\n\n---\n\nContinue with this request:\n\nfix the login page\nplease")], "")
+out["t_carry"] = chatlog.auto_title([u(hand + "\n\n---\n\nContinue with this request:\n\nCarry on with the next steps from the summary.")], "")
+root = os.path.realpath(sys.argv[1]); os.makedirs(root)
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+g = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, env=env, capture_output=True, text=True)
+g("init", "-q", "-b", "main"); open(os.path.join(root, "a.txt"), "w").write("a\n"); g("add", "-A"); g("commit", "-q", "-m", "first")
+identity.require = lambda: None
+identity.git_env = lambda: dict(env)
+identity.with_trailer = lambda msg: msg
+review.approved_now = lambda *a, **k: True
+info = wt.create_worktree(root, "step-one")
+open(os.path.join(info["path"], "b.txt"), "w").write("b\n")
+eng = types.SimpleNamespace(cwd=info["path"], scope=info["path"], busy=True)
+sess = types.SimpleNamespace(meta={"worktree": info, "cwd": info["path"], "needs_review": True}, engine=eng, dir=root, save_meta=lambda: None)
+man = types.SimpleNamespace(_record=lambda *a, **k: None, broadcast_sessions=lambda: None)
+try:
+    wt.handle_request(man, sess, "merge", {"finish": True}); out["busy"] = False
+except RequestError:
+    out["busy"] = os.path.isdir(info["path"])
+eng.busy = False
+r = wt.handle_request(man, sess, "merge", {"finish": True})
+out["merged"] = bool(r.get("ok") and r.get("finished"))
+out["file"] = os.path.isfile(os.path.join(root, "b.txt"))
+out["branch_gone"] = not g("rev-parse", "--verify", "--quiet", "refs/heads/" + info["branch"]).stdout.strip()
+out["wt_gone"] = not os.path.exists(info["path"]) and "worktree" not in sess.meta
+out["cwd_root"] = eng.cwd == root and sess.meta["cwd"] == root and eng.scope is None
+print(json.dumps(out))
+'''
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="kcoder-smoke-")
     data = os.path.join(tmp, "data")
@@ -1033,6 +1086,23 @@ def main() -> int:
         check("a cleanup takes only old, archived, unpinned chats; a long log is cut to its newest part while still being appended to",
               hv.get("old") == ["a"] and hv.get("cut") is True and hv.get("again") is False and hv.get("tail") is True and 900_000 < hv.get("size", 0) < 1_200_000,
               (hk.stdout + hk.stderr)[-400:])
+        # sessions that overlap: a handed-off chat answers through its successor, titles are never a session name,
+        # and a merge can end a step by deleting its branch and worktree
+        ov = subprocess.run([sys.executable, "-c", OVERLAP_CHECK, os.path.join(tmp, "overlap-repo")],
+                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        try:
+            ovv = json.loads(ov.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            ovv = {}
+        check("a request for a handed-off chat goes to the session its work continues in; opening the chat itself still opens it",
+              ovv.get("follow") == "new" and ovv.get("chain") == "new" and ovv.get("open") == "resumed:old" and ovv.get("plain") == "resumed:arch"
+              and ovv.get("live") == "new", (ov.stdout + ov.stderr)[-400:])
+        check("a title is never just a session name, and a handoff's first message is titled by the request it carried",
+              ovv.get("names") == [True, True, False, False, False] and ovv.get("t_fail") == "" and ovv.get("t_hand") == "fix the login page"
+              and ovv.get("t_carry") == "", (ov.stdout + ov.stderr)[-400:])
+        check("merge with finish puts the work in the project and deletes the branch and its worktree",
+              ovv.get("merged") is True and ovv.get("file") is True and ovv.get("branch_gone") is True and ovv.get("wt_gone") is True
+              and ovv.get("cwd_root") is True and ovv.get("busy") is True, (ov.stdout + ov.stderr)[-400:])
         # a phone's frames are tied to their connection and numbered, so the relay cannot send one twice;
         # an added account's MCP servers follow the default account's
         pr = subprocess.run([sys.executable, "-c", "import asyncio, base64, json, os, secrets, sys\n"

@@ -55,10 +55,24 @@ def assistant_text(msg: dict) -> str:
 KCODER_MESSAGE_PREFIXES = ("Background job ", "Your push ", "Your commit ", "Your connector request ")
 
 
+HANDOFF_PREFIX = "[Handoff from an earlier session"
+HANDOFF_ASK = "\n\n---\n\nContinue with this request:\n\n"
+
+
+def name_title(title, name) -> bool:
+    """True for a title that is only a session name of this folder ("kcoder-56"): it names nothing."""
+    base = re.sub(r"-\d+$", "", name or "")
+    return bool(title and base) and re.fullmatch(re.escape(base) + r"(-\d+)?", title) is not None
+
+
 def auto_title(messages: list, fallback: str = "") -> str:
     for m in messages:
         if is_user_turn(m):
             text = user_text(m).strip()
+            if text.startswith(HANDOFF_PREFIX):      # a handoff's first message: the request it carried names the session, the summary does not
+                text = text.rpartition(HANDOFF_ASK)[2].strip() if HANDOFF_ASK in text else ""
+                if text.startswith("Carry on with the next steps"):
+                    continue
             if not text or text.startswith(KCODER_MESSAGE_PREFIXES):
                 continue        # messages kcoder sends itself (job results, approvals) do not name a session
             first = text.splitlines()[0].strip()

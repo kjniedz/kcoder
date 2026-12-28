@@ -1525,7 +1525,7 @@ async function handleAction(el, sid) {
       case 'trust': await request('set', { sid, trust: el.value }); break;
       case 'git': await gitStatus(sid, true); break;
       case 'pull': { try { const r = await request('pull', { sid }); toast(r.message || 'pulled', 'ok'); gitStatus(sid, false).catch(() => {}); } catch (e) { toast('pull: ' + e.message, 'err'); } break; }
-      case 'merge': if (await confirmDialog(`Merge branch ${s.worktree.branch} into ${s.project.name}?`, 'Uncommitted changes in the worktree are committed first.')) { const r = await request('merge', { sid }); toast(r.message || 'merged', r.ok === false ? 'err' : 'ok'); } break;
+      case 'merge': { const m = await mergeDialog(s); if (m) { const r = await request('merge', { sid, finish: m.finish }); toast(r.message || 'merged', r.ok === false ? 'err' : 'ok'); if (r.finished && state.dialog === 'changes') closeDialog(); } break; }
       case 'pr': { toast('opening a draft PR… (commit, review check, push, description)'); const r = await request('pr', { sid }); if (r.url) { toast((r.pr && r.pr.draft ? 'draft PR opened: ' : 'PR opened: ') + r.url, 'ok'); openExternal(r.url); } else toast(r.message || 'PR created', 'ok'); break; }
       case 'discard': if (await confirmDialog(`Discard all work in ${s.worktree.branch}?`, 'The worktree and branch are deleted. This cannot be undone.')) { await request('discard', { sid }); toast('discarded', 'warn'); } break;
       case 'open-chat': assignPane(state.layout.focus, sid); setView('chat'); break;
@@ -1692,12 +1692,25 @@ function renderSidebar() {
 }
 function showArchived() { return localStorage.getItem('kcoder.showArchived') === 'on'; }
 $('#btn-archived').addEventListener('click', () => { localStorage.setItem('kcoder.showArchived', showArchived() ? 'off' : 'on'); renderSidebar(); });
+// the live session a handed-off session's work went on in: the two are one task, and the earlier part steps back
+const contIn = (s) => (s && s.handed_off_to && s.handed_off_to !== s.id && state.sessions.get(s.handed_off_to)) || null;
+// the other live sessions writing straight into the same git folder, none with a worktree of its own: their edits can mix
+function folderMates(s) {
+  if (!s || s.worktree || s.trust === 'read' || !(s.project || {}).git || !state.sessions.has(s.id) || contIn(s)) return [];
+  return Array.from(state.sessions.values()).filter((o) => o.id !== s.id && !o.worktree && o.trust !== 'read' && o.cwd === s.cwd && !contIn(o));
+}
+// a nod, not a warning: a small mark whose tooltip names who else is in the folder
+function matesNod(s) {
+  const m = folderMates(s); if (!m.length) return '';
+  const names = m.slice(0, 3).map((o) => o.name).join(', ') + (m.length > 3 ? ' and ' + (m.length - 3) + ' more' : '');
+  return `<span class="mates" title="${esc(names)} ${m.length === 1 ? 'works' : 'work'} in this folder too, and none of them has a worktree of its own: their edits and commits can mix">⧉</span>`;
+}
 function chatItemHtml(c) {
-  const live = state.sessions.get(c.id);
+  const live = state.sessions.get(c.id); const cont = contIn(live);
   const st = c.archived ? 'archived' : (live ? (live.status === 'idle' && jobsRunning(live) ? 'job' : live.status) : c.status);
   const label = st === 'working' ? 'running' : st === 'waiting' ? (live && live.pending_approval ? 'needs approval' : 'needs you') : st === 'error' ? 'error' : live && live.archive_when_done ? 'archives when done' : st === 'job' ? 'in the background' : st === 'idle' && live ? 'idle' : '';
   const inPane = state.layout.panes.indexOf(c.id);
-  return `<div class="chat-item${c.archived ? ' archived' : ''}${c.id === state.sid ? ' current' : ''}${inPane >= 0 ? ' in-pane' : ''}" data-sid="${c.id}" draggable="true" title="${esc(c.name)} · ${esc(c.model || '')} · drag onto a pane"><span class="dot ${st}"></span><span class="title">${c.pinned ? '<span class="pin">📌 </span>' : ''}${esc(c.title || c.name)}</span>${st === 'working' ? `<span class="badge working">${statusLineHtml(c.id, true)}</span>` : st === 'error' ? `<button class="badge error" data-err="${c.id}" title="what happened, send again, copy a report">error · details</button>` : label ? `<span class="badge ${st}">${label}</span>` : ''}${inPane >= 0 ? `<span class="pane-no" title="open in pane ${inPane + 1}">${inPane + 1}</span>` : ''}<span class="age">${age(c.last_activity)}</span>${c.archived ? '' : `<button class="arch" data-archive="${c.id}" title="archive this chat (undo on the toast; it stays searchable and comes back from show archived)">✕</button>`}</div>`;
+  return `<div class="chat-item${c.archived ? ' archived' : ''}${cont ? ' cont' : ''}${c.id === state.sid ? ' current' : ''}${inPane >= 0 ? ' in-pane' : ''}" data-sid="${c.id}" draggable="true" title="${esc(c.name)} · ${esc(c.model || '')} · drag onto a pane"><span class="dot ${st}"></span><span class="title">${c.pinned ? '<span class="pin">📌 </span>' : ''}${esc(c.title || c.name)}</span>${matesNod(live)}${cont ? `<span class="badge cont" title="This session filled its context and handed the work to ${esc(cont.name)}. It can be archived.">→ ${esc(cont.name)}</span>` : st === 'working' ? `<span class="badge working">${statusLineHtml(c.id, true)}</span>` : st === 'error' ? `<button class="badge error" data-err="${c.id}" title="what happened, send again, copy a report">error · details</button>` : label ? `<span class="badge ${st}">${label}</span>` : ''}${inPane >= 0 ? `<span class="pane-no" title="open in pane ${inPane + 1}">${inPane + 1}</span>` : ''}<span class="age">${age(c.last_activity)}</span>${c.archived ? '' : `<button class="arch" data-archive="${c.id}" title="archive this chat (undo on the toast; it stays searchable and comes back from show archived)">✕</button>`}</div>`;
 }
 // one click archives a chat; the toast offers undo, which resumes it without opening it anywhere
 async function archiveChat(sid) {
@@ -2482,6 +2495,15 @@ function promptDialog(title, help, value = '', multiline = false) {
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (!multiline || e.metaKey || e.ctrlKey)) { e.preventDefault(); done(inp.value.trim()); } if (e.key === 'Escape') done(null); });
   });
 }
+// merge a session's branch into the project; the tick also deletes the branch and its worktree, which is how a step ends
+function mergeDialog(s) {
+  return new Promise((resolve) => {
+    const d = openDialog(`<h2>${esc(`Merge branch ${s.worktree.branch} into ${s.project.name}?`)}</h2><div class="body"><div class="help">Uncommitted changes in the worktree are committed first. The project folder itself must have no uncommitted changes.</div>
+      <label class="check"><input type="checkbox" id="mg-finish" ${s.step ? 'checked' : ''}> then delete the branch and its worktree (the session carries on in the project folder)</label></div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">merge</button></div>`, 'confirm', true);
+    state._dialogReject = resolve;
+    d.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (!b) return; const finish = $('#mg-finish', d).checked; state._dialogReject = null; closeDialog(); resolve(b.dataset.x === 'ok' ? { finish } : null); });
+  });
+}
 function confirmDialog(title, help) {
   return new Promise((resolve) => {
     const d = openDialog(`<h2>${esc(title)}</h2><div class="body"><div class="help">${esc(help || '')}</div></div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">confirm</button></div>`, 'confirm', true);
@@ -2607,7 +2629,7 @@ function renderTodayView() {
     const offer = shown.filter((b) => (b.folders || []).length && !(state.biz.routines || []).some((s) => s.business === b.id && s.preset === 'issues'))
       .map((b) => `<div class="trow offer"><span class="what">Draft replies to new GitHub issues${shown.length > 1 ? ' for ' + esc(b.name) : ''}. Nothing is posted until you approve it.</span><button data-td-issues="${b.id}">add</button></div>`).join('');
     const facts = state.bizFacts || {};
-    const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p).length;
+    const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p && !contIn(s)).length;
     const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
       const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? (f.files ? `<b>${f.files}${f.files >= 2000 ? '+' : ''}</b> file${f.files === 1 ? '' : 's'}${f.recent && f.recent[0] ? ` · <span class="dim" title="${esc(f.recent.map((x) => x.name).join('\n'))}">last changed ${esc(f.recent[0].name)}, ${age(f.recent[0].ts)} ago</span>` : ''}` : 'no files yet') : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
       return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span>${deployNod(f && f.deploy)}<span class="what">${f && f.deploy && f.deploy.state === 'failed' ? '<span class="warn">deploy failed</span> · ' : ''}${line}</span>${n ? `<button class="link" data-td-live="${esc(p)}" title="Show these sessions">${n} session${n === 1 ? '' : 's'}</button>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no folders: add some with edit</div>';
@@ -2617,11 +2639,11 @@ function renderTodayView() {
     const stepsCard = NP && NP.steps.length ? `<div class="card steps-card"><h3>next steps <span class="dim">${esc(newest.name)}${!sel && list.length > 1 ? ' · ' + esc(bname(newest.business)) : ''} · ${esc(dayTime(newest.ts))}</span><span class="spacer"></span><button data-td-copy="${newest.id}" title="Copy only these steps, numbered, without the rest of the report">copy steps</button><button data-td-report="${newest.id}">read</button></h3>${stepsHtml(NP.steps, nb, newest.id)}</div>` : '';
     // the project's sessions, each with where it stands: what was started from this page is followed from this page
     const rankS = { needs: 0, failed: 1, working: 2, review: 3, paused: 4, idle: 5, done: 6 };
-    const mine = Array.from(state.sessions.values()).filter((s) => !s.archived && folders.has((s.project || {}).path)).map((s) => ({ s, st: sessState(s) })).sort((a, b) => rankS[a.st[0]] - rankS[b.st[0]] || (b.s.last_activity || 0) - (a.s.last_activity || 0));
+    const mine = Array.from(state.sessions.values()).filter((s) => !s.archived && !contIn(s) && (folders.has((s.project || {}).path) || (s.business && shown.some((b) => b.id === s.business)))).map((s) => ({ s, st: sessState(s) })).sort((a, b) => rankS[a.st[0]] - rankS[b.st[0]] || (b.s.last_activity || 0) - (a.s.last_activity || 0));
     const fresh = Date.now() / 1000 - 12 * 3600; const firstFolder = Array.from(folders)[0] || '';
     const all = mine.length;
     mine.splice(0, mine.length, ...mine.filter(({ s, st }) => s.step || (s.last_activity || 0) > fresh || !/^(idle|done|paused)$/.test(st[0])).slice(0, 8));
-    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
+    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}${matesNod(s)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
     html += `<div class="today-biz">${heads}</div>${stepsCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
@@ -2960,7 +2982,8 @@ async function openNewSession(pre = {}) {
   const tpls = (cfg.templates || []).slice().sort((a, b) => a.name.localeCompare(b.name));
   // the dialog asks for the two things every session needs, where and what; the rest sits folded under "more options".
   // The worktree choice is remembered from the last session started here, and starts as the config says.
-  const wtLast = localStorage.getItem('kcoder.ns.wt'); const wtOn = wtLast ? wtLast === '1' : cfg.worktrees !== false;
+  // A session started from a step always starts in its own worktree: steps are what run side by side.
+  const wtLast = localStorage.getItem('kcoder.ns.wt'); const wtOn = pre.step ? true : wtLast ? wtLast === '1' : cfg.worktrees !== false;
   const moreOpen = !!pre.template || !def || !def.configured;
   const d = openDialog(`<h2>new session</h2><div class="body">
     <label>repo / folder <span class="help" style="text-transform:none;letter-spacing:0">a folder, owner/name or a GitHub link; blank works in your home folder</span>
@@ -2976,7 +2999,7 @@ async function openNewSession(pre = {}) {
       </div>
       <label>session name<input id="ns-name" placeholder="defaults to the folder name"></label>
       <label>follow-up tasks, one per line<textarea id="ns-queue" placeholder="run the tests&#10;open a PR"></textarea></label>
-      <label class="check"><input type="checkbox" id="ns-wt" ${wtOn ? 'checked' : ''}> separate git worktree and branch (your choice is remembered)</label>
+      <label class="check"><input type="checkbox" id="ns-wt" ${wtOn ? 'checked' : ''}> separate git worktree and branch ${pre.step ? '(on for a step, so it cannot mix with other sessions; merge it when it is done)' : '(your choice is remembered)'}</label>
       <div class="help" style="text-transform:none;letter-spacing:0">Provider not set up yet? <a href="#" id="ns-setup">Connect your AI</a></div>
     </details>
   </div><div class="foot"><span class="help" id="ns-status"></span><span class="spacer" style="flex:1"></span><button data-x="cancel">cancel</button><button class="primary" data-x="ok">start</button></div>`, 'new');
@@ -3009,7 +3032,7 @@ async function openNewSession(pre = {}) {
     const spec = cwdIn.value.trim();
     const fields = { cwd: spec, provider: provSel.value, trust: $('#ns-trust', d).value, name: $('#ns-name', d).value.trim() || undefined, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked, step: pre.step || undefined };
     if (/^(https?:\/\/github\.com\/|git@github\.com:)?[\w.-]+\/[\w.-]+\/?$/.test(spec) && !spec.startsWith('/') && !spec.startsWith('~') && !spec.startsWith('.')) status.textContent = 'cloning ' + spec + '…';
-    $('[data-x="ok"]', d).disabled = true; localStorage.setItem('kcoder.ns.wt', fields.worktree ? '1' : '0');
+    $('[data-x="ok"]', d).disabled = true; if (!pre.step) localStorage.setItem('kcoder.ns.wt', fields.worktree ? '1' : '0');
     try { const r = await request('create', fields); closeDialog(); state.repoCache = null; state.sid = r.session.id; localStorage.setItem('kcoder.sid', r.session.id); loadEvents(r.session.id, -1); if (state.view === 'wall') focusPane(r.session.id); else if (state.view === 'chat') assignPane(pre.pane != null ? pre.pane : state.layout.focus, r.session.id); toast('started ' + r.session.name + ' in ' + shortHome(r.session.cwd), 'ok'); }
     catch (e) { toast(e.message, 'err'); status.textContent = e.message; $('[data-x="ok"]', d).disabled = false; }
   };
@@ -3901,7 +3924,7 @@ async function changesDialog(sid) {
       else if (a === 'approve') { try { data = await request('review', { sid, action: 'approve', base: data && data.base }); toast('changes approved', 'ok'); render(); } catch (err) { toast(err.message, 'err'); } }
       else if (a === 'allow') { const v = await promptDialog('Secret-scan allowlist entry', 'From the block message: secret:<fingerprint>, path:<glob> or kind:<kind>. Saved to .kcoder/allowlist in the worktree.'); if (v) { try { await request('secrets_allow', { sid, entry: v.trim() }); toast('allowlisted ' + v.trim(), 'ok'); } catch (err) { toast(err.message, 'err'); } } }
       else if (a === 'pr') { await handleAction({ dataset: { act: 'pr' } }, sid); load(); }
-      else if (a === 'merge') { await handleAction({ dataset: { act: 'merge' } }, sid); load(); }
+      else if (a === 'merge') { await handleAction({ dataset: { act: 'merge' } }, sid); if (state.dialog === 'changes') load(); }
       return;
     }
     const f = e.target.closest('[data-f]'); if (f) { const i = data.hunks.findIndex((h) => h.path === f.dataset.f); const el = $('#hunk-' + i, d); if (el) el.scrollIntoView({ block: 'start' }); return; }
