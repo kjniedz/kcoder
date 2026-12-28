@@ -1119,10 +1119,19 @@ def main() -> int:
                       and provs["codex"].get("logged_in") is True and provs["opencode"].get("logged_in") is None and "npm install" in provs["codex"].get("install", ""),
                       json.dumps({k: {f: provs.get(k, {}).get(f) for f in ("kind", "installed", "configured", "logged_in")} for k in ("codex", "antigravity", "opencode")}))
                 cx = req("create", cwd=wtwork, provider="codex", name="on-codex", trust="write").get("session") or {}
+                for _ in range(60):      # the worktree's setup writes files: let it finish, or the tree a check ran on changes under it
+                    if ((wsess(cx.get("id")).get("wtenv") or {}).get("state") or "none") in ("none", "done", "failed"):
+                        break
+                    time.sleep(0.5)
                 ev1 = aturn(cx.get("id"), "add a file")
                 ev2 = aturn(cx.get("id"), "- and go on")
                 runs = [x for x in alog() if x["bin"] == "codex"]
                 cxs = wsess(cx.get("id"))
+                for _ in range(20):      # the end-of-turn record is written on a worker thread
+                    if (cxs.get("proven") or {}).get("state") == "checked":
+                        break
+                    time.sleep(0.5)
+                    cxs = wsess(cx.get("id"))
                 cwt = (cx.get("worktree") or {}).get("path") or ""
                 a1, a2 = (runs + [{}, {}])[:2]
                 check("a session runs on Codex: its trust is the sandbox, its commands and edits show in the chat, its conversation is resumed, it costs nothing here",
