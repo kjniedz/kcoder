@@ -390,14 +390,19 @@ function fitPhoneHeader() { const h = $('#header'); if (h) document.documentElem
 if (window.ResizeObserver) new ResizeObserver(fitPhoneHeader).observe($('#header'));
 PHONE_MQ.addEventListener('change', () => setTimeout(fitPhoneHeader, 0));
 fitPhoneHeader();
-// on a phone the page itself must stay at the top: the keyboard can leave it scrolled, with everything shifted up
+// on a phone the page itself must stay at the top, keyboard up or not. With the keyboard up the page is made as tall as
+// what is left above it (--vvh), so the box being typed in sits right over the keyboard and iOS has no reason to slide the
+// page: sliding it took the pinned header off the screen, and putting it back hid the box behind the keyboard
 function pageToTop() {
-  if (!isPhone()) return;
+  if (!isPhone()) { document.documentElement.style.removeProperty('--vvh'); return; }
   const vv = window.visualViewport, kb = vv && window.innerHeight - vv.height > 120;
-  const el = document.scrollingElement || document.documentElement;
-  if (!kb && (window.scrollY || el.scrollTop || document.body.scrollTop)) { window.scrollTo(0, 0); el.scrollTop = 0; document.body.scrollTop = 0; }
+  const root = document.documentElement, want = kb ? Math.round(vv.height) + 'px' : '';
+  if (root.style.getPropertyValue('--vvh') !== want) { if (want) root.style.setProperty('--vvh', want); else root.style.removeProperty('--vvh'); root.toggleAttribute('data-kb', !!kb); }
+  const el = document.scrollingElement || root;
+  if (window.scrollY || el.scrollTop || document.body.scrollTop || (vv && vv.offsetTop)) { window.scrollTo(0, 0); el.scrollTop = 0; document.body.scrollTop = 0; }
 }
-if (window.visualViewport) { window.visualViewport.addEventListener('resize', () => setTimeout(pageToTop, 60)); window.visualViewport.addEventListener('scroll', () => setTimeout(pageToTop, 60)); }
+if (window.visualViewport) { for (const ev of ['resize', 'scroll']) window.visualViewport.addEventListener(ev, () => { pageToTop(); setTimeout(pageToTop, 60); setTimeout(pageToTop, 320); }); }
+document.addEventListener('focusin', () => { setTimeout(pageToTop, 60); setTimeout(pageToTop, 400); });
 document.addEventListener('focusout', () => setTimeout(pageToTop, 250));
 window.addEventListener('focus', tellFocus); window.addEventListener('blur', tellFocus);
 document.addEventListener('visibilitychange', tellFocus);

@@ -1122,7 +1122,7 @@ html[data-style="montserrat"] .dialog .body { line-height: 1.5; }
 .pane-title .archive:hover { color: var(--red); background: var(--bg-2); }
 html[data-phone] .pane-title .archive { display: none; }
 html[data-phone] { height: 100%; }
-html[data-phone] body { height: 100dvh; font-size: 13.5px; }
+html[data-phone] body { height: var(--vvh, 100dvh); font-size: 13.5px; }
 html[data-phone] #header { gap: 6px; padding: 4px 8px; padding-top: calc(4px + env(safe-area-inset-top)); min-height: 44px; }
 html[data-phone] .brand { padding: 0; } html[data-phone] .wordmark { font-size: 13px; }
 html[data-phone] .tools { gap: 4px; } html[data-phone] #btn-new { white-space: nowrap; }
@@ -1143,6 +1143,9 @@ html[data-phone] #header { position: fixed; top: 0; left: 0; right: 0; z-index: 
 html[data-phone] body { padding-top: var(--hdr-h, calc(79px + env(safe-area-inset-top))); }
 /* the page itself never scrolls on a phone (the keyboard could leave it scrolled, with the content shifted up) */
 html[data-phone], html[data-phone] body { overflow: hidden; overscroll-behavior: none; }
+/* keyboard up (data-kb, set with --vvh by pageToTop in app.js): the bottom edge is the keyboard, not the home bar */
+html[data-phone][data-kb] .composer { padding-bottom: 8px; }
+html[data-phone][data-kb] .composer-slot, html[data-phone][data-kb] .statusbar { padding-bottom: 0; }
 html[data-phone] .tools { flex-shrink: 0; }
 html[data-phone] .tools button { padding: 4px 7px; font-size: 12px; }
 html[data-phone] .sessions-bar { padding: 3px 8px; }

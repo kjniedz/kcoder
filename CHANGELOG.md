@@ -14,6 +14,8 @@ is in `git log`.
 - **The phone header has two rows.** The kcoder logo, search and new on top; the tabs below, across the whole
   width with their whole names. The header is pinned, which stops an iPhone Home Screen app drawing the top
   of the page blurred.
+- **Typing on the phone keeps the page still.** With the keyboard up the page fits the space above it: the
+  header stays, and the box you type in sits right over the keyboard instead of jumping or hiding behind it.
 
 ## 1.0.0 (2026-12-28)
 
