@@ -88,8 +88,12 @@ def preset_of(sched: dict) -> dict | None:
 
 def _tool(args: list, cwd: str, timeout: float = 90) -> tuple:
     """(exit code or None when the tool is missing or too slow, stdout)."""
+    import shutil
+    exe = shutil.which(args[0])      # the full path: on Windows npm is npm.cmd, which a bare name does not start
+    if not exe:
+        return None, ""
     try:
-        out = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        out = subprocess.run([exe, *args[1:]], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return None, ""
     return out.returncode, out.stdout or ""
