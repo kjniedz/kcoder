@@ -385,8 +385,12 @@ function tellFocus() {
   state._focusTold = on; state._focusWs = ws;
   request('focus', { on }).catch(() => {});
 }
-// on a phone the page itself must stay at the top: the keyboard can leave it scrolled, which slides the
-// header under the status bar (cut off, and drawn blurred by iOS)
+// the phone header is pinned (see app.css: that is what stops iOS blurring it), so the page is told its height
+function fitPhoneHeader() { const h = $('#header'); if (h) document.documentElement.style.setProperty('--hdr-h', h.offsetHeight + 'px'); }
+if (window.ResizeObserver) new ResizeObserver(fitPhoneHeader).observe($('#header'));
+PHONE_MQ.addEventListener('change', () => setTimeout(fitPhoneHeader, 0));
+fitPhoneHeader();
+// on a phone the page itself must stay at the top: the keyboard can leave it scrolled, with everything shifted up
 function pageToTop() {
   if (!isPhone()) return;
   const vv = window.visualViewport, kb = vv && window.innerHeight - vv.height > 120;

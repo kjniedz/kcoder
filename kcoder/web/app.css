@@ -1136,7 +1136,12 @@ html[data-phone] #header { flex-wrap: wrap; row-gap: 5px; padding-bottom: 5px; }
 html[data-phone] .wordmark { font-size: 15px; }
 html[data-phone] .views { order: 9; flex: 1 0 100%; min-width: 0; overflow: hidden; }
 html[data-phone] .views button { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; padding: 5px 4px; font-size: clamp(11px, 3.2vw, 12.5px); white-space: nowrap; }
-/* the page itself never scrolls on a phone: a page left a little scrolled (after the keyboard) puts the header under the status bar, where iOS draws it blurred */
+/* the header is pinned (position: fixed) on a phone, and that is what keeps it sharp: an iPhone Home Screen app blurs the
+   top of the page unless what sits at the very top is a pinned, full-width box with a background, whose colour iOS then
+   uses instead of the blur. The body leaves room for it (--hdr-h, kept by fitPhoneHeader in app.js) */
+html[data-phone] #header { position: fixed; top: 0; left: 0; right: 0; z-index: 5; }
+html[data-phone] body { padding-top: var(--hdr-h, calc(79px + env(safe-area-inset-top))); }
+/* the page itself never scrolls on a phone (the keyboard could leave it scrolled, with the content shifted up) */
 html[data-phone], html[data-phone] body { overflow: hidden; overscroll-behavior: none; }
 html[data-phone] .tools { flex-shrink: 0; }
 html[data-phone] .tools button { padding: 4px 7px; font-size: 12px; }

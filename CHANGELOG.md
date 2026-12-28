@@ -12,8 +12,8 @@ is in `git log`.
 - **The brief reads for everyone and fits a phone.** It starts with what needs you, says what got done in
   plain words (what you asked, what it answered, changes saved) and covers the time since you last saw it.
 - **The phone header has two rows.** The kcoder logo, search and new on top; the tabs below, across the whole
-  width with their whole names. The tabs no longer scroll sideways, and the page can no longer be left
-  scrolled under the status bar after the keyboard closes.
+  width with their whole names. The header is pinned, which stops an iPhone Home Screen app drawing the top
+  of the page blurred.
 
 ## 1.0.0 (2026-12-28)
 
