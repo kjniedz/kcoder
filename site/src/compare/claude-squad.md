@@ -22,15 +22,16 @@ kcoder.
 | GitHub | Draft pull requests as your account; red checks sent back to the session | Commits and pushes the branch |
 | Phone | Yes, with approvals and push notifications | None mentioned |
 | Scheduled work | Routines and scheduled tasks | None mentioned |
-| Price and licence | Free; source on GitHub, no licence chosen yet | Free and open source under AGPL-3.0 |
+| Price and licence | Free and open source under Apache-2.0 | Free and open source under AGPL-3.0 |
 | Latest release | See the [changelog](/changelog) | v1.0.20, 20 August 2026 |
 
 ## Where Claude Squad is the better choice
 
 - You live in the terminal and already use tmux. Claude Squad adds parallel
   agents without leaving it.
-- You want an open source licence today. Claude Squad is AGPL-3.0; kcoder's
-  source is public but has no licence yet.
+- You want changes to stay open. Claude Squad's AGPL-3.0 licence requires
+  anyone who shares a changed version to publish it; kcoder's Apache-2.0
+  does not.
 - You mix agents. Claude Squad launches whichever terminal agent you name.
 - You want something small. It is one binary with no background service.
 

@@ -137,7 +137,7 @@ const FAQ = [
   ['How is kcoder different from using Claude Code directly?', 'kcoder runs Claude Code underneath and adds what you need to run several agents at once: a worktree and branch per session, a review of every change hunk by hunk, checkpoints to undo to, secret scanning, an approval step before a push, a background service that keeps sessions alive with the window closed, and a phone inbox with push notifications.'],
   ['Does kcoder work on Windows?', 'Yes. kcoder runs on Windows 10 and 11, on macOS and on Linux. One command installs it on each, and the installer sets up Git and Python if they are missing.'],
   ['Can I reach my Claude Code sessions from my phone, and is it private?', 'Yes. Pair a phone by scanning a QR code and every session is there, with approvals and push notifications. The QR code carries a 256-bit key that never reaches the relay, and every message between the phone and your computer is sealed with it, so the relay passes along bytes it cannot read. Your computer opens no port.'],
-  ['Is kcoder free, and where does my code go?', 'kcoder is free. It has no account, no analytics and no telemetry, and your code, chats and settings stay on your computer. A Claude session sends its conversation to Claude, exactly as Claude Code does. kcoder is an independent project and is not affiliated with Anthropic.'],
+  ['Is kcoder free, and where does my code go?', 'kcoder is free and open source under the Apache 2.0 licence. It has no account, no analytics and no telemetry, and your code, chats and settings stay on your computer. A Claude session sends its conversation to Claude, exactly as Claude Code does. kcoder is an independent project and is not affiliated with Anthropic.'],
   ['What do I need before installing?', 'A Mac, a Windows PC or a Linux machine, and a Claude subscription for the Claude sessions. The installer takes care of the rest, and the first run walks you through signing in to Claude and connecting GitHub.'],
 ];
 const faqHtml = FAQ.map(([q, a]) => `  <details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('\n');
@@ -249,7 +249,7 @@ const expires = new Date(Date.now() + 330 * 86400e3).toISOString().slice(0, 10) 
 write('.well-known/security.txt', `Contact: ${REPO}/security/advisories/new\nContact: mailto:${CONTACT}\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${SITE}/.well-known/security.txt\nPolicy: ${SITE}/security\n`);
 write('llms.txt', `# kcoder
 
-> kcoder is a free desktop, terminal and phone app for macOS, Windows and Linux that runs several Claude Code coding agents at once on the user's own computer, on their Claude subscription (never an API key), each in its own git worktree. It adds diff review per hunk, checkpoints, secret scanning, an approval step before pushes, scheduled tasks, a background service, and a phone inbox with push notifications through a relay that cannot read the messages.
+> kcoder is a free, open source (Apache-2.0) desktop, terminal and phone app for macOS, Windows and Linux that runs several Claude Code coding agents at once on the user's own computer, on their Claude subscription (never an API key), each in its own git worktree. It adds diff review per hunk, checkpoints, secret scanning, an approval step before pushes, scheduled tasks, a background service, and a phone inbox with push notifications through a relay that cannot read the messages.
 
 Install on macOS or Linux: \`curl -fsSL ${SITE}/install.sh | bash\`
 Install on Windows: \`irm ${SITE}/install.ps1 | iex\`

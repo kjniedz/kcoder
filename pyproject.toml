@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,6 +9,8 @@ description = "kcoder - a terminal coding agent developed by Kyle Niedzwiecki"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Kyle Niedzwiecki" }]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 dependencies = [
     "anthropic>=0.50.0",
     "openai>=1.60.0",

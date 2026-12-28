@@ -24,7 +24,7 @@ maker of kcoder.
 | Phone | A web page in the phone's browser, served from your computer through a relay that cannot read it | An iOS app; it works with cloud workspaces and can pair with a Mac |
 | Scheduled work | Routines and scheduled tasks that run on your computer | Routines that run in its cloud, on paid plans |
 | Price | Free | The local app is free; paid plans exist for the cloud |
-| Source | On GitHub; no licence chosen yet | No open source licence published |
+| Source | Open source under Apache-2.0, on GitHub | No open source licence published |
 
 Sources: [conductor.build](https://conductor.build),
 [installation](https://www.conductor.build/docs/installation),
@@ -45,6 +45,8 @@ Sources: [conductor.build](https://conductor.build),
 ## Where kcoder is the better choice
 
 - You are on Windows or Linux.
+- You want to read, change or build on the source. kcoder is open source
+  under Apache-2.0.
 - You want everything on your own computer. kcoder has no account and no
   cloud: code, chats and settings stay on your machine, and the phone relay
   only carries sealed messages.

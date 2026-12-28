@@ -30,14 +30,12 @@ Everything said about Vibe Kanban here comes from its
 | Pull requests | Draft pull requests as your account; red checks sent back to the session | Opens pull requests with generated descriptions |
 | Phone | A web page through kcoder's relay, sealed end to end, with push notifications | Remote access from another device, which now needs a server and relay you host yourself |
 | Scheduled work | Routines and scheduled tasks | None found in its README or getting-started pages |
-| Licence | Source on GitHub, no licence chosen yet | Open source under Apache-2.0 |
+| Licence | Open source under Apache-2.0 | Open source under Apache-2.0 |
 | Status | Active | Sunsetting; community maintained; latest release v0.1.48 on 5 December 2026 |
 
 ## Where Vibe Kanban is the better choice
 
 - You use many different agents. Vibe Kanban supports about ten.
-- You want an open source licence. Vibe Kanban is Apache-2.0; kcoder's
-  source is public but has no licence yet.
 - You like its extras: a preview browser with developer tools, a VS Code
   extension and its own MCP server.
 - You are able to host a server yourself for the team features.

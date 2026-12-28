@@ -194,3 +194,9 @@ it talks to, and when:
 | CoinGecko, Binance | only with the conditions accent on (bitcoin) | nothing about you |
 
 The conditions accent is off on a new install.
+
+## Licence
+
+kcoder is open source under the [Apache License 2.0](LICENSE). The pieces it
+bundles from other projects are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
