@@ -221,6 +221,8 @@ def compute(all_days_desc: list, facts: dict, metas: dict, commits: list, first_
     add("fresh_tracks", "Fresh Tracks", "hidden", "worked on New Year's Day", 1 if fresh else 0, 1, fresh, hidden=True, fmt="flag")
     xmas = day_matches(lambda x: x.month == 12 and x.day == 25)
     add("holiday_shred", "Holiday Shred", "hidden", "worked on December 25", 1 if xmas else 0, 1, xmas, hidden=True, fmt="flag")
+    val = day_matches(lambda x: x.month == 2 and x.day == 14)
+    add("valentine", "Sweetheart Run", "hidden", "worked on Valentine's Day, February 14", 1 if val else 0, 1, val, hidden=True, fmt="flag")
     powder, btc10, moon = observed.get("powder"), observed.get("btc10"), observed.get("moon")
     add("powder_morning", "Powder Morning", "hidden", "a powder day: 6 in or more of fresh snow at your place in 24 h while kcoder was open", 1 if powder else 0, 1, powder, hidden=True, fmt="flag")
     add("btc_ten", "Ten Percent Day", "hidden", "bitcoin moved 10% in a day, either way, while kcoder was open", 1 if btc10 else 0, 1, btc10, hidden=True, fmt="flag")

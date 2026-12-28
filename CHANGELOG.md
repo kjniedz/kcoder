@@ -12,6 +12,10 @@ is in `git log`.
   until you press start). **how it got this** is folded under each report.
 - Sessions and projects are linked: a project's name in the sessions sidebar opens its page, and a folder's
   session count on the page goes back to its sessions.
+- Reviewing changes on the phone: one column with the files on top, diff lines that wrap instead of running
+  off the screen, and accept, edit, reject and approve sized for a thumb.
+- A badge opens on a click or a tap and says what it is for and how far along you are. The secret badges show
+  how many are found, and there is a new one for Valentine's Day.
 - A step you started shows where it stands: **start** turns into working, needs you, to review, failed or
   done, and a click opens its session. The project page also lists the project's **sessions** with what each
   is doing now; ones that have been quiet for a while are folded away.

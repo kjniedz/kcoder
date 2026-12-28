@@ -113,7 +113,7 @@ agent time, sessions, streaks (Bluebird 7 days, Season Pass 30 days), habits
 (Dawn Patrol, Night Shift, Long Haul, Three-Man Rope Team, Hands Off, Clean
 Line, Diamond Hands, Gas Saver) and a few secret ones that appear once
 earned, three of them from the conditions the daemon watches (below): a
-powder day, a 10% bitcoin day and a session on a full-moon night. Every badge is backfilled from history with the day it was earned;
+powder day, a 10% bitcoin day and a session on a full-moon night. Click or tap a badge to open it. Every badge is backfilled from history with the day it was earned;
 "next up" shows the three closest to unlocking with progress bars; the
 Powder Day record (biggest token day) is earned again each time it is beaten.
 

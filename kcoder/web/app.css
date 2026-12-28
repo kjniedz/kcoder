@@ -1501,17 +1501,50 @@ html[data-phone] .settings .setting:has(.swatches) > span:first-child { flex: 1 
 .project.flash > .project-head { background: var(--accent-soft); transition: background .3s; }
 
 /* where a session stands, on the projects page: a started step and the sessions card */
-.st { flex: none; font-size: 10.5px; letter-spacing: .03em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--fg-dim); white-space: nowrap; }
-.st::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: 1px; }
-.st.working { color: var(--accent-text); }
-.st.working::before { animation: st-pulse 1.4s ease-in-out infinite; }
-.st.needs { color: var(--waiting); border-color: currentColor; }
-.st.failed { color: var(--err, #e06c75); border-color: currentColor; }
-.st.review { color: var(--fg); }
+.sst { flex: none; font-size: 10.5px; letter-spacing: .03em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--fg-dim); white-space: nowrap; }
+.sst::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: 1px; }
+.sst.working { color: var(--accent-text); }
+.sst.working::before { animation: st-pulse 1.4s ease-in-out infinite; }
+.sst.needs { color: var(--waiting); border-color: currentColor; }
+.sst.failed { color: var(--err, #e06c75); border-color: currentColor; }
+.sst.review { color: var(--fg); }
 @keyframes st-pulse { 50% { opacity: .25; } }
-@media (prefers-reduced-motion: reduce) { .st.working::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sst.working::before { animation: none; } }
 .work-card { margin-bottom: 14px; }
 .trow.work { cursor: pointer; }
-.trow.work .st { flex: 0 0 auto; min-width: 74px; text-align: left; }
+.trow.work .sst { flex: 0 0 auto; min-width: 74px; text-align: left; }
 .trow.work:hover .who { color: var(--accent-text); }
 .empty-row button.link { background: none; border: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+
+/* a badge opens on a click or a tap */
+[data-badge] { cursor: pointer; }
+.card.achievements .badge-t[data-badge] { cursor: pointer; }
+.card.achievements .badge-t[data-badge]:hover, .card.achievements .next[data-badge]:hover { border-color: var(--accent); }
+.blink[data-badge]:hover { color: var(--accent-text); }
+.dialog.badgedlg { width: min(420px, 92vw); }
+.badge-body .bd-desc { font-size: 13px; color: var(--fg); line-height: 1.5; }
+.badge-body .bd-earned { font-size: 12px; color: var(--accent-text); }
+.badge-body .abar { height: 7px; background: var(--bg-3); border: 1px solid var(--line-2); border-radius: 4px; overflow: hidden; }
+.badge-body .abar i { display: block; height: 100%; background: var(--accent); }
+.badge-body .bd-prog { display: flex; justify-content: space-between; font-size: 12px; }
+html[data-phone] .dialog.badgedlg { height: auto; width: 100vw; align-self: flex-end; border-radius: 14px 14px 0 0; padding-top: 0; }
+
+/* review changes on a phone: one column, the files on top, diff lines wrap, buttons a thumb can hit */
+html[data-phone] .chgdlg h2 { flex-wrap: wrap; row-gap: 4px; }
+html[data-phone] .chgdlg h2 #ch-status { order: 9; flex: 1 0 100%; font-size: 11px; }
+html[data-phone] .chgdlg h2 .spacer { flex: 1; }
+html[data-phone] .dialog .body.changes { display: block; max-height: none; padding: 0; }
+html[data-phone] .chgdlg .ch-files { border-right: none; border-bottom: 1px solid var(--line); max-height: 30vh; font-size: 12.5px; }
+html[data-phone] .chgdlg .ch-files .item { padding: 9px 12px; }
+html[data-phone] .chgdlg .ch-diff { overflow: visible; padding: 10px 10px 16px; }
+html[data-phone] .chgdlg .hunk { scroll-margin-top: 96px; }
+html[data-phone] .chgdlg .hunk-head { flex-wrap: wrap; white-space: normal; padding: 6px 8px; row-gap: 6px; }
+html[data-phone] .chgdlg .hunk-head code { flex: 1 0 100%; overflow-wrap: anywhere; font-size: 12px; }
+html[data-phone] .chgdlg .hunk-head .hdr { display: none; }
+html[data-phone] .chgdlg .hunk-head button { padding: 5px 14px; font-size: 12px; }
+html[data-phone] .chgdlg .hunk-body { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; font-size: 12px; padding: 6px 8px; }
+html[data-phone] .chgdlg .foot { position: sticky; bottom: 0; background: var(--bg-2); flex-wrap: wrap; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+html[data-phone] .chgdlg .foot .help { flex: 1 0 100%; white-space: normal; font-size: 11px; }
+html[data-phone] .chgdlg .foot .spacer { display: none; }
+html[data-phone] .chgdlg .foot button { flex: 1; padding: 9px 8px; white-space: nowrap; }
+html[data-phone] .dialog h2 { background: var(--bg-2); }

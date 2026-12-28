@@ -2508,6 +2508,21 @@ function keysHtml() {   // the short list under Settings
 }
 
 
+// one badge, opened by a click or a tap (a phone has no hover): what it is for, and how far along it is
+function badgeDialog(bid) {
+  const b = (state.badgesById || {})[bid]; if (!b) return;
+  const f = (v) => ({ tokens: fmtTokens, int: fmtCompact, usd: fmtUsd, dur: fmtDur, days: (x) => `${Math.round(x)} day${Math.round(x) === 1 ? '' : 's'}`, pct: fmtPct, ratio: (x) => `${Math.round(x * 100)}%`, flag: (x) => (x ? 'done' : 'not yet') }[b.fmt] || fmtCompact)(v);
+  const pct = Math.round((b.progress || 0) * 100);
+  const d = openDialog(`<h2>${b.earned ? '★' : '☆'} ${esc(b.name)}<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body badge-body">
+    <div class="bd-desc">${esc(b.desc)}</div>
+    ${b.earned ? `<div class="bd-earned">earned ${esc(fmtDate(b.earned))}${b.fmt !== 'flag' ? ` <span class="dim">· now at ${f(b.value)}</span>` : ''}</div>` : `<div class="abar"><i style="width:${pct}%"></i></div><div class="bd-prog"><span>${f(b.value)} of ${f(b.threshold)}</span><span class="dim">${pct}%</span></div>`}
+    ${b.hidden ? '<div class="help plain">A secret badge: it stays out of sight until it is earned.</div>' : ''}</div>`, 'badge');
+  d.classList.add('badgedlg');
+  d.addEventListener('click', (e) => { if (e.target.closest('[data-x]')) closeDialog(); });
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-badge]'); if (b && !state.dialog) badgeDialog(b.dataset.badge); });
+document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-badge]') && !state.dialog) { e.preventDefault(); badgeDialog(e.target.dataset.badge); } });
+
 // ---------------------------------------------------------------------
 // today: businesses, their routines and the reports those write (kcoder/business.py)
 // ---------------------------------------------------------------------
@@ -2606,7 +2621,7 @@ function renderTodayView() {
     const fresh = Date.now() / 1000 - 12 * 3600; const firstFolder = Array.from(folders)[0] || '';
     const all = mine.length;
     mine.splice(0, mine.length, ...mine.filter(({ s, st }) => s.step || (s.last_activity || 0) > fresh || !/^(idle|done|paused)$/.test(st[0])).slice(0, 8));
-    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="st ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
+    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
     html += `<div class="today-biz">${heads}</div>${stepsCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
@@ -2669,7 +2684,7 @@ async function copySteps(steps) { try { await navigator.clipboard.writeText(step
 function stepsHtml(steps, biz, rid) {
   const cwd = biz && (biz.folders || [])[0];
   const stepBtn = (i) => { const ss = stepSession(rid, i);
-    if (ss) { const [cls, label] = sessState(ss); const now = sessDoing(ss); return `<button class="st ${cls}" data-step-open="${esc(ss.id)}" title="${esc(ss.name)}${now ? ': ' + esc(now.slice(0, 200)) : ''}&#10;(click to open the session)">${label}</button>`; }
+    if (ss) { const [cls, label] = sessState(ss); const now = sessDoing(ss); return `<button class="sst ${cls}" data-step-open="${esc(ss.id)}" title="${esc(ss.name)}${now ? ': ' + esc(now.slice(0, 200)) : ''}&#10;(click to open the session)">${label}</button>`; }
     return cwd ? `<button data-step="${i}" data-rep="${esc(rid)}" title="Open a new session in ${esc(shortHome(cwd))} with this step as its first task. Nothing runs until you press start.">start</button>` : ''; };
   return steps.map((s, i) => `<div class="step"><span class="n">${i + 1}</span><span class="do">${esc(s.do)}${s.why ? ` <span class="why">${esc(s.why)}</span>` : ''}</span>${stepBtn(i)}</div>`).join('');
 }
@@ -3864,7 +3879,7 @@ async function changesDialog(sid) {
   const d = openDialog(`<h2>changes · ${esc(s.name || sid)}<span class="help" id="ch-status"></span><span class="spacer"></span><button data-x="allow" title="add a secret-scan allowlist entry for a false positive">allowlist…</button><button data-x="refresh">refresh</button><button data-x="close">✕</button></h2>
     ${sessionShots(sid).length ? `<div class="ch-shots"><span class="help">what Claude saw in the browser</span>${shotStripHtml(sid, 8)}</div>` : ''}<div class="body changes"><div class="ch-files"></div><div class="ch-diff"><div class="empty-row">loading…</div></div></div>
     <div class="foot"><span class="help" id="ch-policy"></span><span class="spacer" style="flex:1"></span>${s.worktree ? '<button data-x="pr">open draft PR</button><button data-x="merge">merge</button>' : ''}<button class="primary" data-x="approve">approve</button></div>`, 'changes');
-  d.classList.add('wide');
+  d.classList.add('wide', 'chgdlg');
   const accepted = new Set(); let data = null;
   const key = (h) => h.path + '|' + h.header;
   const render = () => {
@@ -5163,7 +5178,7 @@ async function renderStatsView(force) {
     <div class="fun-verbs"><div class="lbl">most-shown verbs this month <span class="dim">· counted in this browser</span></div>${topV.length ? chips(topV) : '<div class="dim">none counted yet: they show in the status line while a session works</div>'}</div>
     ${lh.length ? `<div class="fun-verbs"><div class="lbl">long hauls <span class="dim">· verbs past ten minutes</span></div>${chips(lh, 'lh')}</div>` : ''}
     ${rec(`${P} is`, S.fun ? esc(S.fun) : null)}
-    ${rec('secret badges', secret.length ? secret.map((b) => `<span title="${esc(b.desc)}">${esc(b.name)}</span>`).join(' · ') : '<span class="dim">none found yet</span>')}
+    ${rec('secret badges', secret.length ? secret.map((b) => `<span class="blink" data-badge="${esc(b.id)}" role="button" tabindex="0" title="${esc(b.desc)}">${esc(b.name)}</span>`).join(' · ') : '<span class="dim">none found yet</span>')}
     ${!funOn() ? '' : rec('token mine', `${fmtFull(mg.bank)} tokens banked · ${fmtMine(Math.round(mineRate(mg) * 10) / 10)}/s${mg.starsEver ? ` · ${fmtInt(mg.stars)} star${mg.stars === 1 ? '' : 's'}${mg.spent ? ` (${fmtInt(mg.starsEver)} earned)` : ''}` : ''}${mg.shares ? ` · ${fmtInt(mg.shares)} share${mg.shares === 1 ? '' : 's'} at ${fmtPx(mg.px)}` : ''}${mineRankLine(mg) ? ` · rank: ${esc(mineRankLine(mg))}` : ''} <span class="dim">· <button class="link" data-go-fun>open the fun tab</button></span>`)}
     ${funOn() && (arc.t2048 || {}).played ? gameRow('2048', '2048', `best ${fmtInt(arc.t2048.best)} · best tile ${fmtInt(arc.t2048.bestTile)} · ${fmtInt(arc.t2048.played)} game${arc.t2048.played === 1 ? '' : 's'} · ${fmtInt(arc.t2048.wins)} win${arc.t2048.wins === 1 ? '' : 's'}${arc.t2048.stars ? ` · ${fmtInt(arc.t2048.stars)} stars to the mine` : ''}`) : ''}
     ${funOn() && (arc.mahjong || {}).played ? gameRow('mahjong', 'mahjong', `${fmtInt(arc.mahjong.played)} deal${arc.mahjong.played === 1 ? '' : 's'} · ${fmtInt(arc.mahjong.wins)} win${arc.mahjong.wins === 1 ? '' : 's'}${Object.keys(arc.mahjong.bestTime || {}).length ? ` · best ${fmtDur(Math.min(...Object.values(arc.mahjong.bestTime)))}` : ''}${arc.mahjong.stars ? ` · ${fmtInt(arc.mahjong.stars)} stars to the mine` : ''}`) : ''}
@@ -5173,10 +5188,13 @@ async function renderStatsView(force) {
   const fmtBadge = (b, v) => ({ tokens: fmtTokens, int: fmtCompact, usd: fmtUsd, dur: fmtDur, days: (x) => `${Math.round(x)} day${Math.round(x) === 1 ? '' : 's'}`, pct: fmtPct, ratio: (x) => `${Math.round(x * 100)}%`, flag: (x) => (x ? 'done' : 'not yet') }[b.fmt] || fmtCompact)(v);
   const byId = Object.fromEntries(A.badges.map((b) => [b.id, b]));
   const bar = (b) => `<div class="abar"><i style="width:${Math.round(b.progress * 100)}%"></i></div>`;
-  const nextUp = A.next_up.map((id) => byId[id]).filter(Boolean).map((b) => `<div class="next"><div class="nh"><b>${esc(b.name)}</b><span class="dim" title="${esc(b.desc)}">${esc(b.desc)}</span></div>${bar(b)}<div class="nv"><span>${fmtBadge(b, b.value)} of ${fmtBadge(b, b.threshold)}</span><span class="dim">${Math.round(b.progress * 100)}%</span></div></div>`).join('');
+  const nextUp = A.next_up.map((id) => byId[id]).filter(Boolean).map((b) => `<div class="next" data-badge="${esc(b.id)}" role="button" tabindex="0"><div class="nh"><b>${esc(b.name)}</b><span class="dim" title="${esc(b.desc)}">${esc(b.desc)}</span></div>${bar(b)}<div class="nv"><span>${fmtBadge(b, b.value)} of ${fmtBadge(b, b.threshold)}</span><span class="dim">${Math.round(b.progress * 100)}%</span></div></div>`).join('');
   const GROUPS = [['tokens', 'tokens'], ['commits', 'commits'], ['lines', 'lines'], ['api', 'API equivalent'], ['time', 'agent time'], ['sessions', 'sessions'], ['streaks', 'streaks'], ['habits', 'habits'], ['hidden', 'secret']];
-  const badge = (b) => `<div class="badge-t ${b.earned ? 'on' : 'off'}" title="${esc(b.desc)}${b.earned ? ' · earned ' + esc(fmtDate(b.earned)) : ' · ' + fmtBadge(b, b.value) + ' of ' + fmtBadge(b, b.threshold)}"><span class="ic">${b.earned ? '★' : '☆'}</span><span class="nm">${esc(b.name)}</span>${b.earned ? `<span class="dt">${esc(fmtDate(b.earned))}</span>` : `<span class="dt">${Math.round(b.progress * 100)}%</span>`}</div>`;
-  const wall = GROUPS.map(([g, label]) => { const bs = A.badges.filter((b) => b.group === g && (!b.hidden || b.earned)); return bs.length ? `<div class="agroup"><div class="gl">${label}${g === 'hidden' ? ' <span class="dim">(these only show once earned)</span>' : ''}</div><div class="badges">${bs.map(badge).join('')}</div></div>` : ''; }).join('');
+  state.badgesById = byId;
+  const badge = (b) => `<div class="badge-t ${b.earned ? 'on' : 'off'}" data-badge="${esc(b.id)}" role="button" tabindex="0" title="${esc(b.desc)}${b.earned ? ' · earned ' + esc(fmtDate(b.earned)) : ' · ' + fmtBadge(b, b.value) + ' of ' + fmtBadge(b, b.threshold)}"><span class="ic">${b.earned ? '★' : '☆'}</span><span class="nm">${esc(b.name)}</span>${b.earned ? `<span class="dt">${esc(fmtDate(b.earned))}</span>` : `<span class="dt">${Math.round(b.progress * 100)}%</span>`}</div>`;
+  const wall = GROUPS.map(([g, label]) => { const bs = A.badges.filter((b) => b.group === g && (!b.hidden || b.earned)); const all = A.badges.filter((b) => b.group === g).length;
+    if (g === 'hidden') return all ? `<div class="agroup"><div class="gl">${label} <span class="dim">· ${bs.length} of ${all} found (a secret shows once it is earned)</span></div><div class="badges">${bs.map(badge).join('')}</div></div>` : '';
+    return bs.length ? `<div class="agroup"><div class="gl">${label}</div><div class="badges">${bs.map(badge).join('')}</div></div>` : ''; }).join('');
   const pr = (A.records || {}).powder_day;
   const recordLine = pr ? `<div class="row"><span>Powder Day record <span class="dim">(re-earned every time it is beaten)</span></span><b>${fmtTokens(pr.tokens)} on ${fmtDate(pr.date)}${pr.times_beaten ? ` · beaten ${pr.times_beaten}×` : ''}</b></div>` : `<div class="row"><span class="dim">Powder Day record: the first 100M-token day starts it; every bigger day earns it again</span></div>`;
   const achievementsCard = `<div class="card achievements"><h3>achievements <span class="dim">· ${A.earned} of ${A.total} earned</span><span class="spacer"></span><span class="dim" title="the 'paid for itself' badges compare API-equivalent usage with the plan price (Settings)">plan ${fmtUsd(A.plan_price || 0)}/month</span></h3>
