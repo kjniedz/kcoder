@@ -1457,3 +1457,24 @@ html[data-phone] .biz-head .path { display: none; }
 .bz-other input:focus { outline: none; border-color: var(--focus); }
 .settings .setting input.hex { width: 84px; flex: none; text-transform: uppercase; padding: 2px 6px; margin-left: 4px; }
 .settings .setting input.hex.bad { border-color: var(--red); }
+/* ---- themes: the tiles under customize, each in its own colours ---- */
+.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 6px; }
+.themes .th { display: flex; align-items: center; gap: 3px; padding: 7px 8px; border: 1px solid var(--line-2); border-radius: 6px; font-size: 11.5px; text-align: left; cursor: pointer; min-width: 0; }
+.themes .th span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.themes .th i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.themes .th:hover { border-color: var(--accent); }
+.themes .th.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.themes .th.auto { background: linear-gradient(105deg, #0C0E12 0 50%, #FFFFFF 50% 100%); color: #8597AB; }
+/* a named theme colours code from its own six code colours, over the bundled highlight sheet */
+html[data-preset] .hljs { color: var(--fg); background: transparent; }
+html[data-preset] .hljs-keyword, html[data-preset] .hljs-doctag, html[data-preset] .hljs-template-tag, html[data-preset] .hljs-selector-tag, html[data-preset] .hljs-meta .hljs-keyword { color: var(--syn-kw); }
+html[data-preset] .hljs-string, html[data-preset] .hljs-regexp, html[data-preset] .hljs-meta .hljs-string { color: var(--syn-str); }
+html[data-preset] .hljs-number, html[data-preset] .hljs-literal, html[data-preset] .hljs-symbol { color: var(--syn-num); }
+html[data-preset] .hljs-comment, html[data-preset] .hljs-code, html[data-preset] .hljs-formula, html[data-preset] .hljs-meta { color: var(--syn-com); }
+html[data-preset] .hljs-title, html[data-preset] .hljs-title.function_, html[data-preset] .hljs-section { color: var(--syn-fn); }
+html[data-preset] .hljs-type, html[data-preset] .hljs-title.class_, html[data-preset] .hljs-built_in, html[data-preset] .hljs-name, html[data-preset] .hljs-attr, html[data-preset] .hljs-attribute, html[data-preset] .hljs-variable, html[data-preset] .hljs-selector-class, html[data-preset] .hljs-selector-id { color: var(--syn-type); }
+/* the legal pad: yellow paper, a red margin down the chat, and blue rules under each line you write */
+html[data-preset="legal"] .chat-log, html[data-preset="legal"] .term-log { background-image: linear-gradient(90deg, transparent 5px, rgba(205, 70, 60, .5) 5px, rgba(205, 70, 60, .5) 6px, transparent 6px, transparent 8px, rgba(205, 70, 60, .5) 8px, rgba(205, 70, 60, .5) 9px, transparent 9px); }
+html[data-preset="legal"] .composer textarea { background-color: var(--bg); background-image: linear-gradient(transparent calc(1lh - 1px), rgba(47, 95, 168, .32) calc(1lh - 1px)); background-size: 100% 1lh; background-origin: content-box; background-attachment: local; }
+html[data-phone] .settings .setting:has(.swatches) { flex-wrap: wrap; }
+html[data-phone] .settings .setting:has(.swatches) > span:first-child { flex: 1 0 100%; }

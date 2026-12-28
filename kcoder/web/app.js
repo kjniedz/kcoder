@@ -94,16 +94,42 @@ function savePins() { localStorage.setItem('kcoder.pins.' + state.winName, JSON.
 
 // ---- theme: dark (default), light, or follow the system ----
 function themeChoice() { return localStorage.getItem('kcoder.theme') || 'dark'; }
-function effectiveTheme() { const c = themeChoice(); return c === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : c; }
+// A whole theme sets the background, the text, the accent and the colours of code in one choice. Each is
+// [id, name, dark or light, background, text, accent, [keyword, string, number, comment, function, type]];
+// the surfaces, lines and dim text are derived from those, so a theme is nine colours and nothing else.
+const THEMES = [
+  ['legal', 'Legal pad', 'light', '#FBF3A8', '#1E2433', '#2F5FA8', ['#1D4E9E', '#8A3B12', '#7A2E8E', '#857C4A', '#0F6B5C', '#8A5200']],
+  ['nord', 'Nord', 'dark', '#2E3440', '#D8DEE9', '#88C0D0', ['#81A1C1', '#A3BE8C', '#B48EAD', '#7B88A1', '#88C0D0', '#8FBCBB']],
+  ['dracula', 'Dracula', 'dark', '#282A36', '#F8F8F2', '#BD93F9', ['#FF79C6', '#F1FA8C', '#BD93F9', '#6272A4', '#50FA7B', '#8BE9FD']],
+  ['tokyo', 'Tokyo Night', 'dark', '#1A1B26', '#C0CAF5', '#7AA2F7', ['#BB9AF7', '#9ECE6A', '#FF9E64', '#565F89', '#7AA2F7', '#2AC3DE']],
+  ['onedark', 'One Dark', 'dark', '#282C34', '#ABB2BF', '#61AFEF', ['#C678DD', '#98C379', '#D19A66', '#7F848E', '#61AFEF', '#E5C07B']],
+  ['gruvbox', 'Gruvbox', 'dark', '#282828', '#EBDBB2', '#FABD2F', ['#FB4934', '#B8BB26', '#D3869B', '#928374', '#8EC07C', '#FABD2F']],
+  ['mocha', 'Mocha', 'dark', '#1E1E2E', '#CDD6F4', '#CBA6F7', ['#CBA6F7', '#A6E3A1', '#FAB387', '#7F849C', '#89B4FA', '#F9E2AF']],
+  ['solarized', 'Solarized', 'dark', '#002B36', '#93A1A1', '#268BD2', ['#859900', '#2AA198', '#D33682', '#657B83', '#268BD2', '#B58900']],
+  ['solarized-light', 'Solarized Light', 'light', '#FDF6E3', '#586E75', '#268BD2', ['#859900', '#2AA198', '#D33682', '#93A1A1', '#268BD2', '#B58900']],
+  ['gruvbox-light', 'Gruvbox Light', 'light', '#FBF1C7', '#3C3836', '#B57614', ['#9D0006', '#79740E', '#8F3F71', '#928374', '#427B58', '#B57614']],
+  ['latte', 'Latte', 'light', '#EFF1F5', '#4C4F69', '#8839EF', ['#8839EF', '#40A02B', '#FE640B', '#8C8FA1', '#1E66F5', '#DF8E1D']],
+];
+function presetChoice() { const id = localStorage.getItem('kcoder.preset'); const t = id && THEMES.find((x) => x[0] === id); return t ? { id: t[0], name: t[1], base: t[2], bg: t[3], fg: t[4], accent: t[5], syn: t[6] } : null; }
+function effectiveTheme() { const P = presetChoice(); if (P) return P.base; const c = themeChoice(); return c === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : c; }
+// the colours a reset goes back to: the theme's own
+function lookBase() { const P = presetChoice(); const light = effectiveTheme() === 'light'; return { bg: P ? P.bg : (light ? '#FFFFFF' : '#0C0E12'), accent: P ? P.accent : '#7FC5FF' }; }
+// dark, light and system are kcoder's own and keep a background or accent picked by hand; a named theme
+// starts from its own colours, so it clears them (either can be changed again on top of it)
+function setPreset(id) {
+  if (THEMES.some((x) => x[0] === id)) { localStorage.setItem('kcoder.preset', id); localStorage.setItem('kcoder.theme', THEMES.find((x) => x[0] === id)[2]); localStorage.removeItem('kcoder.bg'); localStorage.removeItem('kcoder.accent'); }
+  else { localStorage.removeItem('kcoder.preset'); localStorage.setItem('kcoder.theme', ['light', 'system'].includes(id) ? id : 'dark'); }
+  applyTheme();
+}
 function applyTheme() {
-  const c = themeChoice(), eff = effectiveTheme();
-  if (c === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = c;
+  const c = themeChoice(), eff = effectiveTheme(), P = presetChoice();
+  if (c === 'system' && !P) delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = eff;
+  if (P) document.documentElement.dataset.preset = P.id; else delete document.documentElement.dataset.preset;
   $('#hljs-dark').disabled = eff === 'light'; $('#hljs-light').disabled = eff !== 'light';
   const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = eff === 'light' ? '#FFFFFF' : '#0C0E12';
   applyLook();   // the colours derive from the theme
   renderConditions();
 }
-function setTheme(c) { localStorage.setItem('kcoder.theme', c); applyTheme(); }
 // ---- look: the shape and the colours, chosen under customize (the kcoder logo). The style is classic (dense,
 // monospace, square), rounded (Poppins, soft corners, roomier) or montserrat (Montserrat, a geometric sans with
 // crisp 6 px corners; code and the terminal stay monospace); the background and the accent are any colour,
@@ -119,13 +145,19 @@ function lookChoice() { return { style: localStorage.getItem('kcoder.style') || 
 function hexRgb(h) { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim()); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
 const rgbHex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
 const mixHex = (a, b, t) => rgbHex(hexRgb(a).map((v, i) => v + (hexRgb(b)[i] - v) * t));
-const LOOK_VARS = ['--bg', '--bg-2', '--bg-3', '--line', '--line-2', '--code-bg', '--bubble', '--accent', '--accent-text', '--accent-soft', '--focus', '--gradient'];
+const LOOK_VARS = ['--bg', '--bg-2', '--bg-3', '--line', '--line-2', '--code-bg', '--bubble', '--accent', '--accent-text', '--accent-soft', '--focus', '--gradient', '--fg', '--fg-dim', '--fg-mute', '--on-accent', '--syn-kw', '--syn-str', '--syn-num', '--syn-com', '--syn-fn', '--syn-type'];
 function applyLook() {
   const L = lookChoice(); const root = document.documentElement; const st = root.style; const light = effectiveTheme() === 'light';
   if (L.style && L.style !== 'classic') root.dataset.style = L.style; else delete root.dataset.style;
   for (const v of LOOK_VARS) st.removeProperty(v);
-  const fg = light ? '#0C0E12' : '#D9E2EC'; const base = light ? '#FFFFFF' : '#0C0E12';
-  const bg = hexRgb(L.bg) ? rgbHex(hexRgb(L.bg)) : '', ac = hexRgb(L.accent) ? rgbHex(hexRgb(L.accent)) : '';
+  const P = presetChoice();
+  const fg = P ? P.fg : (light ? '#0C0E12' : '#D9E2EC'); const base = P ? P.bg : (light ? '#FFFFFF' : '#0C0E12');
+  const bg = hexRgb(L.bg) ? rgbHex(hexRgb(L.bg)) : (P ? P.bg : ''), ac = hexRgb(L.accent) ? rgbHex(hexRgb(L.accent)) : (P ? P.accent : '');
+  if (P) {
+    st.setProperty('--fg', fg); st.setProperty('--fg-dim', mixHex(fg, bg, 0.34)); st.setProperty('--fg-mute', mixHex(fg, bg, 0.52));
+    const [r, g, b] = hexRgb(ac); st.setProperty('--on-accent', (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5 ? '#FFFFFF' : '#0C0E12');
+    ['kw', 'str', 'num', 'com', 'fn', 'type'].forEach((k, i) => st.setProperty('--syn-' + k, P.syn[i]));
+  }
   if (bg) { st.setProperty('--bg', bg); st.setProperty('--bg-2', mixHex(bg, fg, light ? 0.03 : 0.04)); st.setProperty('--bg-3', mixHex(bg, fg, light ? 0.07 : 0.08)); st.setProperty('--line', mixHex(bg, fg, 0.14)); st.setProperty('--line-2', mixHex(bg, fg, 0.26)); st.setProperty('--code-bg', mixHex(bg, light ? '#FFFFFF' : '#000000', 0.3)); }
   if (ac) { const text = light ? mixHex(ac, '#000000', 0.45) : ac; const [r, g, b] = hexRgb(ac); st.setProperty('--accent', ac); st.setProperty('--accent-text', text); st.setProperty('--focus', text); st.setProperty('--accent-soft', `rgba(${r},${g},${b},${light ? 0.3 : 0.16})`); st.setProperty('--gradient', `linear-gradient(90deg, ${ac} 0%, ${mixHex(ac, bg || base, 0.3)} 60%, ${mixHex(ac, bg || base, 0.7)} 100%)`); }
   if (bg || ac) st.setProperty('--bubble', mixHex(bg || base, ac || '#7FC5FF', 0.12));
@@ -2893,7 +2925,7 @@ function paletteItems() {
     ['background: what every session is doing, its agents and the background jobs', () => setView('background')],
     ['skills: the custom agents Claude Code can use (/reddit, /aso, /tiktok …)', () => skillsDialog()],
     ['search transcripts with filters (repo, date, who)', () => searchDialog($('#search').value.trim())],
-    ['settings', () => settingsDialog()], ['customize (theme, style, colours, conditions)', () => customizeDialog()], ['about kcoder', () => aboutDialog()], ['your Claude plan (connect, limits)', () => claudeDialog()],
+    ['settings', () => settingsDialog()], ['customize (themes, legal pad, style, colours, conditions)', () => customizeDialog()], ['about kcoder', () => aboutDialog()], ['your Claude plan (connect, limits)', () => claudeDialog()],
     ['connect your AI (sign in to a provider)', () => setupDialog()], ['connect GitHub (commit identity)', () => setupDialog()], 
 ['toggle broadcast (send to all panes)', toggleBroadcast], 
     ['toggle sound', toggleSound], ['enable browser notifications', askNotifications],
@@ -3323,6 +3355,13 @@ function condStatusHtml() {
     + ((C.settings || {}).follow ? `<div class="row"><span>location</span><span class="help plain">${C.location && C.location.lat != null ? `${esc([C.location.city, C.location.region].filter(Boolean).join(', ') || `${C.location.lat}, ${C.location.lon}`)} · from this Mac's IP · read ${age(C.location.at)} ago` : 'not read yet'}${C.location && C.location.error ? ` · <span class="bad">last try failed: ${esc(C.location.error)}</span>` : ''}</span></div>` : '')
     + `<div class="row"><span>moon</span><span class="help plain">${C.moon ? `${Math.round((C.moon.illumination || 0) * 100)}% lit${C.moon.near_full ? ' · near full' : ''}` : ''}</span></div>`;
 }
+// the theme tiles: each is drawn in its own colours, so the choice is seen before it is made
+function themeTilesHtml() {
+  const P = presetChoice(); const cur = P ? P.id : themeChoice();
+  const own = [['dark', 'kcoder dark', 'dark', '#0C0E12', '#D9E2EC', '#7FC5FF', ['#FF7B72', '#A5D6FF']], ['light', 'kcoder light', 'light', '#FFFFFF', '#0C0E12', '#0B5FA5', ['#CF222E', '#0A3069']]];
+  const tile = ([id, name, , bg, fg, ac, syn]) => `<button class="th${cur === id ? ' on' : ''}" data-th="${id}" style="background:${bg};color:${fg}" title="${esc(name)}"><span>${esc(name)}</span><i style="background:${ac}"></i><i style="background:${syn[0]}"></i></button>`;
+  return own.map(tile).join('') + `<button class="th auto${cur === 'system' ? ' on' : ''}" data-th="system" title="kcoder dark or light, following the system"><span>auto</span></button>` + THEMES.map(tile).join('');
+}
 async function customizeDialog() {
   try { state.config = (await request('config')).config; adoptStyleDefault(); } catch {}
   const cfg = state.config || {}; const L = lookChoice(); const light = effectiveTheme() === 'light';
@@ -3330,10 +3369,10 @@ async function customizeDialog() {
   const sw = (k, list, cur) => `<span class="swatches">${list.map(([c, n]) => `<button class="sw${cur === c ? ' on' : ''}" data-sw="${k}:${c}" style="background:${c}" title="${n}"></button>`).join('')}</span>`;
   const d = openDialog(`<h2>customize<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body">
     <div class="label-h">look</div>
-    ${sel('theme', themeChoice(), 'Theme', [['dark', 'dark'], ['light', 'light'], ['system', 'follow the system']])}
+    <div class="themes">${themeTilesHtml()}</div>
     ${sel('style', L.style, 'Style', LOOK_STYLES)}
-    <label class="setting"><span>Background <span class="help">pick one or choose any colour; surfaces, lines and code blocks follow</span></span>${sw('bg', LOOK_BG[light ? 'light' : 'dark'], L.bg)}<input type="color" data-set="bg" value="${esc(L.bg || (light ? '#FFFFFF' : '#0C0E12'))}" title="any colour"><input type="text" class="hex" data-hex="bg" value="${esc(L.bg || (light ? '#FFFFFF' : '#0C0E12'))}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="type a hex colour code"><button data-x="reset-bg" title="back to the theme's own">reset</button></label>
-    <label class="setting"><span>Accent <span class="help">links, highlights, the banner and the focus ring</span></span>${sw('accent', LOOK_ACCENT, L.accent)}<input type="color" data-set="accent" value="${esc(L.accent || '#7FC5FF')}" title="any colour"><input type="text" class="hex" data-hex="accent" value="${esc(L.accent || '#7FC5FF')}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="type a hex colour code"><button data-x="reset-accent" title="back to kcoder blue">reset</button></label>
+    <label class="setting"><span>Background <span class="help">pick one or choose any colour; surfaces, lines and code blocks follow</span></span><span data-swbg>${sw('bg', LOOK_BG[light ? 'light' : 'dark'], L.bg)}</span><input type="color" data-set="bg" value="${esc(L.bg || lookBase().bg)}" title="any colour"><input type="text" class="hex" data-hex="bg" value="${esc(L.bg || lookBase().bg)}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="type a hex colour code"><button data-x="reset-bg" title="back to the theme's own">reset</button></label>
+    <label class="setting"><span>Accent <span class="help">links, highlights, the banner and the focus ring</span></span>${sw('accent', LOOK_ACCENT, L.accent)}<input type="color" data-set="accent" value="${esc(L.accent || lookBase().accent)}" title="any colour"><input type="text" class="hex" data-hex="accent" value="${esc(L.accent || lookBase().accent)}" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="type a hex colour code"><button data-x="reset-accent" title="back to the theme's own">reset</button></label>
     ${sel('density', densityChoice(), 'Density', [['comfortable', 'comfortable'], ['compact', 'compact - tighter spacing, more on screen']])}
     ${(() => { const f = fontChoice(); const known = FONT_PRESETS.some(([k]) => k === f.family); return `<label class="setting"><span>Text font <span class="help">any font installed on this computer; the system monospace is used if it is missing</span></span><select data-set="font">${FONT_PRESETS.map(([k, l]) => `<option value="${esc(k)}"${k === f.family ? ' selected' : ''}>${esc(l)}</option>`).join('')}<option value="__custom"${known ? '' : ' selected'}>other…</option></select></label>
     <label class="setting" id="font-custom"${known ? ' hidden' : ''}><span>Font name <span class="help">exactly as it is installed, for example "Victor Mono"</span></span><input type="text" data-set="font_custom" value="${esc(known ? '' : f.family)}" placeholder="font family"></label>
@@ -3353,7 +3392,7 @@ async function customizeDialog() {
     ${chk('conditions_moon', c.moon !== false, 'Full moon', 'in dark mode on full-moon nights: a small moon over the ridgeline and slightly cooler tones')}`; })()}
   </div><div class="foot"><span class="help plain">The day shows at the right of the status bar.</span><span class="spacer" style="flex:1"></span><button class="primary" data-x="close">Done</button></div>`, 'customize');
   d.classList.add('settings');
-  const refreshSw = (force) => { const L2 = lookChoice(); for (const b of $$('[data-sw]', d)) { const [k, c] = b.dataset.sw.split(':'); b.classList.toggle('on', L2[k] === c); } $('[data-set="bg"]', d).value = L2.bg || (effectiveTheme() === 'light' ? '#FFFFFF' : '#0C0E12'); $('[data-set="accent"]', d).value = L2.accent || '#7FC5FF'; for (const h of $$('[data-hex]', d)) { if (force || h !== document.activeElement) h.value = $(`[data-set="${h.dataset.hex}"]`, d).value.toUpperCase(); h.classList.remove('bad'); } };
+  const refreshSw = (force) => { const L2 = lookChoice(); const B = lookBase(); for (const b of $$('[data-sw]', d)) { const [k, c] = b.dataset.sw.split(':'); b.classList.toggle('on', L2[k] === c); } $('[data-set="bg"]', d).value = L2.bg || B.bg; $('[data-set="accent"]', d).value = L2.accent || B.accent; for (const h of $$('[data-hex]', d)) { if (force || h !== document.activeElement) h.value = $(`[data-set="${h.dataset.hex}"]`, d).value.toUpperCase(); h.classList.remove('bad'); } };
   // a hex code typed by hand: #RRGGBB, with or without the #, or the three-digit short form
   const typedHex = (v) => { v = String(v || '').trim().replace(/^#/, ''); if (/^[0-9a-f]{3}$/i.test(v)) v = v.replace(/./g, '$&$&'); return /^[0-9a-f]{6}$/i.test(v) ? '#' + v.toUpperCase() : ''; };
   const condRe = () => { const el = $('#cond-status', d); if (el) el.innerHTML = condStatusHtml(); };
@@ -3362,7 +3401,6 @@ async function customizeDialog() {
     const el = e.target.closest('[data-set]'); if (!el) return;
     const k = el.dataset.set;
     try {
-      if (k === 'theme') { setTheme(el.value); refreshSw(); toast('theme: ' + el.value, 'ok'); return; }
       if (k === 'style') { setLook('style', el.value); toast('style: ' + el.value, 'ok'); return; }
       if (k === 'bg' || k === 'accent') { setLook(k, el.value); refreshSw(); return; }
       if (k === 'density') { setDensity(el.value); toast('density: ' + el.value, 'ok'); return; }
@@ -3377,6 +3415,7 @@ async function customizeDialog() {
   d.addEventListener('focusout', (e) => { const hx = e.target.closest && e.target.closest('[data-hex]'); if (!hx) return; const c = typedHex(hx.value); if (c) { setLook(hx.dataset.hex, c); hx.value = c; refreshSw(); } else if (hx.value.trim()) hx.classList.add('bad'); else refreshSw(); });
   d.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-hex]')) { e.preventDefault(); e.target.blur(); } });
   d.addEventListener('click', (e) => {
+    const th = e.target.closest('[data-th]'); if (th) { setPreset(th.dataset.th); $('.themes', d).innerHTML = themeTilesHtml(); $('[data-swbg]', d).innerHTML = sw('bg', LOOK_BG[effectiveTheme() === 'light' ? 'light' : 'dark'], lookChoice().bg); refreshSw(true); return; }
     const swb = e.target.closest('[data-sw]'); if (swb) { const [k, c] = swb.dataset.sw.split(':'); setLook(k, c); refreshSw(true); return; }
     const b = e.target.closest('[data-x]'); if (!b) return;
     if (b.dataset.x === 'reset-bg') { setLook('bg', ''); refreshSw(true); return; }

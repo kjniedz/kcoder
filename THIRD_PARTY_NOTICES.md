@@ -12,6 +12,7 @@ below come from other projects and stay under their own licences.
 | Poppins | `kcoder/web/vendor/poppins-*.woff2` | SIL Open Font License 1.1, in `kcoder/web/vendor/poppins-OFL.txt` | Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins) |
 | agency-agents (adapted, see `kcoder/agents/ATTRIBUTION.md`) | `kcoder/agents/*.md` | MIT | Copyright (c) 2025 AgentLand Contributors (https://github.com/msitarzewski/agency-agents) |
 | BIP-39 English word list, as published in python-mnemonic | `kcoder/data/bip39-english.txt` | MIT | Copyright (c) 2013 Pavol Rusnak; Copyright (c) 2017 mruddy (https://github.com/trezor/python-mnemonic) |
+| Colour palettes of the named themes (colour values only, in `THEMES`) | `kcoder/web/app.js` | MIT | Nord: Copyright (c) 2016-present Sven Greb (https://www.nordtheme.com); Dracula: Copyright (c) 2023 Dracula Theme (https://draculatheme.com); Tokyo Night: Copyright (c) enkia (https://github.com/enkia/tokyo-night-vscode-theme); One Dark: Copyright (c) 2014 GitHub Inc. (https://github.com/atom/atom); Gruvbox: Copyright (c) Pavel Pertsev (https://github.com/morhetz/gruvbox); Catppuccin: Copyright (c) 2021 Catppuccin (https://github.com/catppuccin/catppuccin); Solarized: Copyright (c) 2011 Ethan Schoonover (https://ethanschoonover.com/solarized) |
 
 The word "QR Code" is a registered trademark of DENSO WAVE INCORPORATED.
 

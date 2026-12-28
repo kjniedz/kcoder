@@ -237,13 +237,19 @@ only moves when you are already at the bottom, and "jump to latest" shows
 once you have scrolled up and something new arrived.
 
 **Customize.** Click the kcoder logo, then Customize (or the command
-palette): the theme (dark, light, follow the system), the style (classic:
+palette): the theme, picked from tiles drawn in their own colours (kcoder
+dark, kcoder light, auto to follow the system, a legal pad, and ten
+well-known palettes: Nord, Dracula, Tokyo Night, One Dark, Gruvbox dark and
+light, Catppuccin Mocha and Latte, Solarized dark and light; a theme sets
+the background, the text, the accent and the colours of code in one click,
+and the legal pad adds yellow paper, a red margin down the chat and blue
+rules under each line you write), the style (classic:
 dense, monospace, square corners; rounded: Poppins, soft corners and a
 little more room; montserrat: Montserrat, a geometric sans with crisp
 corners and a little tracking on labels; in both, code and the terminal
 stay monospace; a new install starts in rounded, and Poppins comes with
 kcoder so no font service is asked for it), the
-background and the accent (six swatches each per theme, any colour from the picker, or a hex code you type;
+background and the accent on top of any theme (six swatches each, any colour from the picker, or a hex code you type;
 surfaces, lines, code blocks and the banner gradient follow), the density
 (comfortable or compact), the text font and size, and the conditions
 accent with its live readings. All of the look is per browser. The day

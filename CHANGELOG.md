@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- Themes: customize starts with a row of tiles, each drawn in its own colours. One click sets the background,
+  the text, the accent and the colours of code: kcoder dark and light, auto, Nord, Dracula, Tokyo Night,
+  One Dark, Gruvbox, Catppuccin and Solarized. The background and the accent can still be changed on top.
+- Legal pad theme: yellow paper, a red margin down the chat and blue rules under each line you write.
 - Customize: type a hex colour code for the background and the accent, beside the swatches and the picker.
 - The new session dialog asks only for the folder and the first task. Template, provider, trust, name, follow-up tasks and the worktree box sit under "more options", and the worktree choice is remembered from the last session you started.
 - kcoder is now open source under the Apache License 2.0. The pieces it
