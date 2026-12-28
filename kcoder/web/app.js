@@ -1700,6 +1700,13 @@ function folderMates(s) {
   return Array.from(state.sessions.values()).filter((o) => o.id !== s.id && !o.worktree && o.trust !== 'read' && o.cwd === s.cwd && !contIn(o));
 }
 // a nod, not a warning: a small mark whose tooltip names who else is in the folder
+// what stands behind a session's "done" (proof.py): a tick when a check passed on exactly these files, a cross when
+// the last one failed, a hollow mark when files changed and nothing was run since. The words are in the tooltip.
+function proofNod(s) {
+  const p = s && s.proven; if (!p) return '';
+  const mark = p.state === 'checked' ? '✓' : p.state === 'failed' ? '✗' : '○';
+  return `<span class="pv ${esc(p.state)}${p.claim ? ' claim' : ''}" title="${esc(p.text.replace(/`/g, ''))}${p.shots ? ` · ${p.shots} screenshot${p.shots === 1 ? '' : 's'}` : ''}">${mark}</span>`;
+}
 function matesNod(s) {
   const m = folderMates(s); if (!m.length) return '';
   const names = m.slice(0, 3).map((o) => o.name).join(', ') + (m.length > 3 ? ' and ' + (m.length - 3) + ' more' : '');
@@ -2650,7 +2657,7 @@ function renderTodayView() {
     const fresh = Date.now() / 1000 - 12 * 3600; const firstFolder = Array.from(folders)[0] || '';
     const all = mine.length;
     mine.splice(0, mine.length, ...mine.filter(({ s, st }) => s.step || (s.last_activity || 0) > fresh || !/^(idle|done|paused)$/.test(st[0])).slice(0, 8));
-    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}${matesNod(s)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
+    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}${matesNod(s)}${proofNod(s)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
     html += `<div class="today-biz">${heads}</div>${stepsCard}${errCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines${routBiz ? `<span class="spacer"></span><button data-td-routine-add="${routBiz}" title="A weekly dependency and security report, release notes or a post drafted for your approval, or a report of your own">+ routine</button>` : ''}</h3>${routs}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
@@ -3018,7 +3025,7 @@ function waitingItems() {
       const req = store && store.list.slice().reverse().find((e) => e.t === 'approval_request' && e.id === s.pending_approval);
       items.push({ kind: 'approval', sid: s.id, name: s.name, rid: s.pending_approval, desc: req ? req.description : 'pending tool call', ts: req ? req.ts : (s.last_activity || 0) });
     } else if (s.status === 'waiting') items.push({ kind: 'question', sid: s.id, name: s.name, desc: s.title || 'waiting for your answer', ts: s.last_activity || 0 });
-    if (s.needs_review) items.push({ kind: 'review', sid: s.id, name: s.name, desc: 'changes wait for your review', ts: s.last_activity || 0 });
+    if (s.needs_review) items.push({ kind: 'review', sid: s.id, name: s.name, desc: 'changes wait for your review' + (s.proven ? ' · ' + (s.proven.state === 'checked' ? '✓ ' : s.proven.state === 'failed' ? '✗ ' : '') + s.proven.text.replace(/`/g, '') : ''), ts: s.last_activity || 0 });
     if (s.status === 'error') items.push({ kind: 'error', sid: s.id, name: s.name, desc: lastErrorText(s.id) || 'the last turn failed', ts: s.last_activity || 0 });
   }
   const rank = { approval: 0, question: 1, review: 2, error: 3 };
@@ -3679,6 +3686,7 @@ async function settingsDialog() {
     ${chk('routing_enabled', !(cfg.routing && cfg.routing.enabled === false), 'Model routing', 'auto picks a cheap model for small turns, a strong one for large')}
     ${sel('effort', cfg.effort || 'medium', 'Effort (Claude sessions)', [['default', 'default - Claude Code\'s own'], ['low', 'low - quickest, least of the plan'], ['medium', 'medium - the everyday setting'], ['high', 'high - harder tasks'], ['xhigh', 'xhigh'], ['max', 'max - the most thinking, the most of the plan']])}
     ${chk('auto_publish', cfg.auto_publish === true, 'Auto-publish local folders to GitHub', 'a private repo is created and pushed for folders with no remote')}
+    ${chk('auto_check', cfg.auto_check !== false, 'Check work before you review it', 'when a task lands in review or a push waits for your approval, kcoder runs the project\'s own check (its test command, or the line in .kcoder/check) and shows the result with the request. It runs on this computer and uses no plan.')}
     ${chk('ci_autofix', cfg.ci_autofix !== false, 'Auto-fix on CI failure', 'a red check on a session\'s PR sends the failing log to that session; its fix is pushed through the usual review gate (at most three rounds per PR)')}
     ${(state.claude || {}).accounts_supported ? chk('account_switch', cfg.account_switch === true, 'Automatic account switch', 'when a session reaches a plan limit and another of your Claude accounts is signed in and free, the session moves there and the message runs again (off: the session waits for the reset). Still plan only, never credits. Anthropic\'s terms do not cover this in so many words, so it is your call') : ''}
     ${chk('browser', cfg.browser !== false, 'Browser for Claude', 'Claude sessions get a browser tab of their own to check their work: open the page, click through it, read console errors, take screenshots for the chat and the review. It runs on the Chrome installed on this Mac, with its own profile. Applies from a session\'s next turn')}
@@ -3704,7 +3712,7 @@ async function settingsDialog() {
     const k = el.dataset.set;
     try {
       if (k === 'sound') { if (state.sound !== el.checked) toggleSound(); return; }
-      const fields = k.startsWith('conditions_') ? { [k]: el.type === 'checkbox' ? el.checked : el.value } : k === 'routing_enabled' ? { routing_enabled: el.checked } : k === 'fun' ? { fun: el.checked } : k === 'auto_publish' ? { auto_publish: el.checked } : k === 'connector_approvals' ? { connector_approvals: el.checked } : k === 'handoff' ? { handoff: el.checked } : k === 'account_switch' ? { account_switch: el.checked } : k === 'browser' ? { browser: el.checked } : k === 'ci_autofix' ? { ci_autofix: el.checked } : k === 'plan_price_usd' ? { plan_price_usd: Number(el.value) } : k === 'daily_cap_usd' ? { daily_cap_usd: Number(el.value) || 0 } : k === 'quota_shift' ? { quota_shift: el.checked } : k === 'quota_limit_tokens' ? { quota_limit_tokens: Number(el.value) || 0 } : k === 'quota_reset_weekday' || k === 'quota_reset_hour' ? { [k]: Number(el.value) } : { [k]: el.value };
+      const fields = k.startsWith('conditions_') ? { [k]: el.type === 'checkbox' ? el.checked : el.value } : k === 'routing_enabled' ? { routing_enabled: el.checked } : k === 'fun' ? { fun: el.checked } : k === 'auto_publish' ? { auto_publish: el.checked } : k === 'connector_approvals' ? { connector_approvals: el.checked } : k === 'handoff' ? { handoff: el.checked } : k === 'account_switch' ? { account_switch: el.checked } : k === 'browser' ? { browser: el.checked } : k === 'ci_autofix' ? { ci_autofix: el.checked } : k === 'auto_check' ? { auto_check: el.checked } : k === 'plan_price_usd' ? { plan_price_usd: Number(el.value) } : k === 'daily_cap_usd' ? { daily_cap_usd: Number(el.value) || 0 } : k === 'quota_shift' ? { quota_shift: el.checked } : k === 'quota_limit_tokens' ? { quota_limit_tokens: Number(el.value) || 0 } : k === 'quota_reset_weekday' || k === 'quota_reset_hour' ? { [k]: Number(el.value) } : { [k]: el.value };
       const r = await request('config', fields); state.config = r.config; if (k === 'fun') applyFun(); toast('saved', 'ok');
     } catch (err) { toast(err.message, 'err'); }
   });
@@ -4006,8 +4014,20 @@ async function deployDialog(sid) {
 
 // ---- changes view: file list + diff, accept / reject / edit per hunk, approve ----
 function hunkNewSide(h) { return h.text.split('\n').slice(1).filter((l) => l && (l[0] === '+' || l[0] === ' ')).map((l) => l.slice(1)).join('\n'); }
-function hunkHtml(h, i, accepted) {
-  const body = h.text.split('\n').slice(1).map((l) => `<span class="l ${l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : l.startsWith('\\') ? 'meta' : ''}">${esc(l) || ' '}</span>`).join('');
+// which file a change is in decides how much of the owner's attention it gets: code first, tests next, and what a
+// tool wrote (lock files, build output, snapshots) folded away until asked for
+const GENERATED_FILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|go\.sum|flake\.lock)$|(^|\/)(dist|build|out|\.next|coverage|vendor|node_modules|__snapshots__)\/|\.(min\.(js|css)|map|snap|lock|pb\.go|g\.dart)$|_pb2\.py$/;
+const TEST_FILE = /(^|\/)(tests?|__tests__|spec|e2e)\/|(\.|_)(test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb)$/;
+const fileKind = (p) => (GENERATED_FILE.test(p) ? 'gen' : TEST_FILE.test(p) ? 'test' : 'src');
+// the line of the file a diff line stands for: the new side for added and unchanged lines, the old side for removed ones
+function hunkLineNo(h, idx) {
+  const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(h.header || ''); if (!m) return null;
+  let o = Number(m[1]), n = Number(m[2]); const lines = h.text.split('\n').slice(1);
+  for (let i = 0; i < lines.length; i++) { const c = lines[i][0]; if (i === idx) return c === '-' ? o : n; if (c === '-') o++; else if (c === '+') n++; else if (c !== '\\') { o++; n++; } }
+  return null;
+}
+function hunkHtml(h, i, accepted, notes) {
+  const body = h.text.split('\n').slice(1).map((l, k) => `<span class="l ${l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : l.startsWith('\\') ? 'meta' : ''}" data-ln="${k}">${esc(l) || ' '}</span>${notes && notes.has(k) ? `<span class="cm" data-ln="${k}">${esc(notes.get(k))}</span>` : ''}`).join('');
   return `<div class="hunk${accepted ? ' accepted' : ''}" data-h="${i}" id="hunk-${i}"><div class="hunk-head"><code>${esc(h.path)}</code><span class="hdr">${esc(h.header)}</span><span class="spacer"></span>` +
     (h.binary ? '<span class="help">binary</span>' : `<button data-h-act="accept" title="keep this change">${accepted ? 'accepted' : 'accept'}</button><button data-h-act="edit" title="edit the resulting lines">edit</button><button data-h-act="reject" class="danger" title="undo this change in the worktree">reject</button>`) +
     `</div><pre class="hunk-body">${body}</pre></div>`;
@@ -4016,18 +4036,57 @@ async function changesDialog(sid) {
   const s = state.sessions.get(sid) || {};
   const d = openDialog(`<h2>changes · ${esc(s.name || sid)}<span class="help" id="ch-status"></span><span class="spacer"></span><button data-x="allow" title="add a secret-scan allowlist entry for a false positive">allowlist…</button><button data-x="refresh">refresh</button><button data-x="close">✕</button></h2>
     ${sessionShots(sid).length ? `<div class="ch-shots"><span class="help">what Claude saw in the browser</span>${shotStripHtml(sid, 8)}</div>` : ''}<div class="body changes"><div class="ch-files"></div><div class="ch-diff"><div class="empty-row">loading…</div></div></div>
-    <div class="foot"><span class="help" id="ch-policy"></span><span class="spacer" style="flex:1"></span>${s.worktree ? '<button data-x="pr">open draft PR</button><button data-x="merge">merge</button>' : ''}<button class="primary" data-x="approve">approve</button></div>`, 'changes');
+    <div class="foot"><span class="help" id="ch-policy"></span><span class="spacer" style="flex:1"></span><button data-x="comments" hidden title="Send your comments on the lines to the session, which works through them"></button>${s.worktree ? '<button data-x="pr">open draft PR</button><button data-x="merge">merge</button>' : ''}<button class="primary" data-x="approve">approve</button></div>`, 'changes');
   d.classList.add('wide', 'chgdlg');
+  $('.body.changes', d).insertAdjacentHTML('beforebegin', '<div class="ch-proof" hidden></div>');
   const accepted = new Set(); let data = null;
   const key = (h) => h.path + '|' + h.header;
+  // comments on lines: kept per session while the app is open, sent to the session in one message
+  const notes = (state.chNotes || (state.chNotes = {}))[sid] || (state.chNotes[sid] = new Map());      // hunk key -> Map(line index -> text)
+  const noteCount = () => { let n = 0; for (const m of notes.values()) n += m.size; return n; };
+  const opened = new Set();      // generated files the owner asked to see
+  const checking = () => ((state.sessions.get(sid) || {}).jobs || []).some((j) => j.name === 'check' && (j.status === 'running' || j.status === 'stopping'));
+  const proofHtml = () => {
+    const p = data && data.proof; const cmd = data && data.check_cmd;
+    if (!p && !cmd) return '';
+    const mark = !p ? '' : `<span class="pv ${esc(p.state)}${p.claim ? ' claim' : ''}">${p.state === 'checked' ? '✓' : p.state === 'failed' ? '✗' : '○'}</span>`;
+    const text = !p ? 'nothing has been run on these files' : esc(p.text).replace(/`([^`]*)`/g, '<code>$1</code>') + (p.shots ? ` · ${p.shots} screenshot${p.shots === 1 ? '' : 's'}` : '');
+    return `${mark}<span class="pv-text${p && p.claim ? ' warn' : ''}">${text}</span><span class="spacer"></span>${cmd ? `<button data-x="check"${checking() ? ' disabled' : ''} title="kcoder runs ${esc(cmd)} in this session's folder itself and files the result under these exact files. Change the command in .kcoder/check.">${checking() ? 'checking…' : 'run check'}</button>` : ''}`;
+  };
   const render = () => {
     const files = $('.ch-files', d), diff = $('.ch-diff', d);
     if (!data) return;
     const n = data.hunks.length, acc = data.hunks.filter((h) => accepted.has(key(h))).length;
     $('#ch-status', d).textContent = `${data.files.length} file(s) · ${n} hunk(s) · ${acc} accepted · ${data.approved ? 'approved ✓' : 'not approved'}`;
     $('#ch-policy', d).textContent = `review required before: ${data.policy}` + (data.approved ? ' · the current tree is approved; commits/pushes go through' : ' · approve records the current tree so the git hooks let it through');
-    files.innerHTML = data.files.length ? data.files.map((f) => `<div class="item" data-f="${esc(f.path)}"><span class="st ${esc(f.status)}">${esc(f.status)}</span><code>${esc(f.path)}</code><span class="meta">+${f.additions}/-${f.deletions}</span></div>`).join('') : '<div class="empty-row">no changes relative to the base branch</div>';
-    diff.innerHTML = n ? data.hunks.map((h, i) => hunkHtml(h, i, accepted.has(key(h)))).join('') : '<div class="empty-row">nothing to review</div>';
+    const rank = { src: 0, test: 1, gen: 2 }; const ordered = data.files.map((f, i) => ({ f, i, k: fileKind(f.path) })).sort((a, b) => rank[a.k] - rank[b.k] || a.i - b.i);
+    files.innerHTML = data.files.length ? ordered.map(({ f, k }) => `<div class="item${k === 'gen' ? ' gen' : ''}" data-f="${esc(f.path)}"><span class="st ${esc(f.status)}">${esc(f.status)}</span><code>${esc(f.path)}</code>${k !== 'src' ? `<span class="tag">${k === 'gen' ? 'generated' : 'test'}</span>` : ''}<span class="meta">+${f.additions}/-${f.deletions}</span></div>`).join('') : '<div class="empty-row">no changes relative to the base branch</div>';
+    const seen = new Set(); const parts = [];
+    const hunksOf = (path) => data.hunks.map((h, i) => ({ h, i })).filter((x) => x.h.path === path);
+    for (const { f, k } of ordered) {
+      seen.add(f.path); const hs = hunksOf(f.path);
+      if (k === 'gen' && !opened.has(f.path) && hs.length) parts.push(`<div class="hunk folded" id="hunk-${hs[0].i}"><div class="hunk-head"><code>${esc(f.path)}</code><span class="hdr">written by a tool · +${f.additions}/-${f.deletions}</span><span class="spacer"></span><button data-ch-open="${esc(f.path)}">show</button></div></div>`);
+      else for (const { h, i } of hs) parts.push(hunkHtml(h, i, accepted.has(key(h)), notes.get(key(h))));
+    }
+    data.hunks.forEach((h, i) => { if (!seen.has(h.path)) parts.push(hunkHtml(h, i, accepted.has(key(h)), notes.get(key(h)))); });
+    diff.innerHTML = n ? parts.join('') : '<div class="empty-row">nothing to review</div>';
+    const pr = $('.ch-proof', d); const ph = proofHtml(); pr.hidden = !ph; pr.innerHTML = ph;
+    const cb = $('[data-x="comments"]', d); const nc = noteCount(); cb.hidden = !nc; cb.textContent = `send ${nc} comment${nc === 1 ? '' : 's'}`;
+  };
+  // the check's result arrives with the session's state: the view follows it while it is open
+  let provenSeen = ''; const watch = setInterval(() => {
+    if (!d.isConnected) { clearInterval(watch); return; }
+    const now = JSON.stringify([(state.sessions.get(sid) || {}).proven || null, checking()]);
+    if (provenSeen && now !== provenSeen && state.dialog === 'changes') load();
+    provenSeen = now;
+  }, 1500);
+  const sendComments = async () => {
+    const rows = []; let k = 0;
+    for (const h of data.hunks) { const m = notes.get(key(h)); if (!m) continue; const lines = h.text.split('\n').slice(1);
+      for (const [idx, text] of Array.from(m).sort((a, b) => a[0] - b[0])) { const ln = hunkLineNo(h, idx); rows.push(`${++k}. ${h.path}${ln ? ', line ' + ln : ''}, at \`${(lines[idx] || '').slice(0, 160)}\`\n   ${text.replace(/\n/g, '\n   ')}`); } }
+    if (!rows.length) { toast('those lines are no longer in the changes', 'warn'); notes.clear(); render(); return; }
+    const text = `Review comments on your changes, from the changes view. Work through every one, then say for each what you did (or why you left it).\n\n${rows.join('\n\n')}`;
+    try { await request('send', { sid, text }); notes.clear(); closeDialog(); toast(`${rows.length} comment${rows.length === 1 ? '' : 's'} sent to ${s.name || 'the session'}`, 'ok'); } catch (err) { toast(err.message, 'err'); }
   };
   const load = async () => { try { data = await request('changes', { sid }); render(); } catch (e) { $('.ch-diff', d).innerHTML = `<div class="empty-row">${esc(e.message)}</div>`; } };
   d.addEventListener('click', async (e) => {
@@ -4036,6 +4095,8 @@ async function changesDialog(sid) {
       const a = x.dataset.x;
       if (a === 'close') closeDialog();
       else if (a === 'refresh') load();
+      else if (a === 'check') { x.disabled = true; x.textContent = 'checking…'; try { await request('proof', { sid, action: 'run' }); } catch (err) { toast(err.message, 'err'); render(); } }
+      else if (a === 'comments') sendComments();
       else if (a === 'approve') { try { data = await request('review', { sid, action: 'approve', base: data && data.base }); toast('changes approved', 'ok'); render(); } catch (err) { toast(err.message, 'err'); } }
       else if (a === 'allow') { const v = await promptDialog('Secret-scan allowlist entry', 'From the block message: secret:<fingerprint>, path:<glob> or kind:<kind>. Saved to .kcoder/allowlist in the worktree.'); if (v) { try { await request('secrets_allow', { sid, entry: v.trim() }); toast('allowlisted ' + v.trim(), 'ok'); } catch (err) { toast(err.message, 'err'); } } }
       else if (a === 'pr') { await handleAction({ dataset: { act: 'pr' } }, sid); load(); }
@@ -4043,6 +4104,17 @@ async function changesDialog(sid) {
       return;
     }
     const f = e.target.closest('[data-f]'); if (f) { const i = data.hunks.findIndex((h) => h.path === f.dataset.f); const el = $('#hunk-' + i, d); if (el) el.scrollIntoView({ block: 'start' }); return; }
+    const op = e.target.closest('[data-ch-open]'); if (op) { opened.add(op.dataset.chOpen); render(); return; }
+    const ln = e.target.closest('.hunk-body [data-ln]');
+    if (ln && !String(window.getSelection() || '')) {      // a click on a line (not a text selection): write, change or clear the comment on it
+      const hEl = ln.closest('.hunk'); const h = data.hunks[Number(hEl.dataset.h)]; const idx = Number(ln.dataset.ln); const m = notes.get(key(h)) || new Map();
+      const line = (h.text.split('\n').slice(1)[idx] || '').slice(0, 140);
+      const v = await promptDialog('comment on this line', line + '  (leave it empty to remove the comment; send all comments with the button at the bottom)', m.get(idx) || '', true);
+      if (v == null) return;
+      if (v) m.set(idx, v.slice(0, 2000)); else m.delete(idx);
+      if (m.size) notes.set(key(h), m); else notes.delete(key(h));
+      render(); return;
+    }
     const b = e.target.closest('[data-h-act]'); if (!b) return;
     const hunkEl = b.closest('.hunk'); const h = data.hunks[Number(hunkEl.dataset.h)]; const act = b.dataset.hAct;
     if (act === 'accept') { accepted.has(key(h)) ? accepted.delete(key(h)) : accepted.add(key(h)); render(); return; }

@@ -52,6 +52,7 @@ DEFAULTS = {
     "preview_idle_minutes": 20,   # stop a session's dev server after this long idle
     "pr_screenshots": True,       # attach desktop + mobile screenshots to PRs of web projects
     "storage_keep_days": 0,       # delete archived chats last used more than this many days ago (0 = keep them for ever)
+    "auto_check": True,           # kcoder runs the project's own check (proof.py) when work lands in review or a push waits for approval
     "ci_autofix": True,           # a red check on a session's PR sends the failing log to that session to fix (the push lands in review)
     "default_trust": "write",  # auto | write | read | none | dry - what new sessions run without asking (dry = plan only); auto never asks
     "projects_dir": "~/kcoder-projects",   # where GitHub repos are cloned
@@ -83,7 +84,7 @@ DEFAULTS = {
 
 # what these settings were before they changed for new installs. A config file written before the
 # change does not name them, and that install keeps what it had (see _keep_legacy).
-_LEGACY = {"default_trust": "auto", "fun": True, "style": "classic"}
+_LEGACY = {"default_trust": "auto", "fun": True, "style": "classic", "auto_check": False}
 
 
 def _keep_legacy(data: dict) -> dict:

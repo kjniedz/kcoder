@@ -28,8 +28,31 @@ creates a **draft** PR with a description written from the session's work);
 **discard** deletes the worktree and branch. Archiving a session commits its
 work as a checkpoint on the branch; resuming recreates the worktree.
 
+**Proof behind "done".** An agent that says "all tests pass" may have run
+them before its last edit, or not at all. kcoder watches what a session
+actually runs (tests, builds, lints, type checks, in its shell tool or as a
+job) and files each result under the exact files it ran on: git's hash of
+the whole working tree, so an edit made by any means makes it a different
+set of files. A small mark beside the session says where it stands: ✓ a
+check passed on exactly these files, ✗ the last one failed, ○ files changed
+and nothing was run since. The mark turns yellow when the reply says it was
+tested and no passing check stands behind these files. kcoder can also run
+the project's check itself: **run check** at the top of the changes view,
+and by itself when a task lands in review or a push waits for your approval
+(settings, "Check work before you review it"; on for new installs). The
+command is the first line of `.kcoder/check` in the project, else what its
+manifests imply (`npm test`, `cargo test`, `go test ./...`, pytest,
+`make test`). It runs on your computer and uses no plan. A push request
+then says whether a check passed on what is being pushed, on the desk and
+on the phone.
+
 **Diff review.** The **changes** view shows everything the session changed:
 accept, reject (undone in the worktree) or edit each hunk, then **approve**.
+Code comes first, tests next, and files a tool wrote (lock files, build
+output, snapshots) are folded to one line until you ask to see them. Click
+a line to write a comment on it; **send comments** hands them all to the
+session in one message, each with its file, line and your words, and the
+session works through them.
 The review policy (⌘K → set review policy, or `review_required` in
 `~/.config/kcoder/config.json`) says when approval is required: before `push`
 (default; covers merges and PRs even with trust `auto`), before every

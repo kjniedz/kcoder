@@ -110,7 +110,7 @@ FAKE_CLAUDE = textwrap.dedent('''
                 stopped.clear()
                 out({"type": "result", "subtype": "error_during_execution", "session_id": "s1", "usage": {"input_tokens": 1, "output_tokens": 0}})
                 return
-            out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-%d" % n, "content": "done"}]}})
+            out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool-%d" % n, "content": "done", "is_error": bool(tl.get("fail"))}]}})
         text = mode.get("text") or "hello from the fake claude"
         out({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}})
         out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
@@ -845,6 +845,52 @@ def main() -> int:
                 check("the dependency report's facts come from the package managers, and what could not be checked is said",
                       "1 known vulnerability: 1 high" in deps and "high: lodash <4.17.21 (direct): Command Injection in lodash. fix: lodash@4.17.21" in deps
                       and "a major version behind (1): react 17.0.2 -> 19.1.0" in deps and "vite 5.0.0 -> 5.4.0" in deps and "Python: not checked, pip-audit is not installed" in deps, deps[:900])
+                # proof: a check the session ran is filed under the exact files it ran on; an edit afterwards makes it stale,
+                # a reply that says "tested" without one is marked, and kcoder's own run of the project's check settles it
+                from kcoder import proof as proofmod
+                kinds = [proofmod.check_kind(c) for c in ("pytest -q", "cd app && npm test", "kcoder job run -- python3 scripts/smoke_test.py", "FOO=1 npx vitest run", "cargo clippy", "npx tsc --noEmit",
+                                                          "npm run build", "cat tests/test_a.py", "grep -rn pytest .", "git commit -m 'fix tests'", "ls", "python3 -m compileall -q kcoder")]
+                claims = [proofmod.claims_tested(t) for t in ("All 12 tests pass.", "I have verified that it works", "I did not run the tests", "Done. The change is in cart.py.", "tests pass but I have not run the build")]
+                pm = {"proof": {"tree": "t2", "dirty": True, "checks": [{"cmd": "pytest", "kind": "test", "ok": True, "ts": 1, "tree": "t1"}], "claim": True}}
+                v_stale, v_push = proofmod.verdict(pm), proofmod.verdict(pm, ["t1"])
+                check("checks are told from commands that only read, claims of testing are recognised, and a verdict goes by the exact files",
+                      kinds == ["test", "test", "test", "test", "lint", "types", "build", None, None, None, None, "lint"] and claims == [True, True, False, False, False]
+                      and v_stale["state"] == "stale" and v_stale["claim"] is True and v_push["state"] == "checked" and proofmod.verdict({}) is None, json.dumps([kinds, claims, v_stale, v_push])[:500])
+                mode(tool={"name": "Bash", "input": {"command": "python3 -m pytest -q"}, "sleep": 0}, text="Fixed it. All tests pass.")
+                ps = (req("create", cwd=sigwork, provider="claude", model="opus", name="proofs").get("session") or {})
+                psid = ps.get("id")
+                pwt = (ps.get("worktree") or {}).get("path") or sigwork
+
+                def proven(want, n=30):
+                    got = None
+                    for _ in range(n):
+                        got = next((x for x in (req("list").get("sessions") or []) if x.get("id") == psid), {})
+                        if got.get("status") == "idle" and (got.get("proven") or {}).get("state") == want:
+                            break
+                        time.sleep(0.5)
+                    return got.get("proven") or {}
+                req("send", sid=psid, text="run the tests")
+                p1 = proven("checked")
+                with open(os.path.join(pwt, "cart.py"), "w", encoding="utf-8") as f:
+                    f.write("total = 1\n")
+                req("changes", sid=psid)      # the view reads the files as they are now: the check ran on other ones
+                p2 = proven("stale")
+                os.makedirs(os.path.join(pwt, ".kcoder"), exist_ok=True)
+                with open(os.path.join(pwt, ".kcoder", "check"), "w", encoding="utf-8") as f:
+                    f.write(f'# how this project is checked\n"{sys.executable}" -c "print(1)"\n')
+                mode()
+                run1 = req("proof", sid=psid, action="run")
+                p3 = proven("checked")
+                chg = req("changes", sid=psid)
+                with open(os.path.join(pwt, ".kcoder", "check"), "w", encoding="utf-8") as f:
+                    f.write(f'"{sys.executable}" -c "raise SystemExit(3)"\n')
+                req("proof", sid=psid, action="run")
+                p4 = proven("failed")
+                check("a check stands behind the exact files it ran on: stale after an edit, marked when the reply claims more, settled by kcoder's own run",
+                      p1.get("state") == "checked" and "pytest" in p1.get("text", "") and p2.get("state") == "stale" and p2.get("claim") is True and "says it was tested" in p2.get("text", "")
+                      and bool((run1.get("job") or {}).get("id")) and p3.get("state") == "checked" and (p3.get("check") or {}).get("own") is True and p3.get("claim") is False
+                      and (chg.get("proof") or {}).get("state") == "checked" and "print(1)" in str(chg.get("check_cmd")) and p4.get("state") == "failed", json.dumps([p1, p2, run1, p3, p4])[:900])
+                req("archive", sid=psid, force=True)
                 gone = req("business", action="remove", business=sbid)
                 check("removing a project forgets its services and its hooks", not [x for x in gone.get("signals") or [] if x["business"] == sbid] and not gone.get("hooks"), json.dumps(gone)[:300])
                 r = req("business", action="remove", business=bid)

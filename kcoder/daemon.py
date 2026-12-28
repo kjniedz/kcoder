@@ -63,6 +63,7 @@ from . import browser as browsermod
 from . import schedules as schedmod
 from . import business as bizmod
 from . import signals as sigmod
+from . import proof as proofmod
 from . import triggers as trigmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
@@ -129,6 +130,7 @@ class Session:
         self.jobs: dict = {}          # background jobs (kcoder.jobs.Job) by id   # a push/commit waiting for approval: {rid, kind, trees, description, ts, future}
         self.preview = None  # running dev server (kcoder.preview.Preview)
         self.bg = bgmod.Tracker()   # agents and commands Claude Code left running in the background (_bgtasks_loop)
+        self.proof_calls: dict = {}   # check commands in flight, by tool call id (proof.py)
         self.closed = False         # archived or deleted: nothing that ends later (a job, a thread) may write it back to disk
 
     def background_work(self) -> int:
@@ -180,6 +182,7 @@ class Session:
         tab = browsermod.chrome.tabs.get(self.id)
         m["browser"] = {"url": tab.url, "title": tab.title} if tab is not None else None
         m["deploy"] = self.manager.deploy_summary(root)
+        m["proven"] = proofmod.verdict(self.meta)      # what stands behind its "done": a check on exactly these files, or not
         return m
 
     def save_meta(self) -> None:
@@ -734,6 +737,9 @@ class Manager:
         self.broadcast_sessions()      # the background tab lists every job by its snapshot
         secs = round((job.ended or time.time()) - job.started)
         tail = job.tail_text(40)
+        own = bool(getattr(job, "proof_own", False))
+        if (own or proofmod.check_kind(job.cmd)) and job.status != "stopped" and job.exit is not None:
+            self.loop.run_in_executor(None, self.proof_check, session, job.cmd, job.exit == 0, None, job.exit, own)
         self._record(session, {"t": "job", "ts": time.time(), "id": job.id, "name": job.name, "cmd": job.cmd, "status": job.status,
                                "exit": job.exit, "seconds": secs, "text": f"job {job.id} {job.status}: {job.name} (exit {job.exit}, {secs}s)"})
         for fut in job.waiters:
@@ -2158,6 +2164,17 @@ class Manager:
                 # only an old session name, which handoffs used to copy forward
                 session.meta["title"] = chatlog.auto_title(session.engine.messages, "")
         self._record(session, event)
+        if t == "tool_call":
+            if event.get("name") in proofmod.EDIT_TOOLS:
+                proofmod.note_edit(session.meta)
+            elif event.get("name") in proofmod.SHELL_TOOLS:
+                cmd = str((event.get("input") or {}).get("command") or "")
+                kind = proofmod.check_kind(cmd)
+                if kind and not proofmod.is_job_launch(cmd):      # a check sent off as a job is filed when the job ends
+                    session.proof_calls[event.get("id")] = (cmd, kind)
+        elif t == "tool_result" and event.get("id") in session.proof_calls:
+            cmd, kind = session.proof_calls.pop(event.get("id"))
+            self.loop.run_in_executor(None, self.proof_check, session, cmd, not event.get("is_error"), kind)
         if t in ("tool_call", "tool_result"):
             self._doing_changed()
         if t in ("status", "turn_start", "turn_model", "turn_end", "usage", "compaction", "fallback"):
@@ -2166,6 +2183,9 @@ class Manager:
         if t == "turn_end":
             self.broadcast_chats()
             self.finish_task(session, event.get("result") or "error")
+            session.proof_calls.clear()
+            # where the session stands now; work that just landed in review is checked by kcoder itself
+            self.loop.run_in_executor(None, self.proof_stand, session, bool(session.meta.get("needs_review")) and event.get("result") == "ok")
             if (session.meta.get("project") or {}).get("git") or session.meta.get("worktree"):
                 self.loop.run_in_executor(None, self._track_commits, session)
             root_ = (session.meta.get("project") or {}).get("path")
@@ -2177,6 +2197,81 @@ class Manager:
                 self._record(session, {"t": "notice", "ts": time.time(),
                                        "text": f"daily spend cap of {pricing.fmt_usd(self.daily_cap())} reached; "
                                                "sessions are paused until the cap is raised or tomorrow"})
+
+    # -- proof: what stands behind "done" (proof.py) ---------------------------------
+
+    def _proof_tree(self, session: Session) -> str | None:
+        try:
+            return review.worktree_tree(session.engine.cwd)
+        except Exception:  # noqa: BLE001  not a git repository, or git failed: there is no tree to file a check under
+            return None
+
+    def proof_check(self, session: Session, cmd: str, ok: bool, kind: str | None = None, exit_code: int | None = None, own: bool = False) -> None:
+        """Worker thread. A check finished: file it under the tree it ran on."""
+        tree = self._proof_tree(session)
+
+        def keep():
+            if session.closed or self.sessions.get(session.id) is not session:
+                return
+            c = proofmod.add_check(session.meta, cmd, ok, tree, kind, exit_code, own)
+            if own:
+                proofmod.record(session.meta)["tree"] = tree
+                self._record(session, {"t": "system", "ts": time.time(), "text": f"check {'passed' if ok else 'failed'}: {c['cmd']}" + ("" if ok else f" (exit {exit_code})")})
+                if session.pending_review and session.pending_review.get("kind") != "connector":      # the owner is deciding on a push right now
+                    said = f"{c['cmd']} {'passed' if ok else 'FAILED'} on what {session.meta['name']} wants to {session.pending_review.get('kind')}"
+                    self.notify(f"{session.meta['name']}: check {'passed' if ok else 'failed'}", said, session.id)
+                    self.phone_push(f"{session.meta['name']}: check {'passed' if ok else 'failed'}", said, "?open=inbox", f"check:{session.id}")
+            session.save_meta()
+            self.broadcast_sessions()
+        self.loop.call_soon_threadsafe(keep)
+
+    def proof_stand(self, session: Session, auto: bool = False) -> None:
+        """Worker thread, at the end of a turn: which files the session stands on, and whether it changed any."""
+        tree = self._proof_tree(session)
+        info = session.meta.get("worktree")
+        changed = bool((session.meta.get("proof") or {}).get("dirty"))
+        try:
+            if info and wt.is_attached(info):
+                changed = bool(review.changes(info["path"], info.get("base")).get("files"))
+            elif tree and not changed:
+                changed = bool(subprocess.run(["git", "status", "--porcelain"], cwd=session.engine.cwd, capture_output=True, text=True, timeout=20).stdout.strip())
+        except Exception:  # noqa: BLE001
+            pass
+        text = next((e.get("text") or "" for e in reversed(list(session.events)) if e.get("t") == "assistant_end"), "")
+
+        def keep():
+            if session.closed or self.sessions.get(session.id) is not session:
+                return
+            if not changed and not (session.meta.get("proof") or {}).get("checks"):
+                return
+            proofmod.stand(session.meta, tree, changed, text)
+            session.save_meta()
+            self.broadcast_sessions()
+            if auto:
+                self.proof_run(session, auto=True)
+        self.loop.call_soon_threadsafe(keep)
+
+    def proof_run(self, session: Session, auto: bool = False, pushing: bool = False) -> dict | None:
+        """kcoder runs the project's own check in the session's folder, as a job. With `auto` only when the setting
+        allows it, something changed and no passing check stands behind these files already."""
+        if any(getattr(j, "proof_own", False) and j.status in ("running", "stopping") for j in session.jobs.values()):
+            return None
+        if auto and not self.cfg.get("auto_check", True):
+            return None
+        if auto and not pushing:      # (a push waits inside the session's own turn: the files stand still while it does)
+            v = proofmod.verdict(session.meta)
+            if v is None or v["state"] == "checked" or session.engine.busy:
+                return None
+        cmd = proofmod.detect_check(session.engine.cwd)
+        if not cmd:
+            if auto:
+                return None
+            raise RequestError("kcoder could not tell how this project is checked: put the command in .kcoder/check (one line, like: npm test)")
+        info = self.start_job(session, cmd, "check")
+        job = session.jobs.get(info["id"])
+        if job is not None:
+            job.proof_own = True
+        return info
 
     def _advance_queue(self, sid: str) -> None:
         session = self.sessions.get(sid)
@@ -2608,6 +2703,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         if "ci_autofix" in req:
             manager.cfg["ci_autofix"] = bool(req["ci_autofix"])
             config.save({"ci_autofix": bool(req["ci_autofix"])})
+        if "auto_check" in req:
+            manager.cfg["auto_check"] = bool(req["auto_check"])
+            config.save({"auto_check": bool(req["auto_check"])})
         if "account_switch" in req:
             manager.cfg["account_switch"] = bool(req["account_switch"])
             config.save({"account_switch": bool(req["account_switch"])})
@@ -3697,8 +3795,17 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         except review.ReviewError as exc:
             raise RequestError(str(exc))
         approved = ch["tree"] in (review.load_state(session.dir).get("approved") or {})
+        if ch.get("tree") and isinstance(session.meta.get("proof"), dict):
+            session.meta["proof"]["tree"] = ch["tree"]      # the files as they are now, which the view is showing
         return {**ch, "approved": approved, "policy": manager.cfg.get("review_required", "push"),
-                "needs_review": bool(session.meta.get("needs_review"))}
+                "needs_review": bool(session.meta.get("needs_review")), "proof": proofmod.verdict(session.meta),
+                "check_cmd": proofmod.detect_check(engine.cwd)}
+
+    if t == "proof":
+        # run the project's own check now (a job in the session's folder); its result is filed under the files it ran on
+        if req.get("action") == "run":
+            return {"job": manager.proof_run(session)}
+        return {"proof": proofmod.verdict(session.meta), "check_cmd": proofmod.detect_check(engine.cwd)}
 
     if t == "review":
         info = session.meta.get("worktree")
@@ -3852,9 +3959,19 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         fut = asyncio.get_running_loop().create_future()
         desc = str(req.get("description") or f"git {kind}")[:600]
         name = str(req.get("name") or f"git {kind}")
+        proven = proofmod.verdict(session.meta, trees) if kind != "connector" else None
+        if proven:      # said with the request, on the desk and on the phone: is there a passing check on what is being pushed
+            desc = (desc + " · " + ("✓ " if proven["state"] == "checked" else "no check: " if proven["state"] in ("none", "stale") else "✗ ") + proven["text"].replace("`", ""))[:800]
         session.pending_review = {"rid": rid, "kind": kind, "trees": trees, "description": desc, "ts": time.time(), "future": fut, "key": key, "name": name}
         ev = {"t": "approval_request", "ts": time.time(), "id": rid, "name": name, "description": desc,
               "kind": "connector" if kind == "connector" else "review", "input": req.get("input") if kind == "connector" else {"trees": trees}}
+        if proven:
+            ev["proof"] = proven["state"]
+            if proven["state"] != "checked":
+                try:
+                    manager.proof_run(session, auto=True, pushing=True)
+                except Exception as exc:  # noqa: BLE001  the request must reach the owner whether or not the check could start
+                    log.info("no check for %s: %s", session.meta.get("name"), exc)
         manager._record(session, ev)
         manager.broadcast_sessions()
         manager.notify(f"{session.meta['name']} asks to {'open a site in its browser' if name == 'browser' else 'use a connector' if kind == 'connector' else kind}", desc[:200], session.id)
@@ -4294,6 +4411,7 @@ def _browser_save_shot(manager: Manager, session: Session, tab, png: bytes, labe
     path = os.path.join(updir, name)
     with open(path, "wb") as f:
         f.write(png)
+    proofmod.note_shot(session.meta)
     manager._record(session, {"t": "shot", "ts": time.time(), "name": name, "label": label[:160], "url": tab.url[:500], "title": tab.title[:160],
                               "mobile": tab.mobile, "by": by})
     return path

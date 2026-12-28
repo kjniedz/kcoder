@@ -5,6 +5,12 @@ is in `git log`.
 
 ## Unreleased
 
+- **Proof behind "done".** kcoder records which tests, builds and lints a session really ran and on exactly
+  which files. A mark beside the session says whether a check passed on the files as they are now, and it
+  turns yellow when the reply claims testing that did not happen. kcoder can run the project's own check
+  itself, and a push request says whether a check passed on what is being pushed.
+- **Less to review.** The changes view puts code first and folds lock files and build output away. Click a
+  line to comment on it and send all comments to the session at once.
 - **Errors, revenue, usage and uptime on the project page.** Connect a project to Sentry, PostHog, Stripe,
   RevenueCat or a web address and kcoder reads them itself: an errors card where **fix** starts a session with
   the stack trace, one line of numbers, a dot that says the site is up, and all of it in every report.
