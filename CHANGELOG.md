@@ -15,7 +15,8 @@ is in `git log`.
   width with their whole names. The header is pinned, which stops an iPhone Home Screen app drawing the top
   of the page blurred.
 - **Typing on the phone keeps the page still.** With the keyboard up the page fits the space above it: the
-  header stays, and the box you type in sits right over the keyboard instead of jumping or hiding behind it.
+  header stays, and the box you type in sits right over the keyboard instead of jumping or hiding behind it. The empty band under
+  that box on an iPhone is gone.
 
 ## 1.0.0 (2026-12-28)
 
