@@ -262,6 +262,7 @@ def handle_request(manager, session, t: str, req: dict) -> dict:
                 raise RequestError("the session is working; merge and delete the branch when it is idle")
             msg = merge_into_root(info, req.get("message"))
             if finish:      # the work is in the project now: the branch and its folder go, the session carries on in the project folder
+                manager.wtenv_down(session)
                 remove_worktree(info, delete_branch=True)
                 session.meta.pop("worktree", None)
                 session.engine.cwd = info["root"]
@@ -282,6 +283,7 @@ def handle_request(manager, session, t: str, req: dict) -> dict:
         if t == "discard":
             if session.engine.busy:
                 session.engine.interrupt()
+            manager.wtenv_down(session)
             remove_worktree(info, delete_branch=True)
             session.meta.pop("worktree", None)
             session.engine.cwd = info["root"]

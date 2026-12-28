@@ -356,7 +356,8 @@ class Engine:
         """Environment that lets `kcoder job` (and hooks) find this session and the daemon."""
         from . import paths
         sid = getattr(self, "sid", None)
-        return {"KCODER_SESSION": sid, "KCODER_DATA_DIR": paths.DATA_DIR, "KCODER_PORT": str(paths.DEFAULT_PORT)} if sid else {}
+        own = dict(getattr(self, "extra_env", None) or {})      # the worktree's own ports and settings (wtenv.py)
+        return {**own, "KCODER_SESSION": sid, "KCODER_DATA_DIR": paths.DATA_DIR, "KCODER_PORT": str(paths.DEFAULT_PORT)} if sid else own
 
     def system_prompt(self) -> str:
         from . import identity
@@ -368,6 +369,9 @@ class Engine:
             base += "\n\n# Project instructions\n\n" + extra
         if self.trust == TRUST_DRY:
             base += "\n\n" + DRY_RUN_PROMPT
+        note = getattr(self, "env_note", "")
+        if note:
+            base += "\n\n# This worktree\n\n" + note
         return base
 
     def truncate(self, index: int) -> None:

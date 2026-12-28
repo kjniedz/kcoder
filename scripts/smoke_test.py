@@ -212,7 +212,7 @@ info = wt.create_worktree(root, "step-one")
 open(os.path.join(info["path"], "b.txt"), "w").write("b\n")
 eng = types.SimpleNamespace(cwd=info["path"], scope=info["path"], busy=True)
 sess = types.SimpleNamespace(meta={"worktree": info, "cwd": info["path"], "needs_review": True}, engine=eng, dir=root, save_meta=lambda: None)
-man = types.SimpleNamespace(_record=lambda *a, **k: None, broadcast_sessions=lambda: None)
+man = types.SimpleNamespace(_record=lambda *a, **k: None, broadcast_sessions=lambda: None, wtenv_down=lambda *a: None)
 try:
     wt.handle_request(man, sess, "merge", {"finish": True}); out["busy"] = False
 except RequestError:
@@ -891,6 +891,93 @@ def main() -> int:
                       and bool((run1.get("job") or {}).get("id")) and p3.get("state") == "checked" and (p3.get("check") or {}).get("own") is True and p3.get("claim") is False
                       and (chg.get("proof") or {}).get("state") == "checked" and "print(1)" in str(chg.get("check_cmd")) and p4.get("state") == "failed", json.dumps([p1, p2, run1, p3, p4])[:900])
                 req("archive", sid=psid, force=True)
+                # what a worktree needs besides the code (.kcoder/worktree.json): secret files copied, folders linked, ports and
+                # env of its own, a setup command that waits for one yes per project, a teardown before the worktree goes
+                wtwork = os.path.join(tmp, "wtwork")
+                os.makedirs(os.path.join(wtwork, ".kcoder"))
+                os.makedirs(os.path.join(wtwork, "node_modules", "left-pad"))
+                py = sys.executable.replace("\\", "/")
+                with open(os.path.join(wtwork, ".kcoder", "worktree.json"), "w", encoding="utf-8") as f:
+                    json.dump({"copy": [".env", "../outside.txt", "missing.env"], "link": ["node_modules"], "ports": ["PORT", "API_PORT"],
+                               "env": {"DATABASE_URL": "postgres://localhost/shop_{name}", "N": "{n}"}, "write": ".env.local",
+                               "setup": f'"{py}" -c "import os; open(\'setup-ran\', \'w\').write(os.environ[\'PORT\'] + \' {{name}}\')"',
+                               "teardown": f'"{py}" -c "import os; open(r\'{{root}}/torn-{{n}}\', \'w\').write(os.environ[\'DATABASE_URL\'])"'}, f)
+                for name, body in ((".gitignore", ".env\nnode_modules\ntorn-*\n"), (".env", "SECRET=abc\n"), ("app.py", "print(1)\n")):
+                    with open(os.path.join(wtwork, name), "w", encoding="utf-8") as f:
+                        f.write(body)
+                with open(os.path.join(tmp, "outside.txt"), "w", encoding="utf-8") as f:
+                    f.write("not yours\n")
+                for a in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "first"]):
+                    subprocess.run(["git", *a], cwd=wtwork, env=dict(env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com"), capture_output=True, timeout=60)
+                mode()
+
+                def wsess(sid):
+                    return next((x for x in (req("list").get("sessions") or []) if x.get("id") == sid), {})
+
+                def wstate(sid, want, n=40):
+                    got = {}
+                    for _ in range(n):
+                        got = wsess(sid).get("wtenv") or {}
+                        if got.get("state") == want:
+                            break
+                        time.sleep(0.5)
+                    return got
+                wa = req("create", cwd=wtwork, provider="claude", model="opus", name="wt-a").get("session") or {}
+                wb = req("create", cwd=wtwork, provider="claude", model="opus", name="wt-b").get("session") or {}
+                ea, eb = wa.get("wtenv") or {}, wb.get("wtenv") or {}
+                pa, pb = (wa.get("worktree") or {}).get("path") or "", (wb.get("worktree") or {}).get("path") or ""
+                allports = list((ea.get("ports") or {}).values()) + list((eb.get("ports") or {}).values())
+
+                def rd(*parts):
+                    try:
+                        with open(os.path.join(*parts), encoding="utf-8") as f:
+                            return f.read()
+                    except OSError:
+                        return ""
+                clean = subprocess.run(["git", "status", "--porcelain"], cwd=pa or wtwork, capture_output=True, text=True, timeout=60).stdout.strip()
+                check("a worktree gets the project's secret files, ports and settings of its own, and nothing from outside the project",
+                      bool(pa) and pa != pb and len(set(allports)) == 4 and all(4400 <= int(x) <= 4999 for x in allports) and ea.get("n") != eb.get("n")
+                      and rd(pa, ".env") == "SECRET=abc\n" and rd(pb, ".env") == "SECRET=abc\n" and not os.path.exists(os.path.join(pa, "..", "outside.txt")) and ea.get("copied") == [".env"]
+                      and any("outside" in n for n in ea.get("notes") or []) and (WINDOWS or os.path.isdir(os.path.join(pa, "node_modules", "left-pad")))
+                      and f"PORT={ea['ports']['PORT']}" in rd(pa, ".env.local") and "shop_" in rd(pa, ".env.local") and "KCODER_" not in rd(pa, ".env.local") and clean == "",
+                      json.dumps([ea, eb, clean, rd(pa, ".env.local")])[:900])
+                check("a worktree's setup command waits for the owner's yes", ea.get("state") == "waiting" and eb.get("state") == "waiting" and not ea.get("approved")
+                      and not os.path.exists(os.path.join(pa, "setup-ran")), json.dumps([ea.get("state"), eb.get("state")]))
+                req("wtenv", sid=wa.get("id"), action="approve")
+                da, db_ = wstate(wa.get("id"), "done"), wstate(wb.get("id"), "done")
+                ran_a, ran_b = rd(pa, "setup-ran"), rd(pb, "setup-ran")
+                wc = req("create", cwd=wtwork, provider="claude", model="opus", name="wt-c").get("session") or {}
+                dc = wstate(wc.get("id"), "done")
+                check("one yes runs the setup in every waiting worktree of the project, with that worktree's own port, and in the next ones by itself",
+                      da.get("state") == "done" and db_.get("state") == "done" and ran_a.split(" ")[0] == str(ea["ports"]["PORT"]) and ran_b.split(" ")[0] == str(eb["ports"]["PORT"])
+                      and ran_a != ran_b and dc.get("state") == "done" and dc.get("approved") is True, json.dumps([da, ran_a, ran_b, dc])[:600])
+                with open(os.path.join(wtwork, ".kcoder", "worktree.json"), encoding="utf-8") as f:
+                    wcfg = json.load(f)
+                req("discard", sid=wa.get("id"))
+                torn = rd(wtwork, f"torn-{ea.get('n')}")
+                req("archive", sid=wb.get("id"), force=True)
+                back = {}
+                for _ in range(40):      # the archive frees the checkout in the background: resume answers once it is done
+                    back = req("resume", sid=wb.get("id")).get("session") or {}
+                    if back:
+                        break
+                    time.sleep(0.5)
+                torn_b = rd(wtwork, f"torn-{eb.get('n')}")
+                again = wstate(wb.get("id"), "done")
+                wcfg["setup"] = wcfg["setup"].replace("setup-ran", "setup-two")
+                with open(os.path.join(wtwork, ".kcoder", "worktree.json"), "w", encoding="utf-8") as f:
+                    json.dump(wcfg, f)
+                subprocess.run(["git", "commit", "-qam", "new setup"], cwd=wtwork, env=dict(env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com"), capture_output=True, timeout=60)
+                wd = req("create", cwd=wtwork, provider="claude", model="opus", name="wt-d").get("session") or {}
+                check("the teardown runs before a worktree goes; a resumed one is set up again; a changed command asks again",
+                      "shop_" in torn and not os.path.exists(pa) and not wsess(wa.get("id")).get("wtenv") and "shop_" in torn_b
+                      and again.get("state") == "done" and bool((back.get("wtenv") or {}).get("ports")) and (wd.get("wtenv") or {}).get("state") == "waiting",
+                      json.dumps([torn, torn_b, back.get("wtenv"), again, wd.get("wtenv")])[:700])
+                for x in (wa, wb, wc, wd):
+                    try:
+                        req("archive", sid=x.get("id"), force=True, delete=True)
+                    except Exception:  # noqa: BLE001
+                        pass
                 gone = req("business", action="remove", business=sbid)
                 check("removing a project forgets its services and its hooks", not [x for x in gone.get("signals") or [] if x["business"] == sbid] and not gone.get("hooks"), json.dumps(gone)[:300])
                 r = req("business", action="remove", business=bid)

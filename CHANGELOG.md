@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- **Worktrees that can run the app.** A project says once, in `.kcoder/worktree.json`, what each worktree needs
+  besides the code: secret files to copy, folders to link, ports and a database name of its own, a setup command
+  and a teardown. Sessions working side by side no longer share a port or a database. The two commands run
+  only after you have read them and said yes, once per project.
 - **Proof behind "done".** kcoder records which tests, builds and lints a session really ran and on exactly
   which files. A mark beside the session says whether a check passed on the files as they are now, and it
   turns yellow when the reply claims testing that did not happen. kcoder can run the project's own check

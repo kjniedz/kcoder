@@ -112,6 +112,7 @@ class Preview:
         cmd = self.spec["command"].format(port=self.port)
         env = dict(os.environ, PORT=str(self.port), HOST="127.0.0.1", BROWSER="none", CI="1", FORCE_COLOR="0")
         env["PATH"] = appmod.full_path()
+        env.update({k: str(v) for k, v in (getattr(self, "extra_env", None) or {}).items() if k != "PORT"})      # the worktree's own settings (wtenv.py); the pane keeps its port
         env.pop("KCODER_DATA_DIR", None)
         log = open(self.log_path, "a")
         log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} kcoder preview: {cmd} (port {self.port})\n")

@@ -3027,8 +3027,9 @@ function waitingItems() {
     } else if (s.status === 'waiting') items.push({ kind: 'question', sid: s.id, name: s.name, desc: s.title || 'waiting for your answer', ts: s.last_activity || 0 });
     if (s.needs_review) items.push({ kind: 'review', sid: s.id, name: s.name, desc: 'changes wait for your review' + (s.proven ? ' · ' + (s.proven.state === 'checked' ? '✓ ' : s.proven.state === 'failed' ? '✗ ' : '') + s.proven.text.replace(/`/g, '') : ''), ts: s.last_activity || 0 });
     if (s.status === 'error') items.push({ kind: 'error', sid: s.id, name: s.name, desc: lastErrorText(s.id) || 'the last turn failed', ts: s.last_activity || 0 });
+    if (s.wtenv && s.wtenv.state === 'waiting') items.push({ kind: 'setup', sid: s.id, name: s.name, desc: 'worktree setup waits for your yes: ' + (s.wtenv.setup || ''), ts: s.created || 0 });
   }
-  const rank = { approval: 0, question: 1, review: 2, error: 3 };
+  const rank = { approval: 0, question: 1, review: 2, error: 3, setup: 4 };
   return items.sort((a, b) => rank[a.kind] - rank[b.kind] || a.ts - b.ts);
 }
 // show one waiting item: approvals and questions in a pane, reviews in the changes view, errors in their details
@@ -3038,6 +3039,7 @@ function showWaiting(it) {
   if (it.kind === 'draft') { draftDialog(it.draft); return; }
   if (it.kind === 'review') { changesDialog(it.sid); return; }
   if (it.kind === 'error') { errorDialog(it.sid); return; }
+  if (it.kind === 'setup') { wtSetupDialog(it.sid); return; }
   state.sid = it.sid;
   if (state.view === 'chat') assignPane(state.layout.focus, it.sid);
   else { if (state.view !== 'wall') setView('wall'); focusPane(it.sid); }
@@ -3063,7 +3065,7 @@ function renderInbox() {
   const row = (it, i) => `<div class="item${i === sel ? ' sel' : ''}" data-i="${i}"><span class="sess">${esc(it.name)}</span><span class="kind ${it.kind}">${it.kind}</span><code${it.kind === 'error' ? ' class="warn"' : ''}>${esc(it.desc)}</code><span class="meta">${age(it.ts)} ago</span>` +
     (it.kind === 'approval' ? `<button class="primary" data-ap="1" data-sid="${it.sid}" data-rid="${esc(it.rid)}">yes</button><button class="danger" data-ap="0" data-sid="${it.sid}" data-rid="${esc(it.rid)}">no</button>`
       : it.kind === 'review' ? `<button class="primary" data-go="${i}">changes</button>` : it.kind === 'error' ? `<button data-go="${i}">details</button>` : `<button class="primary" data-go="${i}">${it.kind === 'report' ? 'read' : it.kind === 'draft' ? 'review' : 'open'}</button>`) + '</div>';
-  const html = `<h2>inbox <span class="help">${n('approval')} approval${n('approval') === 1 ? '' : 's'}${n('question') ? ` · ${n('question')} question${n('question') === 1 ? '' : 's'}` : ''}${n('review') ? ` · ${n('review')} in review` : ''}${n('error') ? ` · ${n('error')} error${n('error') === 1 ? '' : 's'}` : ''}${n('draft') ? ` · ${n('draft')} draft${n('draft') === 1 ? '' : 's'}` : ''}${n('report') ? ` · ${n('report')} report${n('report') === 1 ? '' : 's'}` : ''} · ↑↓ move · ↩ open · esc</span><span class="spacer"></span>${n('approval') > 1 ? '<button data-ib="all" title="Approve every pending tool call in the list">approve all</button>' : ''}<button data-x="close">✕</button></h2>` +
+  const html = `<h2>inbox <span class="help">${n('approval')} approval${n('approval') === 1 ? '' : 's'}${n('question') ? ` · ${n('question')} question${n('question') === 1 ? '' : 's'}` : ''}${n('review') ? ` · ${n('review')} in review` : ''}${n('error') ? ` · ${n('error')} error${n('error') === 1 ? '' : 's'}` : ''}${n('setup') ? ` · ${n('setup')} setup${n('setup') === 1 ? '' : 's'}` : ''}${n('draft') ? ` · ${n('draft')} draft${n('draft') === 1 ? '' : 's'}` : ''}${n('report') ? ` · ${n('report')} report${n('report') === 1 ? '' : 's'}` : ''} · ↑↓ move · ↩ open · esc</span><span class="spacer"></span>${n('approval') > 1 ? '<button data-ib="all" title="Approve every pending tool call in the list">approve all</button>' : ''}<button data-x="close">✕</button></h2>` +
     `<div class="list">${items.map(row).join('') || '<div class="empty-row">nothing waiting on you</div>'}</div>`;
   state.inboxItems = items;
   if (state.dialog === 'inbox') { $('#overlay .dialog').innerHTML = html; }
@@ -3155,7 +3157,7 @@ async function openNewSession(pre = {}) {
     const fields = { cwd: spec, provider: provSel.value, trust: $('#ns-trust', d).value, name: $('#ns-name', d).value.trim() || undefined, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked, step: pre.step || undefined };
     if (/^(https?:\/\/github\.com\/|git@github\.com:)?[\w.-]+\/[\w.-]+\/?$/.test(spec) && !spec.startsWith('/') && !spec.startsWith('~') && !spec.startsWith('.')) status.textContent = 'cloning ' + spec + '…';
     $('[data-x="ok"]', d).disabled = true; if (!pre.step) localStorage.setItem('kcoder.ns.wt', fields.worktree ? '1' : '0');
-    try { const r = await request('create', fields); closeDialog(); state.repoCache = null; state.sid = r.session.id; localStorage.setItem('kcoder.sid', r.session.id); loadEvents(r.session.id, -1); if (state.view === 'wall') focusPane(r.session.id); else if (state.view === 'chat') assignPane(pre.pane != null ? pre.pane : state.layout.focus, r.session.id); toast('started ' + r.session.name + ' in ' + shortHome(r.session.cwd), 'ok'); }
+    try { const r = await request('create', fields); closeDialog(); state.repoCache = null; state.sid = r.session.id; localStorage.setItem('kcoder.sid', r.session.id); loadEvents(r.session.id, -1); if (state.view === 'wall') focusPane(r.session.id); else if (state.view === 'chat') assignPane(pre.pane != null ? pre.pane : state.layout.focus, r.session.id); toast('started ' + r.session.name + ' in ' + shortHome(r.session.cwd), 'ok'); if (r.session.wtenv && r.session.wtenv.state === 'waiting') { state.sessions.set(r.session.id, Object.assign(state.sessions.get(r.session.id) || {}, r.session)); wtSetupDialog(r.session.id); } }
     catch (e) { toast(e.message, 'err'); status.textContent = e.message; $('[data-x="ok"]', d).disabled = false; }
   };
   d.addEventListener('click', async (e) => { const b = e.target.closest('[data-x]'); if (!b) return;
@@ -3410,6 +3412,27 @@ function maybeMorningBrief() {
 
 // ---- what went wrong: the last error of a session, with send-again and a copyable report ----
 function lastErrorText(sid) { const st = state.events.get(sid); if (!st) return ''; for (let i = st.list.length - 1; i >= 0; i--) if (st.list[i].t === 'error') return st.list[i].text || ''; return ''; }
+// A project's .kcoder/worktree.json may name a setup and a teardown command. They come from a file in the
+// repository, so they run only after one yes per project (asked again when the commands change).
+function wtSetupDialog(sid) {
+  const s = state.sessions.get(sid); const w = s && s.wtenv; if (!w) return;
+  const ports = Object.entries(w.ports || {}).map(([k, v]) => `${k}=${v}`).join('  ');
+  const d = openDialog(`<h2>worktree setup<span class="help">${esc(s.name)} · ${esc(shortHome((s.worktree || {}).root || s.cwd || ''))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body">
+      <div class="help plain">This project's <code>.kcoder/worktree.json</code> asks kcoder to run a command in every new worktree, and another before a worktree is removed. Read them once: after your yes they run by themselves for this project, until the file changes them.</div>
+      <div class="label-h">when a worktree is made</div><pre class="trail">${esc(w.setup || '(nothing)')}</pre>
+      ${w.teardown ? `<div class="label-h">before it is removed</div><pre class="trail">${esc(w.teardown)}</pre>` : ''}
+      ${ports ? `<div class="help plain">This worktree's own ports: <code>${esc(ports)}</code></div>` : ''}
+    </div>
+    <div class="foot"><span class="help plain" id="su-status"></span><span class="spacer" style="flex:1"></span><button data-x="close">not now</button><button class="primary" data-x="yes">run it</button></div>`, 'wtsetup');
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    if (x.dataset.x !== 'yes') { closeDialog(); return; }
+    x.disabled = true;
+    try { const r = await request('wtenv', { sid, action: 'approve' }); if (r.wtenv) s.wtenv = r.wtenv; closeDialog(); toast('setup is running as a job in ' + s.name, 'ok'); renderAll(); }
+    catch (err) { x.disabled = false; $('#su-status', d).textContent = err.message || String(err); }
+  });
+}
 async function errorDialog(sid) {
   const s = state.sessions.get(sid) || state.chats.find((c) => c.id === sid) || { id: sid, name: sid };
   const d = openDialog(`<h2>${esc(s.name || sid)} · what went wrong<span class="spacer"></span><button data-x="close">✕</button></h2><div class="body"><div class="help plain" id="err-body">loading…</div></div>

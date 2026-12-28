@@ -28,6 +28,41 @@ creates a **draft** PR with a description written from the session's work);
 **discard** deletes the worktree and branch. Archiving a session commits its
 work as a checkpoint on the branch; resuming recreates the worktree.
 
+**What a worktree needs to run the app.** A worktree gets the tracked files and
+nothing else: no `.env`, no dependencies, and the same port and local database
+as every other checkout. A project says what each worktree needs in
+`.kcoder/worktree.json`, committed with the project:
+
+```json
+{
+  "copy": [".env"],
+  "link": ["node_modules"],
+  "ports": ["PORT", "API_PORT"],
+  "env": {"DATABASE_URL": "postgres://localhost/shop_{name}"},
+  "write": ".env.local",
+  "setup": "npm ci && createdb shop_{name}",
+  "teardown": "dropdb --if-exists shop_{name}"
+}
+```
+
+- `copy`: files copied from the project folder (the secrets git does not
+  track). `link`: folders linked from it instead of installed again. Both stay
+  inside the project; a path that points outside is refused and said.
+- `ports`: each name gets a free port that no other session has. `env`: more
+  settings. Both reach everything the session runs (its commands, its jobs,
+  its dev server), and `write` also puts them in a dotenv file in the worktree
+  for tools that read one. The agent is told to use them.
+- `{name}` is the worktree's name in letters, digits and underscores (safe in
+  a database name), `{n}` a small number unique among the project's worktrees,
+  `{port}` the first port, `{PORT}` each named one, `{path}` the worktree and
+  `{root}` the project folder.
+- `setup` runs as a job when the worktree is made, `teardown` before it is
+  removed or archived. They are commands from a file in the repository, so
+  nothing runs until you have read them and said yes, once per project; the
+  inbox shows the request. A changed command asks again.
+- Copied and linked files and the dotenv file are kept out of git in that
+  worktree, so they never land in a commit.
+
 **Proof behind "done".** An agent that says "all tests pass" may have run
 them before its last edit, or not at all. kcoder watches what a session
 actually runs (tests, builds, lints, type checks, in its shell tool or as a

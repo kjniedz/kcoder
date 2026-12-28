@@ -64,6 +64,7 @@ from . import schedules as schedmod
 from . import business as bizmod
 from . import signals as sigmod
 from . import proof as proofmod
+from . import wtenv as wtenvmod
 from . import triggers as trigmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
@@ -408,16 +409,22 @@ class Manager:
                 elif orphan:
                     self._kill_orphan(int(orphan), meta.get("name"))
                 info = meta.get("worktree")
+                back = False
                 if info and not wt.is_attached(info):
                     try:
                         meta["worktree"] = wt.reattach_worktree(info)
                         meta["cwd"] = info["path"]
+                        meta.pop("wtenv", None)
+                        back = True
                     except wt.GitError as exc:
                         log.warning("session %s: worktree not reattached: %s", sid, exc)
                         if not os.path.isdir(meta.get("cwd") or ""):
                             meta["cwd"] = info.get("root") if os.path.isdir(info.get("root") or "") else os.path.expanduser("~")
                 session = self._build_session(meta, messages)
                 self._install_hooks(session.meta)
+                if back:
+                    self.sessions[sid] = session
+                    self.wtenv_up(session)
                 try:       # jobs the last kcoderd left running carry on; the ones that ended meanwhile report now
                     kept = jobsmod.adopt(self, session)
                     if kept:
@@ -703,6 +710,7 @@ class Manager:
             env.update(identity.git_env())
         except Exception:  # noqa: BLE001
             pass
+        env.update({k: str(v) for k, v in (getattr(session.engine, "extra_env", None) or {}).items()})      # the worktree's own ports and settings
         env.update(KCODER_SESSION=session.id, KCODER_DATA_DIR=paths.DATA_DIR, KCODER_PORT=str(paths.DEFAULT_PORT), FORCE_COLOR="0", CI="1")
         env.pop("KCODER_SOCKET", None)
         job = jobsmod.Job(self, session, jid, cmd, name, session.engine.cwd, env)
@@ -737,6 +745,13 @@ class Manager:
         self.broadcast_sessions()      # the background tab lists every job by its snapshot
         secs = round((job.ended or time.time()) - job.started)
         tail = job.tail_text(40)
+        if getattr(job, "wtenv", False) and isinstance(session.meta.get("wtenv"), dict):      # the worktree's setup command ended
+            rec = session.meta["wtenv"]
+            rec["state"] = "done" if job.exit == 0 else "failed"
+            session.engine.env_note = self._wtenv_note(rec)
+            if job.exit != 0:
+                self._record(session, {"t": "notice", "ts": time.time(), "text": f"the worktree's setup failed (exit {job.exit}): {tail[-400:]}"})
+            session.save_meta()
         own = bool(getattr(job, "proof_own", False))
         if (own or proofmod.check_kind(job.cmd)) and job.status != "stopped" and job.exit is not None:
             self.loop.run_in_executor(None, self.proof_check, session, job.cmd, job.exit == 0, None, job.exit, own)
@@ -1010,6 +1025,9 @@ class Manager:
         engine.on_proc = lambda p, sid=sid: self.loop.call_soon_threadsafe(self._note_proc, sid, getattr(p, "pid", None))
         engine.scope = (meta.get("worktree") or {}).get("path")
         engine.extra_dirs = list(meta.get("extra_dirs") or [])     # folders beside its own that it may read (a business routine's projects)
+        if isinstance(meta.get("wtenv"), dict) and meta.get("worktree"):      # the worktree's own ports and settings
+            engine.extra_env = dict(meta["wtenv"].get("env") or {})
+            engine.env_note = self._wtenv_note(meta["wtenv"])
         engine.before_turn = lambda idx, sid=sid: self._checkpoint(sid, idx)
         engine.router = lambda text, ctx, prov=provider: routing.pick(prov, text, ctx, self.cfg)
         # by the weekly meter and forecast of the Claude account the session runs on
@@ -1083,9 +1101,91 @@ class Manager:
         self._record(session, {"t": "system", "ts": now, "text": f"session {name} created in {where}"})
         if wt_note:
             self._record(session, {"t": "notice", "ts": now, "text": wt_note})
+        self.wtenv_up(session)
         self.broadcast_sessions()
         self.broadcast_chats()
         return session
+
+    # -- what a worktree needs besides the code (wtenv.py) ------------------------------
+
+    @staticmethod
+    def _wtenv_note(rec: dict) -> str:
+        """What the session's agent is told about its worktree's own settings."""
+        names = [f"{k}={v}" for k, v in (rec.get("ports") or {}).items()] + [k for k in (rec.get("env") or {}) if k not in (rec.get("ports") or {}) and not k.startswith("KCODER_")]
+        out = []
+        if names:
+            out.append("kcoder gave this worktree ports and settings of its own, already set in your environment: " + ", ".join(names)
+                       + ". Use them instead of the project's defaults when you run the app, its tests or its database, so that sessions working side by side do not collide.")
+        if rec.get("setup") and rec.get("state") in ("running", "done", "failed"):
+            out.append(f"Its setup command (`{rec['setup'][:200]}`) " + ("is running as a background job: wait for it with `kcoder job wait " + str(rec.get("job") or 1) + "` before you run the app or its tests."
+                                                                   if rec["state"] == "running" else "has run." if rec["state"] == "done" else "failed: read `kcoder job tail " + str(rec.get("job") or 1) + "` before you rely on installed dependencies."))
+        elif rec.get("setup"):
+            out.append(f"Its setup command (`{rec['setup'][:200]}`) has not run: the owner has not approved it yet. Dependencies may be missing; say so rather than installing them yourself in another way.")
+        return " ".join(out)
+
+    def wtenv_up(self, session: Session) -> None:
+        """A worktree was made, or attached again: give it what the project's .kcoder/worktree.json says it needs
+        (secret files, linked folders, ports and env of its own), then run its setup when the owner has approved it."""
+        info = session.meta.get("worktree")
+        if not info or not wt.is_attached(info):
+            return
+        try:
+            cfg = wtenvmod.load(info["root"])
+            if cfg is None:
+                return
+            others = [s.meta.get("wtenv") or {} for s in self.sessions.values() if s is not session]
+            ports = {int(p) for o in others for p in (o.get("ports") or {}).values()}
+            ns = {o.get("n") for s, o in ((s, s.meta.get("wtenv") or {}) for s in self.sessions.values() if s is not session) if (s.meta.get("worktree") or {}).get("root") == info["root"]}
+            rec = wtenvmod.prepare(info["root"], info, cfg, ports, ns)
+        except (wtenvmod.WtEnvError, OSError) as exc:
+            self._record(session, {"t": "notice", "ts": time.time(), "text": f"worktree settings were not applied: {exc}"})
+            return
+        session.meta["wtenv"] = rec
+        session.engine.extra_env = dict(rec["env"])
+        if session.preview is not None:
+            session.preview.extra_env = dict(rec["env"])
+        said = wtenvmod.summary(rec)
+        if said:
+            self._record(session, {"t": "system", "ts": time.time(), "text": f"worktree settings: {said}"})
+        for n in rec.get("notes") or []:
+            self._record(session, {"t": "notice", "ts": time.time(), "text": f"worktree settings: {n}"})
+        self.wtenv_run(session)
+        session.engine.env_note = self._wtenv_note(rec)
+        session.save_meta()
+
+    def wtenv_run(self, session: Session) -> None:
+        rec = session.meta.get("wtenv") or {}
+        if not rec.get("setup") or rec.get("state") in ("running", "done"):
+            return
+        if not rec.get("approved"):
+            rec["state"] = "waiting"
+            self._record(session, {"t": "notice", "ts": time.time(), "text": f"this project's worktree setup has not run: it waits for your approval (`{rec['setup'][:200]}`)"})
+            return
+        info = self.start_job(session, rec["setup"], "setup")
+        job = session.jobs.get(info["id"])
+        if job is not None:
+            job.wtenv = True
+        rec.update(state="running", job=info["id"])
+        session.engine.env_note = self._wtenv_note(rec)
+
+    def wtenv_down(self, session_or_meta) -> None:
+        """Before a worktree goes (archive, delete, discard, merge and delete): run its teardown. Safe on any thread."""
+        meta = session_or_meta.meta if isinstance(session_or_meta, Session) else session_or_meta
+        rec, info = meta.get("wtenv"), meta.get("worktree")
+        if not rec or not info:
+            return
+        try:
+            env = dict(os.environ)
+            env["PATH"] = appmod.full_path()
+            bad = wtenvmod.teardown(info, rec, env)
+            if bad:
+                log.warning("worktree teardown for %s: %s", meta.get("name"), bad)
+        except Exception as exc:  # noqa: BLE001  the worktree goes whether or not its teardown worked
+            log.warning("worktree teardown for %s failed: %s", meta.get("name"), exc)
+        meta.pop("wtenv", None)
+        if isinstance(session_or_meta, Session):
+            session_or_meta.engine.extra_env = {}
+            session_or_meta.engine.env_note = ""
 
     def _prepare(self, cwd: str, name: str, worktree: bool | None, start: str | None) -> dict:
         """The git part of creating a session: which repo the folder is in, and its worktree.
@@ -1176,12 +1276,15 @@ class Manager:
         cwd = meta.get("cwd") or os.getcwd()
         info = meta.get("worktree")
         note = None
+        back = False
         if info and not wt.is_attached(info):
             try:
                 meta["worktree"] = wt.reattach_worktree(info)
                 meta["cwd"] = cwd = info["path"]
                 note = f"worktree restored from branch {info['branch']}"
                 self._install_hooks(meta)
+                meta.pop("wtenv", None)
+                back = True
             except wt.GitError as exc:
                 note = f"worktree could not be restored ({exc})"
         if not os.path.isdir(cwd):
@@ -1197,6 +1300,8 @@ class Manager:
             session.events.extend(events)
         session.save_meta()
         self._record(session, {"t": "system", "ts": time.time(), "text": "chat resumed" + (f"; {note}" if note else "")})
+        if back or (session.meta.get("worktree") and not session.meta.get("wtenv")):
+            self.wtenv_up(session)      # its ports, its secret files and its setup again
         self.broadcast_sessions()
         self.broadcast_chats()
         return session
@@ -1280,6 +1385,8 @@ class Manager:
     def _archive_git(self, sid: str, meta: dict, delete: bool) -> None:
         """The slow part, safe on a worker thread: free the checkout, or remove everything."""
         wt_info = meta.get("worktree")
+        if wt_info and wt.is_attached(wt_info):
+            self.wtenv_down(meta)      # its database, its containers: gone before the folder is
         if delete:
             self._remove_chat_files(sid, wt_info, True)
         elif wt_info:
@@ -3801,6 +3908,29 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 "needs_review": bool(session.meta.get("needs_review")), "proof": proofmod.verdict(session.meta),
                 "check_cmd": proofmod.detect_check(engine.cwd)}
 
+    if t == "wtenv":
+        # the worktree's setup and teardown commands come from a file in the repository: they run once the owner said yes
+        info = session.meta.get("worktree")
+        rec = session.meta.get("wtenv")
+        if not info or not isinstance(rec, dict):
+            raise RequestError("this session's worktree has no settings of its own")
+        if req.get("action") == "approve":
+            try:
+                cfg = wtenvmod.load(info["root"])
+            except wtenvmod.WtEnvError as exc:
+                raise RequestError(str(exc)) from None
+            if cfg is None:
+                raise RequestError("the project no longer has a .kcoder/worktree.json")
+            wtenvmod.approve(info["root"], cfg)
+            for other in manager.sessions.values():      # every session of this project that was waiting for the same yes
+                orec = other.meta.get("wtenv")
+                if isinstance(orec, dict) and (other.meta.get("worktree") or {}).get("root") == info["root"] and not orec.get("approved"):
+                    orec["approved"] = True
+                    manager.wtenv_run(other)
+                    other.save_meta()
+            manager.broadcast_sessions()
+        return {"wtenv": session.meta.get("wtenv")}
+
     if t == "proof":
         # run the project's own check now (a job in the session's folder); its result is filed under the files it ran on
         if req.get("action") == "run":
@@ -4161,7 +4291,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
 
     if t in ("git", "pull", "merge", "pr", "discard", "commit"):
         # merge / PR can take minutes (screenshots, a model-written description): keep the loop free
-        if t in ("pr", "merge", "pull"):
+        if t in ("pr", "merge", "pull", "discard"):      # (a discard may run the worktree's teardown first)
             result = await asyncio.get_running_loop().run_in_executor(None, wt.handle_request, manager, session, t, req)
         else:
             result = wt.handle_request(manager, session, t, req)
