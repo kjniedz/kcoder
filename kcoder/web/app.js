@@ -2594,13 +2594,20 @@ function renderTodayView() {
     const facts = state.bizFacts || {};
     const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p).length;
     const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
-      const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? 'not a git repository' : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
+      const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? (f.files ? `<b>${f.files}${f.files >= 2000 ? '+' : ''}</b> file${f.files === 1 ? '' : 's'}${f.recent && f.recent[0] ? ` · <span class="dim" title="${esc(f.recent.map((x) => x.name).join('\n'))}">last changed ${esc(f.recent[0].name)}, ${age(f.recent[0].ts)} ago</span>` : ''}` : 'no files yet') : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
       return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span>${deployNod(f && f.deploy)}<span class="what">${f && f.deploy && f.deploy.state === 'failed' ? '<span class="warn">deploy failed</span> · ' : ''}${line}</span>${n ? `<button class="link" data-td-live="${esc(p)}" title="Show these sessions">${n} session${n === 1 ? '' : 's'}</button>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no folders: add some with edit</div>';
     const heads = shown.map((b) => `<div class="biz-head"><b>${esc(b.name)}</b><span class="dim">${esc(b.about || '')}</span><span class="spacer"></span><span class="dim path" title="The notes folder: about.md and the reports">${esc(shortHome(b.notes))}</span><button data-td-biz-edit="${b.id}">edit</button></div>`).join('');
     // the newest report's next steps, on the page itself: what to do is read without opening anything
     const newest = reports[0]; const NP = newest ? reportPartsOf(newest.id) : null; const nb = newest && list.find((x) => x.id === newest.business);
     const stepsCard = NP && NP.steps.length ? `<div class="card steps-card"><h3>next steps <span class="dim">${esc(newest.name)}${!sel && list.length > 1 ? ' · ' + esc(bname(newest.business)) : ''} · ${esc(dayTime(newest.ts))}</span><span class="spacer"></span><button data-td-copy="${newest.id}" title="Copy only these steps, numbered, without the rest of the report">copy steps</button><button data-td-report="${newest.id}">read</button></h3>${stepsHtml(NP.steps, nb, newest.id)}</div>` : '';
-    html += `<div class="today-biz">${heads}</div>${stepsCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
+    // the project's sessions, each with where it stands: what was started from this page is followed from this page
+    const rankS = { needs: 0, failed: 1, working: 2, review: 3, paused: 4, idle: 5, done: 6 };
+    const mine = Array.from(state.sessions.values()).filter((s) => !s.archived && folders.has((s.project || {}).path)).map((s) => ({ s, st: sessState(s) })).sort((a, b) => rankS[a.st[0]] - rankS[b.st[0]] || (b.s.last_activity || 0) - (a.s.last_activity || 0));
+    const fresh = Date.now() / 1000 - 12 * 3600; const firstFolder = Array.from(folders)[0] || '';
+    const all = mine.length;
+    mine.splice(0, mine.length, ...mine.filter(({ s, st }) => s.step || (s.last_activity || 0) > fresh || !/^(idle|done|paused)$/.test(st[0])).slice(0, 8));
+    const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="st ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
+    html += `<div class="today-biz">${heads}</div>${stepsCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
 }
@@ -2622,7 +2629,8 @@ document.addEventListener('click', async (e) => {
   if ((b = t('[data-td-url]'))) { openExternal(b.dataset.tdUrl); return; }
   if ((b = t('[data-td-session]'))) { openNewSession({ cwd: b.dataset.tdSession }); return; }
   if ((b = t('[data-td-copy]'))) { const P = reportPartsOf(b.dataset.tdCopy); if (P) copySteps(P.steps); return; }
-  if ((b = t('[data-step]'))) { const P = reportPartsOf(b.dataset.rep); const r = ((state.biz || {}).reports || []).find((x) => x.id === b.dataset.rep); if (P && r) startStep(P.steps[Number(b.dataset.step)], bizList().find((x) => x.id === r.business)); return; }
+  if ((b = t('[data-step-open], [data-td-open]'))) { openSessionFromPage(b.dataset.stepOpen || b.dataset.tdOpen); return; }
+  if ((b = t('[data-step]'))) { const P = reportPartsOf(b.dataset.rep); const r = ((state.biz || {}).reports || []).find((x) => x.id === b.dataset.rep); if (P && r) startStep(P.steps[Number(b.dataset.step)], bizList().find((x) => x.id === r.business), r.id, Number(b.dataset.step)); return; }
   if ((b = t('[data-td-live]'))) { showProjectSessions(b.dataset.tdLive); return; }
   if ((b = t('[data-td-report]'))) { reportDialog(b.dataset.tdReport); return; }
 });
@@ -2660,10 +2668,31 @@ const stepsText = (steps) => steps.map((s, i) => `${i + 1}. ${s.do}`).join('\n')
 async function copySteps(steps) { try { await navigator.clipboard.writeText(stepsText(steps)); toast(`copied ${steps.length} step${steps.length === 1 ? '' : 's'}`, 'ok'); } catch (e) { toast('could not copy: ' + e.message, 'err'); } }
 function stepsHtml(steps, biz, rid) {
   const cwd = biz && (biz.folders || [])[0];
-  return steps.map((s, i) => `<div class="step"><span class="n">${i + 1}</span><span class="do">${esc(s.do)}${s.why ? ` <span class="why">${esc(s.why)}</span>` : ''}</span>${cwd ? `<button data-step="${i}" data-rep="${esc(rid)}" title="Open a new session in ${esc(shortHome(cwd))} with this step as its first task. Nothing runs until you press start.">start</button>` : ''}</div>`).join('');
+  const stepBtn = (i) => { const ss = stepSession(rid, i);
+    if (ss) { const [cls, label] = sessState(ss); const now = sessDoing(ss); return `<button class="st ${cls}" data-step-open="${esc(ss.id)}" title="${esc(ss.name)}${now ? ': ' + esc(now.slice(0, 200)) : ''}&#10;(click to open the session)">${label}</button>`; }
+    return cwd ? `<button data-step="${i}" data-rep="${esc(rid)}" title="Open a new session in ${esc(shortHome(cwd))} with this step as its first task. Nothing runs until you press start.">start</button>` : ''; };
+  return steps.map((s, i) => `<div class="step"><span class="n">${i + 1}</span><span class="do">${esc(s.do)}${s.why ? ` <span class="why">${esc(s.why)}</span>` : ''}</span>${stepBtn(i)}</div>`).join('');
 }
 // a step becomes the first task of a new session, shown in the dialog to edit: it never starts by itself
-function startStep(step, biz) { const cwd = biz && (biz.folders || [])[0]; if (!step || !cwd) return; if (state.dialog) closeDialog(); openNewSession({ cwd, task: step.do }); }
+function startStep(step, biz, rid, n) { const cwd = biz && (biz.folders || [])[0]; if (!step || !cwd) return; if (state.dialog) closeDialog(); openNewSession({ cwd, task: step.do, step: rid ? { report: rid, n, text: step.do } : undefined }); }
+// the session a step was started in (the newest, when it was started twice), live or archived
+function stepSession(rid, n) {
+  const hit = (s) => s && s.step && s.step.report === rid && Number(s.step.n) === n;
+  const live = Array.from(state.sessions.values()).filter(hit).sort((a, b) => (b.created || 0) - (a.created || 0))[0];
+  return live || (state.chats || []).find(hit) || null;
+}
+// one word for where a session stands, and the class that colours it
+function sessState(s) {
+  if (!state.sessions.has(s.id)) return ['done', 'done'];
+  if (s.pending_approval || s.status === 'waiting') return ['needs', 'needs you'];
+  if (s.status === 'error') return ['failed', 'failed'];
+  if (s.status === 'working') return ['working', 'working'];
+  if (s.needs_review) return ['review', 'to review'];
+  if (s.status === 'paused') return ['paused', 'paused'];
+  return s.title ? ['done', 'done'] : ['idle', 'idle'];
+}
+const sessDoing = (s) => (s.status === 'working' ? (s.doing || []).map((x) => (typeof x === 'string' ? x : (x && (x.description || x.name)) || '')).filter(Boolean).pop() || 'working…' : (s.title && s.title !== s.name ? s.title : ''));
+function openSessionFromPage(sid) { if (state.dialog) closeDialog(); state.sid = sid; if (state.view !== 'chat') setView('chat'); openChat(sid); }
 // from a project's page to its sessions: the sessions tab, with that folder's group open and in view
 function showProjectSessions(path) {
   const p = (state.projects || []).find((x) => x.path === path);
@@ -2685,10 +2714,11 @@ async function reportDialog(rid) {
     <div class="foot"><span class="help plain">${r.file ? 'saved as ' + esc(shortHome(r.file)) : ''}</span><span class="spacer" style="flex:1"></span>${P.steps.length ? '<button class="primary" data-x="steps" title="Copy only the next steps, numbered, without the rest of the report">copy steps</button>' : ''}<button data-x="copy" title="Copy the whole report">copy all</button>${known ? '<button data-x="run" title="The session that wrote it: everything it read and thought along the way, and where to ask a follow-up">open the run</button>' : ''}<button data-x="unread">mark unread</button><button class="danger" data-x="delete" title="Takes it out of this list. The copy in the notes folder stays.">remove</button></div>`, 'report');
   d.classList.add('reportdlg');
   d.addEventListener('click', async (e) => {
-    const x = e.target.closest('[data-x], [data-step]'); if (!x) return;
+    const x = e.target.closest('[data-x], [data-step], [data-step-open]'); if (!x) return;
     const act = x.dataset.x;
     try {
-      if (x.dataset.step) { startStep(P.steps[Number(x.dataset.step)], b); return; }
+      if (x.dataset.stepOpen) { openSessionFromPage(x.dataset.stepOpen); return; }
+      if (x.dataset.step) { startStep(P.steps[Number(x.dataset.step)], b, r.id, Number(x.dataset.step)); return; }
       if (act === 'steps') { copySteps(P.steps); return; }
       if (act === 'copy') { await navigator.clipboard.writeText(r.text || ''); toast('copied', 'ok'); return; }
       if (act === 'run') { closeDialog(); if (state.view !== 'chat') setView('chat'); openChat(r.sid); return; }
@@ -2962,7 +2992,7 @@ async function openNewSession(pre = {}) {
   setTimeout(() => $('#ns-task', d).focus(), 20);
   const submit = async () => {
     const spec = cwdIn.value.trim();
-    const fields = { cwd: spec, provider: provSel.value, trust: $('#ns-trust', d).value, name: $('#ns-name', d).value.trim() || undefined, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked };
+    const fields = { cwd: spec, provider: provSel.value, trust: $('#ns-trust', d).value, name: $('#ns-name', d).value.trim() || undefined, task: $('#ns-task', d).value.trim(), queue: $('#ns-queue', d).value.split('\n').map((x) => x.trim()).filter(Boolean), worktree: $('#ns-wt', d).checked, step: pre.step || undefined };
     if (/^(https?:\/\/github\.com\/|git@github\.com:)?[\w.-]+\/[\w.-]+\/?$/.test(spec) && !spec.startsWith('/') && !spec.startsWith('~') && !spec.startsWith('.')) status.textContent = 'cloning ' + spec + '…';
     $('[data-x="ok"]', d).disabled = true; localStorage.setItem('kcoder.ns.wt', fields.worktree ? '1' : '0');
     try { const r = await request('create', fields); closeDialog(); state.repoCache = null; state.sid = r.session.id; localStorage.setItem('kcoder.sid', r.session.id); loadEvents(r.session.id, -1); if (state.view === 'wall') focusPane(r.session.id); else if (state.view === 'chat') assignPane(pre.pane != null ? pre.pane : state.layout.focus, r.session.id); toast('started ' + r.session.name + ' in ' + shortHome(r.session.cwd), 'ok'); }

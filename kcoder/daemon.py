@@ -2862,6 +2862,12 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             if not req.get("title"):
                 session.meta["title"] = f"#{issue['number']} {issue.get('title') or ''}"[:80]
             manager._record(session, {"t": "system", "ts": time.time(), "text": f"working on GitHub issue #{issue['number']}: {issue.get('title') or ''} ({issue['url']})"})
+        step = req.get("step")
+        if isinstance(step, dict) and step.get("report"):     # started from a report's next step: the projects page follows it
+            try:
+                session.meta["step"] = {"report": str(step["report"])[:64], "n": int(step.get("n") or 0), "text": str(step.get("text") or "")[:300]}
+            except (TypeError, ValueError):
+                pass
         if task:
             manager.record_user(session, task, [])
             session.engine.send(task, [])

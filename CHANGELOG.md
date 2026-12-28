@@ -12,6 +12,11 @@ is in `git log`.
   until you press start). **how it got this** is folded under each report.
 - Sessions and projects are linked: a project's name in the sessions sidebar opens its page, and a folder's
   session count on the page goes back to its sessions.
+- A step you started shows where it stands: **start** turns into working, needs you, to review, failed or
+  done, and a click opens its session. The project page also lists the project's **sessions** with what each
+  is doing now; ones that have been quiet for a while are folded away.
+- A project folder that holds documents and no git history says how many files it has and which changed last,
+  and its routines are told to read the files themselves.
 - The accent swatches are natural colours now (moss, clay, heather, wisteria, wheat, madder, linen), and the
   legal pad is a paler yellow with softer lines. A colour you already picked stays.
 - Themes: customize starts with a row of tiles, each drawn in its own colours. One click sets the background,

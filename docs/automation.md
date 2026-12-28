@@ -16,7 +16,11 @@ Part of the [kcoder guide](../README.md#the-guide).
   **edit**. The tab then shows the newest report's **next steps** at the
   top, and four lists: what needs you (approvals, questions, reviews,
   errors and unread reports), the reports, the routines, and the folders
-  with their commits this week and uncommitted work.
+  with their commits this week and uncommitted work. A step you started
+  shows where its session stands (working, needs you, to review, failed,
+  done), and the project's sessions are listed under the steps with what
+  each is doing. A folder of documents works too: it shows its file count
+  and the file changed last.
   Three routines come with a new project: a **morning brief** every day at
   08:00, a **weekly review** on Monday at 09:00 and **loose ends** on Friday
   at 15:00. When one is due kcoder gathers the facts itself (commits,

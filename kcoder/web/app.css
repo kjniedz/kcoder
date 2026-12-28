@@ -1499,3 +1499,19 @@ html[data-phone] .settings .setting:has(.swatches) > span:first-child { flex: 1 
 .project-head .name[data-biz-page]:hover { text-decoration: underline; text-underline-offset: 2px; color: var(--accent-text); }
 .project-head .tab-n { cursor: pointer; }
 .project.flash > .project-head { background: var(--accent-soft); transition: background .3s; }
+
+/* where a session stands, on the projects page: a started step and the sessions card */
+.st { flex: none; font-size: 10.5px; letter-spacing: .03em; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--fg-dim); white-space: nowrap; }
+.st::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: 1px; }
+.st.working { color: var(--accent-text); }
+.st.working::before { animation: st-pulse 1.4s ease-in-out infinite; }
+.st.needs { color: var(--waiting); border-color: currentColor; }
+.st.failed { color: var(--err, #e06c75); border-color: currentColor; }
+.st.review { color: var(--fg); }
+@keyframes st-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .st.working::before { animation: none; } }
+.work-card { margin-bottom: 14px; }
+.trow.work { cursor: pointer; }
+.trow.work .st { flex: 0 0 auto; min-width: 74px; text-align: left; }
+.trow.work:hover .who { color: var(--accent-text); }
+.empty-row button.link { background: none; border: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }

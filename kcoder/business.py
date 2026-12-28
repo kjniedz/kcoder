@@ -89,6 +89,27 @@ def _git(path: str, *args: str, timeout: float = 6) -> str:
     return out.stdout if out.returncode == 0 else ""
 
 
+def folder_files(path: str, limit: int = 2000) -> tuple:
+    """A folder of documents has no history to read: how many files it holds and the three changed last."""
+    seen, rows = 0, []
+    for root, dirs, names in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__")]
+        for n in names:
+            if n.startswith("."):
+                continue
+            seen += 1
+            try:
+                rows.append((os.path.getmtime(os.path.join(root, n)), os.path.relpath(os.path.join(root, n), path)))
+            except OSError:
+                pass
+            if seen >= limit:
+                break
+        if seen >= limit:
+            break
+    rows.sort(reverse=True)
+    return seen, [{"name": n, "ts": t} for t, n in rows[:3]]
+
+
 def folder_facts(path: str, days: float = 1, prs: bool = False) -> dict:
     """What happened in one project folder: commits in the last `days`, uncommitted files, open pull requests."""
     path = os.path.abspath(os.path.expanduser(path))
@@ -98,6 +119,7 @@ def folder_facts(path: str, days: float = 1, prs: bool = False) -> dict:
         return f
     top = _git(path, "rev-parse", "--show-toplevel").strip()
     if not top:
+        f["files"], f["recent"] = folder_files(path)
         return f
     f["git"] = True
     f["branch"] = _git(path, "rev-parse", "--abbrev-ref", "HEAD").strip()
@@ -127,7 +149,8 @@ def facts_text(facts: list) -> str:
         if not f["exists"]:
             out.append("This folder is missing.")
         elif not f["git"]:
-            out.append("Not a git repository: no history to read. Read its files instead.")
+            recent = ", ".join(r["name"] for r in f.get("recent") or [])
+            out.append(f"A folder of documents, not a git repository: {f.get('files') or 0} file(s)" + (f", changed last: {recent}" if recent else "") + ". There is no history to read: read the files themselves.")
         else:
             last = dt.datetime.fromtimestamp(f["last_commit"]).strftime("%Y-%m-%d") if f["last_commit"] else "never"
             out.append(f"Branch {f['branch'] or '?'}. Last commit {last}. {f['uncommitted']} uncommitted file(s). {f['commit_count']} commit(s) in the period.")
