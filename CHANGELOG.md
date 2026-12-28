@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- **Fewer Mac notifications, and always kcoder's.** Nothing reaches Notification Center while kcoder is the
+  window in front (the toast says it), the same notice is posted once, and a burst arrives as one
+  notification. Routine news (a handoff, a site back up, a passed check, a job its session already handles)
+  stays a toast. The Script Editor fallback is gone: without the kcoder app there is no Mac notification.
 - **The brief reads for everyone and fits a phone.** It starts with what needs you, says what got done in
   plain words (what you asked, what it answered, changes saved) and covers the time since you last saw it.
 - **Phone tabs always fit.** The tab bar no longer scrolls sideways, so no tab is cut off, and a Home Screen

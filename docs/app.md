@@ -100,12 +100,18 @@ app, or across the bottom of the phone's screen. Click or tap it, or swipe
 it to either side, and it slides away; otherwise it leaves on its own after
 five seconds (twelve when it carries an undo or an open button). Only one
 shows at a time, so dismissing one reveals the next if more are waiting.
-The same events reach Notification Center as kcoder notifications, with the
-kcoder icon: the daemon posts them from the interpreter inside
-~/Applications/kcoder.app rather than through Script Editor, so they are
-grouped under kcoder in the Mac's notification settings. Without the app
-bundle installed (`kcoder app --install` writes it) they fall back to the
-plain AppleScript notification, which macOS labels Script Editor.
+What needs you (an approval, something to read and approve, a failure, the
+weekly limit, a session that finished or is waiting) also reaches
+Notification Center as a kcoder notification with the kcoder icon, grouped
+under kcoder in the Mac's notification settings. It is kept quiet: nothing
+is posted while kcoder is the window in front, the same notice is posted
+once in ten minutes, and after one notification the next half minute's
+worth arrives together as one. Routine news (a handoff, a site that is back
+up, a check that passed, a job its session already deals with) stays a
+toast. The notifications need the app bundle (`kcoder app --install` writes
+it); without it there are none. `KCODER_NOTIFY=off` turns them off, and a
+kcoderd started with its own `KCODER_DATA_DIR` posts none unless
+`KCODER_NOTIFY=on`.
 
 **Achievements.** The stats page keeps a badge wall: tokens (First Chair
 10M up to Space Station 50B, Powder Day and Avalanche for a single day),

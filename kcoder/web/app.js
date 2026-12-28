@@ -376,6 +376,18 @@ function checkSocket() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSocket(); });
 window.addEventListener('online', checkSocket);
+// kcoderd is told when this window is in front, so what it has to say stays a toast here and
+// does not also ring Notification Center (an older kcoderd does not know the request: ignored)
+function tellFocus() {
+  if (RELAY) return;
+  const on = document.hasFocus() && !document.hidden, ws = state.ws;
+  if (!ws || ws.readyState !== 1 || (state._focusTold === on && state._focusWs === ws)) return;
+  state._focusTold = on; state._focusWs = ws;
+  request('focus', { on }).catch(() => {});
+}
+window.addEventListener('focus', tellFocus); window.addEventListener('blur', tellFocus);
+document.addEventListener('visibilitychange', tellFocus);
+setInterval(tellFocus, 5000);
 // app and daemon exchange versions on connect; when they differ (a new
 // version was installed under a running daemon) the app restarts the daemon
 // itself instead of surfacing protocol errors
@@ -4705,13 +4717,14 @@ function notify(title, body, sid, kind, desktop = true) {
   ping(kind);
   toast(title + (body ? ' · ' + body : ''), kind === 'wait' ? 'warn' : kind === 'err' ? 'err' : 'ok');
   const winFocused = document.hasFocus() && !document.hidden;
-  const focusedHere = winFocused && ((state.view === 'chat' && focusedSid() === sid) || (state.view === 'wall' && state.focus === sid));
-  if (desktop && !focusedHere) {
+  // a Mac notification only when kcoder is not the window in front (here a toast says it), and through
+  // kcoderd, which posts each one once and folds a burst into one
+  if (desktop && !winFocused && !RELAY) {
     const api = window.pywebview && window.pywebview.api;
-    if (api && api.notify) { try { api.notify(title, body || ''); } catch {} }
-    else if ('Notification' in window && Notification.permission === 'granted') {
+    if (api || !('Notification' in window)) request('notify', { title, body: body || '', sid }).catch(() => {});
+    else if (Notification.permission === 'granted') {
       try { const n = new Notification(title, { body, tag: sid, silent: true }); n.onclick = () => { window.focus(); if (state.view === 'chat') assignPane(state.layout.focus, sid); else { if (state.view !== 'wall') setView('wall'); focusPane(sid); } n.close(); }; } catch {}
-    } else if (!('Notification' in window)) request('notify', { title, body, sid }).catch(() => {});
+    }
   }
   renderHeader();
 }

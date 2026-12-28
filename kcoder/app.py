@@ -58,9 +58,11 @@ def desktop_notify(title: str, body: str = "") -> bool:
     shows the icon of the app bundle whose executable posted it, so a plain `osascript
     -e 'display notification'` from kcoderd is labelled Script Editor; posting it from
     the interpreter copied into ~/Applications/kcoder.app (the one the Dock calls kcoder)
-    makes it a kcoder notification. Falls back to osascript when the bundle is not
-    installed or the post fails. Blocking (about a second): call it off the loop."""
-    if sys.platform != "darwin":
+    makes it a kcoder notification. Without the bundle there is no notification: one
+    labelled Script Editor is worse than none (the toast in the app still says it).
+    Blocking (about a second): call it off the loop."""
+    from . import notices
+    if sys.platform != "darwin" or not notices.allowed():
         return False
     title, body = str(title or APP_NAME)[:120], str(body or "")[:240]
     python = os.path.join(BUNDLE_PATH, "Contents", "MacOS", f"{APP_NAME}-python")
@@ -71,13 +73,7 @@ def desktop_notify(title: str, body: str = "") -> bool:
                 return True
         except (OSError, subprocess.SubprocessError):
             pass
-    script = 'display notification "%s" with title "%s"' % (
-        body.replace("\\", "\\\\").replace('"', '\\"'), title.replace("\\", "\\\\").replace('"', '\\"'))
-    try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
-        return True
-    except (OSError, subprocess.SubprocessError):
-        return False
+    return False
 
 
 _CHROMIUM_MAC = [
@@ -669,7 +665,7 @@ class WindowApi:
 
     def notify(self, title: str, body: str = "") -> bool:
         """A macOS notification from the kcoder.app process (so it carries
-        the kcoder name and icon); falls back to osascript elsewhere."""
+        the kcoder name and icon)."""
         title, body = str(title or "kcoder")[:120], str(body or "")[:240]
         if sys.platform == "darwin":
             try:

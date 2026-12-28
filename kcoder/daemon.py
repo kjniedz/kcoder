@@ -73,6 +73,7 @@ from . import uninstall as uninstaller
 from . import worktree as wt
 from . import jobs as jobsmod
 from . import accounts as accountsmod
+from . import notices as noticesmod
 from . import rules as rulesmod
 from . import issues as issuesmod
 from . import brief as briefmod
@@ -339,6 +340,7 @@ class Client:
         self.subs: set = set()
         self.all = False
         self.phone = False      # connected through the phone relay
+        self.focused = False    # its window is in front (the app says so): a toast there is enough
         self.queue: asyncio.Queue = asyncio.Queue()
 
     def wants(self, sid: str) -> bool:
@@ -365,6 +367,7 @@ class Manager:
         self.business = bizmod.Businesses()
         self.signals = sigmod.Signals()        # what each project's own services say (errors, money, uptime)
         self.triggers = trigmod.Triggers()     # hooks, and what already started work by itself
+        self.desk = noticesmod.Desk(appmod.desktop_notify)     # Notification Center: once, in batches, never from a test
         self.phone: phonemod.Phone | None = None   # set in main once the token and the listener exist
         self.awake: dict = {"supported": False, "mode": "off", "held": False}   # keep awake with the lid closed (awake.py), refreshed by _awake_loop
         self._awake_wake = asyncio.Event()
@@ -682,7 +685,6 @@ class Manager:
                 except Exception:  # noqa: BLE001
                     who = account
                 title += f" · {who}"
-            self.broadcast_raw(json.dumps({"type": "notice", "title": title, "body": msg}))
             self.notify(title, msg)
 
     def _update_summary(self) -> dict:
@@ -778,7 +780,9 @@ class Manager:
                     session.meta.setdefault("queue", []).insert(0, {"text": text, "added": time.time()})
             session.save_meta()
         if job.status != "done":
-            self.notify(f"{session.meta['name']}: job {job.status}", f"{job.name} (exit {job.exit})", session.id)
+            # a job the session is told about is the session's to deal with: a toast is enough
+            self.notify(f"{session.meta['name']}: job {job.status}", f"{job.name} (exit {job.exit})", session.id,
+                        desk=job.status == "failed" and not job.notify)
         self.broadcast_sessions()
 
     def resolve_review(self, session: Session, approved: bool, reason: str = "") -> None:
@@ -993,12 +997,17 @@ class Manager:
             return
         self.loop.run_in_executor(None, self.phone.push, title, body[:240], url, tag)
 
-    def notify(self, title: str, body: str, sid: str | None = None) -> None:
-        """Desktop notification + a toast in every connected app."""
+    def notify(self, title: str, body: str, sid: str | None = None, desk: bool = True) -> None:
+        """A toast in every connected app, and for what needs the user (desk) a Mac notification
+        too, unless kcoder is the window in front: there the toast already said it."""
         self.broadcast_raw(json.dumps({"type": "notice", "title": title, "body": body, "sid": sid}))
-        if sys.platform == "darwin":
-            # posted from the app bundle's interpreter so Notification Center shows the kcoder icon, not Script Editor's
-            self.loop.run_in_executor(None, lambda: appmod.desktop_notify(title, body))
+        if desk:
+            self.desk_post(title, body)
+
+    def desk_post(self, title: str, body: str, force: bool = False) -> None:
+        if sys.platform != "darwin" or (not force and any(c.focused for c in self.clients if not c.phone)):
+            return
+        self.loop.run_in_executor(None, self.desk.post, title, body)
 
     def shutdown(self) -> None:
         for session in self.sessions.values():
@@ -1008,6 +1017,7 @@ class Manager:
             browsermod.chrome.stop()          # the session browser and every tab in it
         except Exception:  # noqa: BLE001
             pass
+        self.desk.stop()
         if self.phone is not None:
             self.phone.stop()
         try:
@@ -1597,7 +1607,7 @@ class Manager:
         except EngineBusy:
             new.meta.setdefault("queue", []).insert(0, {"text": first, "added": time.time()})
             new.save_meta()
-        self.notify(f"{meta['name']}: handed off", f"continuing as {new.meta['name']} with a fresh context", new.id)
+        self.notify(f"{meta['name']}: handed off", f"continuing as {new.meta['name']} with a fresh context", new.id, desk=False)
         self.broadcast_sessions()
         self.broadcast_chats()
 
@@ -1657,7 +1667,7 @@ class Manager:
         self._record(new, {"t": "system", "ts": time.time(), "text": f"started from a reply to the report \"{meta.get('title') or meta['name']}\"; the first message carries the report"})
         new.save_meta()
         old.save_meta()
-        self.notify(f"{new.meta['name']}: working on your reply", f"the report only reads, so the work is in {os.path.basename(cwd.rstrip('/'))}", new.id)
+        self.notify(f"{new.meta['name']}: working on your reply", f"the report only reads, so the work is in {os.path.basename(cwd.rstrip('/'))}", new.id, desk=False)
         self.broadcast_sessions()
         self.broadcast_chats()
 
@@ -1997,7 +2007,7 @@ class Manager:
         if change.get("up"):
             wd = st.get("was_down") or {}
             mins = max(1, int(((wd.get("to") or 0) - (wd.get("from") or 0)) / 60))
-            self.notify(f"{name} is back up", f"{biz['name']}: it was down for {mins} minute{'s' if mins != 1 else ''}")
+            self.notify(f"{name} is back up", f"{biz['name']}: it was down for {mins} minute{'s' if mins != 1 else ''}", desk=False)
             self.phone_push(f"{name} is back up", f"{biz['name']}: down for {mins} min", "?open=today", f"down:{src['id']}")
         fresh = change.get("fresh") or []
         if fresh:
@@ -2393,7 +2403,7 @@ class Manager:
                 self._record(session, {"t": "system", "ts": time.time(), "text": f"check {'passed' if ok else 'failed'}: {c['cmd']}" + ("" if ok else f" (exit {exit_code})")})
                 if session.pending_review and session.pending_review.get("kind") != "connector":      # the owner is deciding on a push right now
                     said = f"{c['cmd']} {'passed' if ok else 'FAILED'} on what {session.meta['name']} wants to {session.pending_review.get('kind')}"
-                    self.notify(f"{session.meta['name']}: check {'passed' if ok else 'failed'}", said, session.id)
+                    self.notify(f"{session.meta['name']}: check {'passed' if ok else 'failed'}", said, session.id, desk=not ok)
                     self.phone_push(f"{session.meta['name']}: check {'passed' if ok else 'failed'}", said, "?open=inbox", f"check:{session.id}")
             session.save_meta()
             self.broadcast_sessions()
@@ -3332,10 +3342,15 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
         # API of its own (the native window); macOS only, best effort
         title = str(req.get("title") or "kcoder")[:120]
         body = str(req.get("body") or "")[:240]
-        if sys.platform == "darwin":
-            sent = await asyncio.get_running_loop().run_in_executor(None, lambda: appmod.desktop_notify(title, body))
-            return {"sent": bool(sent)}
+        if sys.platform == "darwin" and not client.phone:      # a phone gets pushes; it does not ring the Mac
+            manager.desk_post(title, body, force=True)         # the app asked because its window is not in front
+            return {"sent": True}
         return {"sent": False}
+
+    if t == "focus":
+        # the app says whether its window is in front, so a notice can stay a toast there
+        client.focused = bool(req.get("on")) and not client.phone
+        return {}
 
     if t == "ui_state":
         # the app's layout (panes, order, view), so it survives a wiped

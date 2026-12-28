@@ -438,7 +438,7 @@ def main() -> int:
             return ""
     batt(True, 90)
 
-    env = dict(os.environ, KCODER_DATA_DIR=data, XDG_CONFIG_HOME=os.path.join(tmp, "config"), APPDATA=os.path.join(tmp, "config"), KCODER_PORT="47998", KCODER_UPDATE_DELAY="3600", KCODER_CONDITIONS="off",
+    env = dict(os.environ, KCODER_DATA_DIR=data, XDG_CONFIG_HOME=os.path.join(tmp, "config"), APPDATA=os.path.join(tmp, "config"), KCODER_PORT="47998", KCODER_UPDATE_DELAY="3600", KCODER_CONDITIONS="off", KCODER_NOTIFY="off",
                KCODER_AGENT_PLIST=os.path.join(data, "agent.plist"), KCODER_APP_BUNDLE=os.path.join(data, "kcoder.app"),
                KC_FAKE_DIR=fake, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CLAUDE_CONFIG_DIR=os.path.join(tmp, "claude"),
                ANTHROPIC_API_KEY="sk-ant-api-must-not-reach-claude", PYTHONIOENCODING="utf-8",
@@ -1806,6 +1806,29 @@ def main() -> int:
         except (ValueError, IndexError):
             pv = []
         check("a phone's page names its scripts under a hash of the web files", pv == [200, True, 200, 404, 0], (pf.stdout or "")[-200:] + (pf.stderr or "")[-300:])
+        # Notification Center: once, a burst folded into one, never from a kcoderd under test, never as Script Editor
+        osa = os.path.join(tmp, "osabin")
+        os.makedirs(osa, exist_ok=True)
+        with open(os.path.join(osa, "osascript"), "w") as f:
+            f.write("#!/bin/sh\ntouch \"%s\"\n" % os.path.join(osa, "ran"))
+        os.chmod(os.path.join(osa, "osascript"), 0o755)
+        nf = subprocess.run([sys.executable, "-c", "import json, os\nfrom kcoder import notices as n, app\n"
+                             "out, t = [], [0.0]\n"
+                             "off = n.Desk(lambda a, b: out.append((a, b))).post('x', 'y')\n"
+                             "os.environ['KCODER_NOTIFY'] = 'on'\n"
+                             "d = n.Desk(lambda a, b: out.append((a, b)), clock=lambda: t[0])\n"
+                             "r = [d.post('a', '1'), d.post('a', '1'), d.post('b', '2'), d.post('c', '3')]\n"
+                             "d._timer.cancel(); t[0] = 31.0; d.flush(); r.append(d.post('a', '1')); t[0] = 700.0; r.append(d.post('a', '1'))\n"
+                             "sent = app.desktop_notify('t', 'b')\n"
+                             "print(json.dumps([off, r, out, sent]))"],
+                            cwd=work, env=dict(env, PATH=osa + os.pathsep + env.get("PATH", os.environ["PATH"])), capture_output=True, text=True, timeout=60)
+        try:
+            nv = json.loads((nf.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            nv = []
+        check("a Mac notification is posted once, a burst arrives as one, a kcoderd under test posts none, and none comes from Script Editor",
+              nv == ["off", ["posted", "same", "held", "held", "same", "posted"], [["a", "1"], ["2 things need a look", "b · c"], ["a", "1"]], False]
+              and not os.path.exists(os.path.join(osa, "ran")), (nf.stdout or "")[-300:] + (nf.stderr or "")[-300:])
         # a computer with no screen: the pairing code in the terminal, and kcoderd as a systemd service (both with fakes)
         if not WINDOWS:
             for name, body in (("systemctl", 'echo "$*" >> "$(dirname "$0")/systemctl.log"\nexit 0\n'), ("loginctl", 'echo "$*" >> "$(dirname "$0")/loginctl.log"\n[ "$1" = "show-user" ] && echo "Linger=no"\nexit 0\n')):
