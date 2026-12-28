@@ -2556,7 +2556,8 @@ const bizUnread = () => ((state.biz && state.biz.reports) || []).filter((r) => !
 const bizDrafts = () => (state.biz && state.biz.drafts) || [];      // replies a routine wrote, waiting for the owner's yes
 const bizWaiting = () => bizUnread().length + bizDrafts().length;
 function adoptBusiness(msg) {
-  state.biz = { businesses: msg.businesses || [], reports: msg.reports || [], routines: msg.routines || [], drafts: msg.drafts || [] };
+  state.biz = { businesses: msg.businesses || [], reports: msg.reports || [], routines: msg.routines || [], drafts: msg.drafts || [], signals: msg.signals || [], hooks: msg.hooks || [], hook_ready: !!msg.hook_ready };
+  if (state.dialog === 'connect' && state.connectRender) state.connectRender();
   if (msg.today) { state.bizFacts = {}; for (const b of msg.today) state.bizFacts[b.id] = b.folders; }
   applyToday();
   if (state.view === 'today') renderTodayView(); else renderSidebar();
@@ -2597,7 +2598,7 @@ function deployNod(d) {
   return `<span class="dep ${esc(d.state)}"${url ? ` data-td-url="${esc(url)}"` : ''} title="${esc(tip)}"></span>`;
 }
 function draftItems(bid) {
-  return bizDrafts().filter((d) => !bid || d.business === bid).map((d) => ({ kind: 'draft', draft: d.id, name: `${(d.repo || '').split('/').pop()}#${d.number}`, desc: 'reply to: ' + (d.title || 'an issue'), ts: d.ts }));
+  return bizDrafts().filter((d) => !bid || d.business === bid).map((d) => (d.kind && d.kind !== 'issue' ? { kind: 'draft', draft: d.id, name: DRAFT_KINDS[d.kind] || 'draft', desc: d.title || 'a text to approve', ts: d.ts } : { kind: 'draft', draft: d.id, name: `${(d.repo || '').split('/').pop()}#${d.number}`, desc: 'reply to: ' + (d.title || 'an issue'), ts: d.ts }));
 }
 function renderTodayView() {
   if (state.view !== 'today') return;
@@ -2625,12 +2626,21 @@ function renderTodayView() {
     const running = (s) => !!s.last_run && (!s.last_result || (s.last_result.ts || 0) < s.last_run);
     const routs = routines.map((s) => { const lr = s.last_result; return `<div class="trow rout${s.enabled ? '' : ' off'}"><span class="who">${esc(s.name)}</span>${!sel && list.length > 1 ? `<span class="biz">${esc(bname(s.business))}</span>` : ''}<span class="what">${esc(routineWhen(s))}${s.enabled ? ` <span class="dim">· next ${esc(dayTime(s.next_run))}</span>` : ' <span class="dim">· paused</span>'}${running(s) ? ' <span class="run">· writing now</span>' : lr ? ` <span class="${lr.ok ? 'dim' : 'warn'}">· last ${esc(dayTime(lr.ts))}${lr.ok ? '' : ': ' + esc(lr.text || 'failed')}</span>` : ''}</span><button data-td-run="${s.id}" title="Write this report now"${running(s) ? ' disabled' : ''}>run now</button><button data-td-edit="${s.id}">edit</button></div>`; }).join('') ||
       `<div class="empty-row">no routines${sel ? ` <button data-td-routines="${sel}">add the three routines</button>` : ''}</div>`;
+    const routBiz = sel || (list.length === 1 ? list[0].id : '');
     const facts = state.bizFacts || {};
     const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p && !contIn(s)).length;
     const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
       const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? (f.files ? `<b>${f.files}${f.files >= 2000 ? '+' : ''}</b> file${f.files === 1 ? '' : 's'}${f.recent && f.recent[0] ? ` · <span class="dim" title="${esc(f.recent.map((x) => x.name).join('\n'))}">last changed ${esc(f.recent[0].name)}, ${age(f.recent[0].ts)} ago</span>` : ''}` : 'no files yet') : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
       return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span>${deployNod(f && f.deploy)}<span class="what">${f && f.deploy && f.deploy.state === 'failed' ? '<span class="warn">deploy failed</span> · ' : ''}${line}</span>${n ? `<button class="link" data-td-live="${esc(p)}" title="Show these sessions">${n} session${n === 1 ? '' : 's'}</button>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no folders: add some with edit</div>';
-    const heads = shown.map((b) => `<div class="biz-head"><b>${esc(b.name)}</b><span class="dim">${esc(b.about || '')}</span><span class="spacer"></span><span class="dim path" title="The notes folder: about.md and the reports">${esc(shortHome(b.notes))}</span><button data-td-biz-edit="${b.id}">edit</button></div>`).join('');
+    // what the project's own services say (signals): an address that is up is a dot, numbers are one quiet line, and only trouble gets words
+    const sigOf = (bid) => (state.biz.signals || []).filter((x) => x.business === bid);
+    const upNod = (x) => (x.kind === 'url' && x.up ? `<span class="dep ${x.down_since ? 'failed' : 'live'}" data-td-url="${esc(x.url)}" title="${esc(x.name + ': ' + (x.down_since ? 'down for ' + age(x.down_since) + ' (' + (x.up.why || 'no answer') + ')' : 'up, answered in ' + x.up.ms + ' ms') + (x.ts ? ', checked ' + age(x.ts) + ' ago' : ''))}"></span>` : '');
+    const numsOf = (bid) => sigOf(bid).flatMap((x) => (x.down_since ? [`<span class="warn">${esc(x.name)} is down, for ${age(x.down_since)}</span>`] : x.kind !== 'url' && x.ok === false ? [`<span class="warn" title="${esc(x.error)}">${esc(x.name)} could not be read</span>`] : (x.numbers || []).map((n) => `<span title="${esc(x.name)}${x.ts ? ', read ' + age(x.ts) + ' ago' : ''}"><b>${esc(n.value)}</b> ${esc(n.label)}</span>`)));
+    const heads = shown.map((b) => { const nums = numsOf(b.id).join(''); return `<div class="biz-head"><b>${esc(b.name)}</b>${sigOf(b.id).map(upNod).join('')}<span class="dim">${esc(b.about || '')}</span><span class="spacer"></span><span class="dim path" title="The notes folder: about.md and the reports">${esc(shortHome(b.notes))}</span><button data-td-connect="${b.id}" title="Errors, revenue, usage and uptime from the project's own services, and what may start work by itself">connect</button><button data-td-biz-edit="${b.id}">edit</button></div>${nums ? `<div class="biz-nums">${nums}</div>` : ''}`; }).join('');
+    // the errors the project's users hit, loudest first: each can become a session that fixes it
+    const errs = shown.flatMap((b) => sigOf(b.id)).flatMap((x) => (x.errors || []).map((e) => ({ e, x }))).sort((a, b) => (b.e.count || 0) - (a.e.count || 0));
+    const errBtn = (e, x) => { const ss = stepSession(('err:' + e.key).slice(0, 64), 0); return ss ? sessBtn(ss) : `<button data-td-fix="${esc(e.key)}" data-biz="${esc(x.business)}" title="Open a new session in the project folder with this error and its stack trace as the first task. Nothing runs until you press start.">fix</button>`; };
+    const errCard = errs.length ? `<div class="card errs-card"><h3>errors <span class="dim">${errs.length}</span></h3>${errs.slice(0, state.errsAll ? 40 : 6).map(({ e, x }) => `<div class="trow err"><span class="cnt">${Number(e.count) || 0}×</span><span class="who" title="${esc(e.title)}">${esc(e.title)}</span>${e.fresh ? '<span class="biz new">new</span>' : ''}<span class="what">${esc(e.where || '')}</span><span class="meta">${e.users ? e.users + ' user' + (e.users === 1 ? '' : 's') + ' · ' : ''}${e.last ? age(e.last) + ' ago' : ''}</span>${e.url ? `<button class="link" data-td-url="${esc(e.url)}" title="Open it in ${esc(x.name)}">↗</button>` : ''}${errBtn(e, x)}<button class="link" data-td-hide="${esc(e.key)}" data-src="${esc(x.id)}" title="Do not show this error again">✕</button></div>`).join('')}${errs.length > 6 && !state.errsAll ? `<div class="empty-row"><button class="link" data-td="errs-all">${errs.length - 6} more</button></div>` : ''}</div>` : '';
     // the newest report's next steps, on the page itself: what to do is read without opening anything
     const newest = reports[0]; const NP = newest ? reportPartsOf(newest.id) : null; const nb = newest && list.find((x) => x.id === newest.business);
     const stepsCard = NP && NP.steps.length ? `<div class="card steps-card"><h3>next steps <span class="dim">${esc(newest.name)}${!sel && list.length > 1 ? ' · ' + esc(bname(newest.business)) : ''} · ${esc(dayTime(newest.ts))}</span><span class="spacer"></span><button data-td-copy="${newest.id}" title="Copy only these steps, numbered, without the rest of the report">copy steps</button><button data-td-report="${newest.id}">read</button></h3>${stepsHtml(NP.steps, nb, newest.id)}</div>` : '';
@@ -2641,7 +2651,7 @@ function renderTodayView() {
     const all = mine.length;
     mine.splice(0, mine.length, ...mine.filter(({ s, st }) => s.step || (s.last_activity || 0) > fresh || !/^(idle|done|paused)$/.test(st[0])).slice(0, 8));
     const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}${matesNod(s)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
-    html += `<div class="today-biz">${heads}</div>${stepsCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
+    html += `<div class="today-biz">${heads}</div>${stepsCard}${errCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines${routBiz ? `<span class="spacer"></span><button data-td-routine-add="${routBiz}" title="A weekly dependency and security report, release notes or a post drafted for your approval, or a report of your own">+ routine</button>` : ''}</h3>${routs}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
 }
@@ -2659,6 +2669,11 @@ document.addEventListener('click', async (e) => {
   if ((b = t('[data-td-edit]'))) { routineDialog((state.biz.routines || []).find((s) => s.id === b.dataset.tdEdit)); return; }
   if ((b = t('[data-td-routines]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdRoutines })); } catch (err) { toast(err.message, 'err'); } return; }
   if ((b = t('[data-td-draft]'))) { draftDialog(b.dataset.tdDraft); return; }
+  if ((b = t('[data-td-routine-add]'))) { addRoutineDialog(b.dataset.tdRoutineAdd); return; }
+  if ((b = t('[data-td-connect]'))) { connectDialog(b.dataset.tdConnect); return; }
+  if ((b = t('[data-td="errs-all"]'))) { state.errsAll = true; renderTodayView(); return; }
+  if ((b = t('[data-td-hide]'))) { try { adoptBusiness(await request('business', { action: 'error_hide', source: b.dataset.src, key: b.dataset.tdHide })); } catch (err) { toast(err.message, 'err'); } return; }
+  if ((b = t('[data-td-fix]'))) { b.disabled = true; try { const r = await request('business', { action: 'error_task', key: b.dataset.tdFix, business: b.dataset.biz }); if (!r.cwd) toast('the project has no folder to work in', 'err'); else openNewSession({ cwd: r.cwd, task: r.task, step: r.step }); } catch (err) { toast(err.message, 'err'); } b.disabled = false; return; }
   if ((b = t('[data-td-url]'))) { openExternal(b.dataset.tdUrl); return; }
   if ((b = t('[data-td-session]'))) { openNewSession({ cwd: b.dataset.tdSession }); return; }
   if ((b = t('[data-td-copy]'))) { const P = reportPartsOf(b.dataset.tdCopy); if (P) copySteps(P.steps); return; }
@@ -2699,10 +2714,73 @@ function reportPartsOf(rid) {
 }
 const stepsText = (steps) => steps.map((s, i) => `${i + 1}. ${s.do}`).join('\n');
 async function copySteps(steps) { try { await navigator.clipboard.writeText(stepsText(steps)); toast(`copied ${steps.length} step${steps.length === 1 ? '' : 's'}`, 'ok'); } catch (e) { toast('could not copy: ' + e.message, 'err'); } }
+// where the session stands that a row started (a step, an error's fix): one word, and a click opens it
+function sessBtn(ss) { const [cls, label] = sessState(ss); const now = sessDoing(ss); return `<button class="sst ${cls}" data-step-open="${esc(ss.id)}" title="${esc(ss.name)}${now ? ': ' + esc(now.slice(0, 200)) : ''}&#10;(click to open the session)">${label}</button>`; }
+// What a project is connected to: the services kcoder reads by itself (errors, money, people, is it up), what may
+// start work without being asked, and the hooks other services post to. Everything here is the owner's switch.
+const CONNECT_KINDS = {
+  sentry: { label: 'Sentry (errors)', fields: [['key', 'personal token', 'password'], ['project', 'organisation/project', 'text']], help: 'A personal token with the scopes event:read and project:read (Sentry: User settings, Personal tokens). The project is the two words in its address: organisation/project.' },
+  posthog: { label: 'PostHog (people, page views, errors)', fields: [['key', 'personal API key', 'password'], ['project', 'project id', 'text']], help: 'A personal API key that may read queries (PostHog: Settings, Personal API keys, scope Query: read). The project id is the number in the address after /project/.' },
+  stripe: { label: 'Stripe (revenue)', fields: [['key', 'restricted key', 'password']], help: 'A restricted key that can only read Balance transactions and Subscriptions (Stripe: Developers, API keys, Create restricted key). kcoder never needs a key that can write.' },
+  revenuecat: { label: 'RevenueCat (subscriptions)', fields: [['key', 'secret key (v2)', 'password'], ['project', 'project id', 'text']], help: 'A v2 secret key that may read chart metrics (RevenueCat: Project settings, API keys). The project id starts with proj.' },
+  url: { label: 'a web address (is it up)', fields: [['url', 'https://example.com', 'text']], help: 'kcoder asks this address every five minutes and tells you, here and on your phone, when it stops answering and when it is back.' },
+};
+function connectDialog(bid) {
+  const d = openDialog('<h2></h2><div class="body bizform connect"></div><div class="foot"><span class="spacer" style="flex:1"></span><button data-x="close">done</button></div>', 'connect'); d.classList.add('connect');
+  let kind = 'sentry';
+  const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(what + ' copied', 'ok'); } catch (e) { toast('could not copy: ' + e.message, 'err'); } };
+  const render = () => {
+    const b = bizList().find((x) => x.id === bid); if (!b) { closeDialog(); return; }
+    const keep = {}; for (const el of $$('[data-keep]', d)) keep[el.dataset.keep] = el.value;      // what is being typed survives a redraw
+    const srcs = ((state.biz || {}).signals || []).filter((x) => x.business === bid); const hooks = ((state.biz || {}).hooks || []).filter((x) => x.business === bid); const auto = b.auto || {};
+    const K = CONNECT_KINDS[kind];
+    $('h2', d).innerHTML = `connect ${esc(b.name)}<span class="spacer"></span><button data-x="close">✕</button>`;
+    $('.body', d).innerHTML = `
+      <div class="label-h">numbers, errors and uptime</div>
+      ${srcs.map((x) => `<div class="trow"><span class="who">${esc(x.name)}</span><span class="what">${x.kind === 'url' ? (x.down_since ? '<span class="warn">down for ' + age(x.down_since) + '</span>' : x.up ? 'up' : 'not checked yet') : x.ok === false ? '<span class="warn">' + esc(x.error || 'could not be read') + '</span>' : `${(x.numbers || []).length} number${(x.numbers || []).length === 1 ? '' : 's'}, ${(x.errors || []).length} error${(x.errors || []).length === 1 ? '' : 's'}`}${x.ts ? ` <span class="dim">· ${age(x.ts)} ago</span>` : ''}${x.key_end ? ` <span class="dim">· key …${esc(x.key_end)}</span>` : ''}</span><button data-cn-check="${x.id}" title="Ask it again now">↻</button><button data-cn-remove="${x.id}">remove</button></div>`).join('') || '<div class="help plain">Nothing is connected. kcoder reads these by itself, with no model involved, and puts what they say on the project page and into every report.</div>'}
+      <div class="cn-add"><select id="cn-kind">${Object.entries(CONNECT_KINDS).map(([k, v]) => `<option value="${k}"${k === kind ? ' selected' : ''}>${esc(v.label)}</option>`).join('')}</select>${K.fields.map(([f, ph, type]) => `<input data-cn-f="${f}" data-keep="f-${kind}-${f}" type="${type}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">`).join('')}<button class="primary" data-x="add">connect</button></div>
+      <div class="help plain">${esc(K.help)} The key stays on this computer and is never shown to a session.</div>
+      <div class="label-h">start work by itself</div>
+      <label class="check"><input type="checkbox" data-cn-auto="errors"${auto.errors ? ' checked' : ''}> fix a new error when one appears</label>
+      <label class="check"><input type="checkbox" data-cn-auto="down"${auto.down ? ' checked' : ''}> look into it when a watched address goes down</label>
+      <label class="check"><input type="checkbox" data-cn-auto="deploy"${auto.deploy ? ' checked' : ''}> fix a deploy that failed</label>
+      <div class="help plain">Each starts an ordinary session in the project folder, on your plan. Nothing it does is pushed without your review, the same thing starts work once, and a project starts at most six sessions a day this way.</div>
+      <div class="label-h">hooks</div>
+      ${hooks.map((h) => `<div class="trow${h.enabled ? '' : ' off'}"><span class="who">${esc(h.name)}</span><span class="what" title="${esc(h.text)}">${h.last ? `<span class="${h.last.ok ? 'dim' : 'warn'}">${esc(h.last.text)} · ${age(h.last.ts)} ago</span>` : '<span class="dim">never fired</span>'}</span>${h.url ? `<button data-cn-copy="${esc(h.url)}" data-what="address">copy address</button>` : ''}${h.secret ? `<button data-cn-copy="${esc(h.secret)}" data-what="secret" title="The sender must sign the body with this secret (GitHub, Sentry, Stripe and Slack do, in their own headers), or send it as X-Kcoder-Secret">copy secret</button>` : ''}<button data-cn-hook-toggle="${h.id}">${h.enabled ? 'turn off' : 'turn on'}</button><button data-cn-hook-remove="${h.id}">remove</button></div>`).join('')}
+      <div class="cn-hook"><input id="cn-hook-name" data-keep="hook-name" placeholder="name, like sentry or new-signup" autocomplete="off"><textarea id="cn-hook-text" data-keep="hook-text" rows="2" placeholder="What to do when it fires, like: read the alert and fix the cause if it is in this code"></textarea>
+      <label class="check"><input type="checkbox" id="cn-hook-signed" checked> only take a body signed with a secret</label><button data-x="hook">add hook</button></div>
+      <div class="help plain">${(state.biz || {}).hook_ready ? 'A hook is an address another service posts to (a Sentry alert, a Slack command, a form, your own script). The body it posts becomes the material of a new session; what the session does with it is the line you write here.' : 'A hook is an address another service posts to. The address lives on the phone relay, so it appears once sharing with a phone is on (the phone dialog in the status bar).'} From this computer, <code>kcoder trigger name</code> fires one without the relay.</div>`;
+    for (const el of $$('[data-keep]', d)) if (keep[el.dataset.keep] != null) el.value = keep[el.dataset.keep];
+  };
+  state.connectRender = render; render();
+  const run = async (fields) => { try { adoptBusiness(await request('business', fields)); return true; } catch (err) { toast(err.message, 'err'); return false; } finally { if (state.dialog === 'connect') render(); } };
+  d.addEventListener('change', (e) => {
+    if (e.target.id === 'cn-kind') { kind = e.target.value; render(); return; }
+    if (e.target.dataset.cnAuto) { const auto = {}; for (const el of $$('[data-cn-auto]', d)) auto[el.dataset.cnAuto] = el.checked; run({ action: 'auto', business: bid, ...auto }); }
+  });
+  d.addEventListener('click', async (e) => {
+    const t = (sel) => e.target.closest(sel); let b;
+    if ((b = t('[data-x="close"]'))) { state.connectRender = null; closeDialog(); return; }
+    if ((b = t('[data-cn-copy]'))) { copy(b.dataset.cnCopy, 'the ' + b.dataset.what); return; }
+    if ((b = t('[data-cn-check]'))) { b.disabled = true; await run({ action: 'source_check', source: b.dataset.cnCheck }); return; }
+    if ((b = t('[data-cn-remove]'))) { await run({ action: 'source_remove', source: b.dataset.cnRemove }); return; }
+    if ((b = t('[data-cn-hook-toggle]'))) { const h = ((state.biz || {}).hooks || []).find((x) => x.id === b.dataset.cnHookToggle); if (h) await run({ action: 'hook_update', hook: h.id, enabled: !h.enabled }); return; }
+    if ((b = t('[data-cn-hook-remove]'))) { if (await confirmDialog('remove this hook?', 'Its address stops working at once. Sessions it already started stay.', true)) await run({ action: 'hook_remove', hook: b.dataset.cnHookRemove }); return; }
+    if ((b = t('[data-x="add"]'))) {
+      const fields = { action: 'source_add', business: bid, kind }; for (const el of $$('[data-cn-f]', d)) fields[el.dataset.cnF] = el.value.trim();
+      b.disabled = true; b.textContent = 'asking…';
+      if (await run(fields)) { for (const el of $$('[data-cn-f]', d)) el.value = ''; toast('connected', 'ok'); refreshToday(); }
+      return;
+    }
+    if ((b = t('[data-x="hook"]'))) {
+      if (await run({ action: 'hook_add', business: bid, name: $('#cn-hook-name', d).value, text: $('#cn-hook-text', d).value, signed: $('#cn-hook-signed', d).checked })) { $('#cn-hook-name', d).value = ''; $('#cn-hook-text', d).value = ''; }
+    }
+  });
+}
 function stepsHtml(steps, biz, rid) {
   const cwd = biz && (biz.folders || [])[0];
   const stepBtn = (i) => { const ss = stepSession(rid, i);
-    if (ss) { const [cls, label] = sessState(ss); const now = sessDoing(ss); return `<button class="sst ${cls}" data-step-open="${esc(ss.id)}" title="${esc(ss.name)}${now ? ': ' + esc(now.slice(0, 200)) : ''}&#10;(click to open the session)">${label}</button>`; }
+    if (ss) return sessBtn(ss);
     return cwd ? `<button data-step="${i}" data-rep="${esc(rid)}" title="Open a new session in ${esc(shortHome(cwd))} with this step as its first task. Nothing runs until you press start.">start</button>` : ''; };
   return steps.map((s, i) => `<div class="step"><span class="n">${i + 1}</span><span class="do">${esc(s.do)}${s.why ? ` <span class="why">${esc(s.why)}</span>` : ''}</span>${stepBtn(i)}</div>`).join('');
 }
@@ -2762,10 +2840,39 @@ async function reportDialog(rid) {
   });
 }
 // one draft: what it answers on top, the reply below to edit, and the yes that posts it
+const DRAFT_KINDS = { release: 'release notes', post: 'post' };
+// a text a routine wrote for the owner (release notes, a post): edit it, then approve, which copies it and files it in the notes folder
+function textDraftDialog(dr, b) {
+  const what = DRAFT_KINDS[dr.kind] || 'draft';
+  const d = openDialog(`<h2>${esc(what)}: ${esc(dr.title || '')}<span class="help">${esc(b ? b.name + ' · ' : '')}written ${esc(dayTime(dr.ts))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body draft-body">
+      <label>the text<textarea id="dr-text" rows="14" spellcheck="true">${esc(dr.text || '')}</textarea></label>
+      <div class="help plain">Nothing is published by kcoder. Approving copies the text for you to paste where it goes, and files it in the project's notes (drafts/), where the next run reads it to keep your voice.</div>
+    </div>
+    <div class="foot"><button class="danger" data-x="discard">discard</button><span class="spacer" style="flex:1"></span><span class="help" id="dr-len"></span><button class="primary" data-x="send">approve and copy</button></div>`, 'draft');
+  d.classList.add('reportdlg');
+  const ta = $('#dr-text', d); const len = () => { $('#dr-len', d).textContent = ta.value.length + ' characters'; }; ta.addEventListener('input', len); len();
+  d.addEventListener('click', async (e) => {
+    const x = e.target.closest('[data-x]'); if (!x) return;
+    const act = x.dataset.x; const text = ta.value.trim();
+    if (act === 'close') { if (text && text !== (dr.text || '').trim()) request('business', { action: 'draft_save', draft: dr.id, text }).then(adoptBusiness).catch(() => {}); return; }
+    try {
+      if (act === 'discard') { if (!(await confirmDialog('discard this draft?', 'It is thrown away. The routine writes a new one at its next run.'))) return; adoptBusiness(await request('business', { action: 'draft_discard', draft: dr.id })); }
+      else if (act === 'send') {
+        if (!text) { toast('the text is empty', 'err'); return; }
+        let copied = true; try { await navigator.clipboard.writeText(text); } catch { copied = false; }
+        const r = await request('business', { action: 'draft_send', draft: dr.id, text }); adoptBusiness(r);
+        toast(copied ? 'copied, and filed in the notes' : 'filed in the notes (it could not be copied here: ' + shortHome(r.saved || '') + ')', 'ok');
+      } else return;
+    } catch (err) { toast(err.message, 'err'); return; }
+    closeDialog();
+  });
+}
 function draftDialog(did) {
   const dr = bizDrafts().find((x) => x.id === did);
   if (!dr) { toast('that draft is gone: it was posted or discarded already', 'warn'); return; }
   const b = bizList().find((x) => x.id === dr.business);
+  if (dr.kind && dr.kind !== 'issue') { textDraftDialog(dr, b); return; }
   const d = openDialog(`<h2>reply to ${esc(dr.repo)}#${dr.number}<span class="help">${esc(b ? b.name + ' · ' : '')}written ${esc(dayTime(dr.ts))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
     <div class="body draft-body">
       <div class="draft-about"><b>${esc(dr.title || '')}</b><span class="dim"> · ${esc(dr.author || 'someone')} wrote:</span><div class="draft-quote">${esc(dr.excerpt || '(no text)')}</div></div>
@@ -2864,6 +2971,18 @@ function businessDialog(b) {
     } catch (err) { toast(err.message, 'err'); }
   });
 }
+// the routines a project can add beside its three: each is one read-only run on the plan, weekly until changed
+async function addRoutineDialog(bid) {
+  const have = new Set(((state.biz || {}).routines || []).filter((s) => s.business === bid).map((s) => s.preset));
+  const items = [['deps', 'dependencies and security: known vulnerabilities and what is behind, every Monday'], ['release', 'release notes: drafted from what shipped, for you to approve, every Friday'], ['post', 'a post about what shipped: drafted in your voice, for you to approve, every Friday']].filter(([k]) => !have.has(k)).concat([['custom', 'a report of your own']]);
+  const pick = await chooseDialog('add a routine', items); if (!pick) return;
+  const fields = { action: 'routines', business: bid, preset: pick };
+  if (pick === 'custom') {
+    fields.name = await promptDialog('name the report', 'A few words, like: support inbox or competitor watch.'); if (!fields.name) return;
+    fields.text = await promptDialog('what must the report answer?', 'kcoder adds the facts by itself (commits, deploys, errors, numbers). It runs every Monday at 09:00 until you change it.', '', true); if (!fields.text) return;
+  }
+  try { adoptBusiness(await request('business', fields)); toast('added: change the time, or run it now, from the routines list', 'ok'); } catch (err) { toast(err.message, 'err'); }
+}
 function routineDialog(s) {
   if (!s) return;
   const d = openDialog(`<h2>${esc(s.name)}<span class="spacer"></span><button data-x="close">✕</button></h2>
@@ -2871,8 +2990,8 @@ function routineDialog(s) {
       <div class="bz-when"><label>runs<select id="rt-every"><option value="day"${s.every === 'day' ? ' selected' : ''}>every day</option><option value="week"${s.every === 'week' ? ' selected' : ''}>every week</option></select></label>
       <label>on<select id="rt-weekday">${WEEKDAYS.map((w, i) => `<option value="${i}"${Number(s.weekday) === i ? ' selected' : ''}>${w}</option>`).join('')}</select></label>
       <label>at<input id="rt-at" type="time" value="${esc(s.at || '09:00')}"></label></div>
-      <label>${s.preset === 'issues' ? 'how to answer' : 'what the report must answer'}<textarea id="rt-text" rows="6">${esc(s.text || '')}</textarea></label>
-      <div class="help plain">${s.preset === 'issues' ? 'kcoder finds the open GitHub issues in the project\'s folders where the last word is not yours, and a read-only run drafts a reply to each. It runs only when one is waiting, and nothing is posted until you approve it.' : 'kcoder adds the facts by itself: commits, uncommitted work, open pull requests and deploys in the project\'s folders, and what is waiting on you. The run only reads.'}</div>
+      <label>${s.preset === 'issues' ? 'how to answer' : s.draft ? 'what to write' : 'what the report must answer'}<textarea id="rt-text" rows="6">${esc(s.text || '')}</textarea></label>
+      <div class="help plain">${s.preset === 'issues' ? 'kcoder finds the open GitHub issues in the project\'s folders where the last word is not yours, and a read-only run drafts a reply to each. It runs only when one is waiting, and nothing is posted until you approve it.' : s.draft ? 'A read-only run writes the text from what shipped. It waits under "needs you" for you to edit and approve; kcoder publishes nothing.' : s.preset === 'deps' ? 'kcoder runs the audits of the package managers it finds (npm or pnpm, pip-audit, cargo audit) and hands the results to a read-only run, with the usual facts.' : 'kcoder adds the facts by itself: commits, uncommitted work, open pull requests and deploys in the project\'s folders, and what is waiting on you. The run only reads.'}</div>
     </div>
     <div class="foot"><button data-x="toggle">${s.enabled ? 'pause' : 'resume'}</button><button class="danger" data-x="delete">delete</button><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">save</button></div>`, 'routine');
   const sync = () => { $('#rt-weekday', d).closest('label').hidden = $('#rt-every', d).value !== 'week'; }; sync();

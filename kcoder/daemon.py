@@ -62,6 +62,8 @@ from . import fanout as fanoutmod
 from . import browser as browsermod
 from . import schedules as schedmod
 from . import business as bizmod
+from . import signals as sigmod
+from . import triggers as trigmod
 from . import secrets as secretsmod
 from . import tasks as tasksmod
 from . import uninstall as uninstaller
@@ -354,6 +356,8 @@ class Manager:
         self.tasks = tasksmod.TaskQueue()
         self.schedules = schedmod.Schedules()
         self.business = bizmod.Businesses()
+        self.signals = sigmod.Signals()        # what each project's own services say (errors, money, uptime)
+        self.triggers = trigmod.Triggers()     # hooks, and what already started work by itself
         self.phone: phonemod.Phone | None = None   # set in main once the token and the listener exist
         self.awake: dict = {"supported": False, "mode": "off", "held": False}   # keep awake with the lid closed (awake.py), refreshed by _awake_loop
         self._awake_wake = asyncio.Event()
@@ -613,6 +617,9 @@ class Manager:
             for t in changed:
                 if t["status"].get("state") == "failed":
                     self.notify(f"{os.path.basename(root)}: deploy failed", f"{t['provider']} {t['name']}: {t['status'].get('detail') or ''}")
+                    biz = next((b for b in self.business.items if root in (b.get("folders") or []) and (b.get("auto") or {}).get("deploy")), None)
+                    if biz:
+                        self.loop.create_task(self.deploy_failed(biz, root, t))
         self.broadcast_sessions()
         self.broadcast_chats()
 
@@ -1550,6 +1557,10 @@ class Manager:
                 if task.get("issue"):
                     session.meta["issue"] = task["issue"]
                     session.meta["title"] = f"#{task['issue']['number']} {task['issue'].get('title') or ''}"[:80]
+                if task.get("step"):           # the projects page follows it from the row that started it
+                    session.meta["step"] = task["step"]
+                if task.get("trigger"):
+                    session.meta["trigger"] = task["trigger"]
                 images = _save_images(session, task.get("images") or [])   # files saved when the task was queued
                 self.record_user(session, task["text"], images)
                 session.engine.send(task["text"], images)
@@ -1570,7 +1581,11 @@ class Manager:
         if task.get("schedule_id"):
             self.loop.run_in_executor(None, self._finish_scheduled, session, task, result)
             return
-        if result == "ok":
+        if result == "ok" and task.get("look"):      # a run that only looked into something: its answer is the product, there is nothing to review
+            self.tasks.update(task["id"], status="done", finished=time.time())
+            text = next((e["text"] for e in reversed(list(session.events)) if e.get("t") == "assistant_end" and (e.get("text") or "").strip()), "")
+            self.notify(f"{session.meta.get('title') or session.meta['name']}", bizmod.first_line(text) or "the answer is in the session", session.id)
+        elif result == "ok":
             self.tasks.update(task["id"], status="review", finished=time.time())
             session.meta["needs_review"] = True
             session.save_meta()
@@ -1640,6 +1655,28 @@ class Manager:
                     break
             if not text:
                 raise RuntimeError("the run ended without writing a report")
+            if task.get("draft") in bizmod.DRAFT_KINDS:
+                # a run that drafts a text (release notes, a post): it waits for the owner, who edits and approves it
+                kind, title, body = bizmod.parse_text_draft(text)
+                if not kind:
+                    raise RuntimeError("the run ended without a draft in the agreed form")
+                what = bizmod.DRAFT_KINDS[task["draft"]]
+                line = f"{what} to approve: {title or name}" if kind == "draft" else f"no {what} this time: {body}"
+                if kind == "draft":
+                    self.business.add_text_draft(biz, sched, task["draft"], title, body, session.id)
+                self.tasks.update(task["id"], status="done", finished=time.time())
+                self.schedules.update(sched["id"], last_result={"ok": True, "text": line[:300], "ts": time.time(), "sid": session.id})
+
+                def texted():
+                    if kind == "draft":
+                        self.notify(line, f"{biz['name']}: read it, edit it, approve it")
+                        self.phone_push(line, f"{biz['name']}: read it, edit it, approve it", "?open=today", f"drafts:{sched['id']}")
+                    self.archive(session.id)
+                    self.broadcast_sessions()
+                    self.broadcast_business()
+                    self.loop.create_task(self.schedule_tasks())
+                self.loop.call_soon_threadsafe(texted)
+                return
             if task.get("draft"):
                 # an issue-replies run: its final reply holds one draft per issue; each waits for the owner
                 asked = {(i["repo"].lower(), i["number"]): i for i in task.get("issues") or []}
@@ -1723,9 +1760,152 @@ class Manager:
         s = self.schedules.add(name=p["name"], repo=biz["notes"], text=p["ask"], trust="read", every=p["every"], at=p["at"], weekday=p["weekday"], pr=False)
         self.schedules.update(s["id"], business=biz["id"], preset=p["preset"], report=True, draft="issues")
 
+    def hook_base(self) -> str:
+        """Where this install's hooks are posted: an address on the phone relay, while sharing with a phone is on."""
+        ph = self.phone
+        if ph is None or not ph.enabled():
+            return ""
+        return f"{ph.relay}/h/{ph.state['install_id']}"
+
+    def sync_hooks(self) -> None:
+        """Tells the relay which hook addresses exist (as hashes), so it turns strangers away without waking this computer."""
+        if self.phone is not None:
+            self.phone.set_hooks(self.triggers.hashes())
+
+    def start_triggered(self, biz: dict, kind: str, key: str, text: str, *, title: str, name: str, look: bool = False, step: dict | None = None) -> dict:
+        """Queues the session a trigger starts (triggers.py): in the project's first folder, as an ordinary task.
+        `look`: a run that only reads and whose answer is the product. Raises TriggerError when a limit says no."""
+        why = self.triggers.allow(biz["id"], kind, key)
+        if why:      # a service that sends the same thing twice is told "fine", so it stops; a project over its day's limit is told to wait
+            raise trigmod.TriggerError(why, 200 if why == trigmod.ALREADY else 429)
+        folders = [p for p in biz.get("folders") or [] if os.path.isdir(p)]
+        if not folders:
+            raise trigmod.TriggerError("the project has no folder to work in", 409)
+        task = self.tasks.add(text, folders[0], provider=None, model=None, trust="read" if look else None, name=bizmod.slug(name)[:32])
+        extra = folders[1:] + ([biz["notes"]] if os.path.isdir(biz.get("notes") or "") else [])
+        self.tasks.update(task["id"], business=biz["id"], title=title[:80], trigger={"kind": kind, "key": key[:120]}, look=look,
+                          worktree=False if look else None, step=step, extra_dirs=extra)
+        self.triggers.note(biz["id"], kind, key, task["id"])
+        log.info("trigger %s (%s) for %s: queued task %s", kind, key[:60], biz["name"], task["id"])
+        self.loop.create_task(self.schedule_tasks())
+        return task
+
+    async def error_task_text(self, src: dict, err: dict) -> str:
+        detail = ""
+        if src["kind"] == "sentry":
+            try:
+                detail = await self.loop.run_in_executor(None, sigmod.sentry_detail, src, err["key"])
+            except sigmod.SignalError as exc:
+                log.info("no detail for %s: %s", err["key"], exc)
+        return sigmod.fix_task(src, err, detail)
+
+    async def signal_changed(self, src: dict, change: dict) -> None:
+        """One source was read and something turned: an address went down or came back, or errors appeared that were not there before."""
+        biz = self.business.get(src.get("business") or "")
+        if biz is None:
+            return
+        auto = biz.get("auto") or {}
+        st = self.signals.state.get(src["id"]) or {}
+        name = sigmod.source_name(src)
+        if change.get("down"):
+            why = (st.get("up") or {}).get("why") or "no answer"
+            self.notify(f"{name} is down", f"{biz['name']}: {why}")
+            self.phone_push(f"{name} is down", f"{biz['name']}: {why}", "?open=today", f"down:{src['id']}")
+            if auto.get("down"):
+                try:
+                    facts = await self.loop.run_in_executor(None, lambda: bizmod.facts_text([dict(bizmod.folder_facts(p, 2), deploy=self.folder_deploys(p, check=False)) for p in biz.get("folders") or []]))
+                    self.start_triggered(biz, "down", f"{src['id']}:{int(st.get('down_since') or 0)}", trigmod.down_task(biz, src.get("url") or name, why, st.get("down_since") or time.time(), facts),
+                                         title=f"{name} is down", name=f"down-{name}", look=True)
+                except trigmod.TriggerError as exc:
+                    log.info("%s is down; no session started: %s", name, exc)
+        if change.get("up"):
+            wd = st.get("was_down") or {}
+            mins = max(1, int(((wd.get("to") or 0) - (wd.get("from") or 0)) / 60))
+            self.notify(f"{name} is back up", f"{biz['name']}: it was down for {mins} minute{'s' if mins != 1 else ''}")
+            self.phone_push(f"{name} is back up", f"{biz['name']}: down for {mins} min", "?open=today", f"down:{src['id']}")
+        fresh = change.get("fresh") or []
+        if fresh:
+            title = f"new error in {biz['name']}" if len(fresh) == 1 else f"{len(fresh)} new errors in {biz['name']}"
+            body = fresh[0]["title"] + (f" (and {len(fresh) - 1} more)" if len(fresh) > 1 else "")
+            self.notify(title, body)
+            self.phone_push(title, body, "?open=today", f"errors:{src['id']}")
+            if auto.get("errors"):
+                for err in fresh[:2]:      # the loudest two of one pass: the day's limit holds the rest back anyway
+                    try:
+                        if self.triggers.allow(biz["id"], "error", err["key"]):
+                            continue
+                        text = await self.error_task_text(src, err)
+                        self.start_triggered(biz, "error", err["key"], text, title=f"fix: {err['title']}", name=f"fix-{err.get('ref') or 'error'}",
+                                             step={"report": f"err:{err['key']}"[:64], "n": 0, "text": err["title"][:300]})
+                    except trigmod.TriggerError as exc:
+                        log.info("new error %s; no session started: %s", err["key"], exc)
+
+    async def deploy_failed(self, biz: dict, root: str, target: dict) -> None:
+        st = target.get("status") or {}
+        key = f"{root}:{target.get('name')}:{st.get('at') or st.get('id') or st.get('detail') or ''}"
+        if self.triggers.allow(biz["id"], "deploy", key):
+            return
+        try:
+            log_text = await self.loop.run_in_executor(None, deploysmod.failure_log, target, st, root)
+        except Exception as exc:  # noqa: BLE001
+            log_text = ""
+            log.info("no deploy log for %s: %s", root, exc)
+        try:
+            folder_first = dict(biz, folders=[root] + [p for p in biz.get("folders") or [] if p != root])
+            self.start_triggered(folder_first, "deploy", key, trigmod.deploy_task(biz, root, target, log_text or ""),
+                                 title=f"deploy failed: {target.get('name')}", name=f"deploy-{target.get('name') or 'fix'}")
+        except trigmod.TriggerError as exc:
+            log.info("deploy of %s failed; no session started: %s", root, exc)
+
+    async def fire_hook(self, hook: dict | None, body: bytes, headers: dict | None = None, local: bool = False) -> dict:
+        """Something posted to a hook (or `kcoder trigger` named it). Returns {"task"}; raises TriggerError with the
+        status the poster gets."""
+        if hook is None or not hook.get("enabled"):
+            raise trigmod.TriggerError("no such hook", 404)
+        biz = self.business.get(hook.get("business") or "")
+        if biz is None:
+            raise trigmod.TriggerError("no such hook", 404)
+        headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+
+        def last(ok: bool, text: str) -> None:
+            self.triggers.update(hook["id"], last={"ts": time.time(), "ok": ok, "text": text[:200]})
+            self.broadcast_business()
+        if hook.get("secret") and not local and not trigmod.verify(hook["secret"], headers, body):
+            last(False, "refused: the body was not signed with this hook's secret")
+            raise trigmod.TriggerError("the body is not signed with this hook's secret", 401)
+        if self.cap_reached():
+            last(False, "not started: the daily spend cap is reached")
+            raise trigmod.TriggerError("the daily spend cap is reached", 429)
+        text = trigmod.body_text(body, headers.get("content-type") or "")
+        key = f"{hook['id']}:{hashlib.sha256(body).hexdigest()[:16]}"
+        sender = "this computer" if local else (headers.get("user-agent") or "")
+        try:
+            task = self.start_triggered(biz, "hook", key, trigmod.hook_task(hook, biz, text, sender), title=f"{hook['name']}: {trigmod.summary(body) or 'fired'}", name=hook["name"])
+        except trigmod.TriggerError as exc:
+            last(False, f"not started: {exc}")
+            raise
+        with self.triggers.lock:
+            hook["count"] = int(hook.get("count") or 0) + 1
+        last(True, "started a session")
+        return {"task": task["id"]}
+
+    def add_extra_routine(self, biz: dict, preset: str, name: str = "", text: str = "") -> dict:
+        """One of the routines offered beside the three (business.EXTRAS), or the owner's own report ("custom")."""
+        p = next((x for x in bizmod.EXTRAS if x["preset"] == preset), None)
+        if p is None:
+            if preset != "custom" or not name.strip() or not text.strip():
+                raise ValueError("a routine of your own needs a name and what the report must answer")
+            p = {"preset": "custom", "name": name.strip()[:60], "every": "week", "at": "09:00", "weekday": 0, "ask": text.strip()[:6000]}
+        elif any(s.get("business") == biz["id"] and s.get("preset") == preset for s in self.schedules.items):
+            raise ValueError(f"this project already has the {p['name']} routine")
+        s = self.schedules.add(name=p["name"], repo=biz["notes"], text=p["ask"], trust="read", every=p["every"], at=p["at"], weekday=p["weekday"], pr=False)
+        return self.schedules.update(s["id"], business=biz["id"], preset=p["preset"], report=True, **({"draft": p["draft"]} if p.get("draft") else {}))
+
     def business_state(self) -> dict:
+        base = self.hook_base()
         return {"businesses": list(self.business.items), "reports": self.business.summaries(),
-                "routines": [s for s in self.schedules.items if s.get("business")], "drafts": self.business.open_drafts()}
+                "routines": [s for s in self.schedules.items if s.get("business")], "drafts": self.business.open_drafts(),
+                "signals": self.signals.public(), "hooks": self.triggers.public(base), "hook_ready": bool(base)}
 
     def broadcast_business(self) -> None:
         if threading.current_thread() is not threading.main_thread():
@@ -1764,7 +1944,14 @@ class Manager:
                         facts = await loop.run_in_executor(None, lambda b=biz, d=days: [bizmod.folder_facts(p, d, prs=True) for p in b.get("folders") or []])
                         for f in facts:
                             f["deploy"] = self.folder_deploys(f["path"])
-                        text = bizmod.routine_prompt(biz, s, facts, self._business_waiting(biz))
+                        if s.get("draft") in bizmod.DRAFT_KINDS:
+                            text = bizmod.draft_prompt(biz, s, facts)
+                        else:
+                            said = await loop.run_in_executor(None, self.signals.facts_text, biz["id"], days)      # errors, money, uptime: asked now
+                            deps = ""
+                            if (bizmod.preset_of(s) or {}).get("facts") == "deps":      # the package managers' own audits, run by kcoder
+                                deps = await loop.run_in_executor(None, lambda b=biz: "\n\n".join(bizmod.deps_facts(p) for p in b.get("folders") or [] if os.path.isdir(p)))
+                            text = bizmod.routine_prompt(biz, s, facts, "\n\n".join(x for x in (deps, said, self._business_waiting(biz)) if x))
                 except Exception as exc:  # noqa: BLE001
                     log.warning("routine %s (%s) could not start: %s", s["id"], s.get("name"), exc)
                     self.schedules.update(s["id"], last_result={"ok": False, "text": f"failed: {exc}"[:400], "ts": time.time()})
@@ -1775,6 +1962,8 @@ class Manager:
                          "name": f"{bizmod.slug(biz['name'])[:24]}-{bizmod.slug(s.get('name') or 'report')}"}
                 if issues:
                     extra.update(draft="issues", issues=issues)
+                elif s.get("draft") in bizmod.DRAFT_KINDS:
+                    extra.update(draft=s["draft"])
             task = self.tasks.add(text, repo, provider=s.get("provider"), model=s.get("model"), trust=trust,
                                   name=extra.pop("name", None) or bizmod.slug(s.get("name") or "report") if extra else s.get("name"), schedule_id=s["id"])
             if extra:
@@ -3074,12 +3263,17 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 B.save_reports()
                 B.drafts = [d for d in B.drafts if d.get("business") != bid]
                 B.save_drafts()
+                manager.signals.remove_business(bid)
+                manager.triggers.remove_business(bid)
+                manager.sync_hooks()
             elif action == "routines":
                 b = B.get(str(req.get("business")))
                 if not b:
                     raise RequestError("no such project")
                 if req.get("preset") == "issues":
                     manager.add_issue_routine(b)
+                elif req.get("preset"):
+                    manager.add_extra_routine(b, str(req["preset"]), str(req.get("name") or ""), str(req.get("text") or ""))
                 else:
                     manager.add_routines(b)
             elif action in ("draft_save", "draft_discard", "draft_send"):
@@ -3092,6 +3286,18 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                     B.set_draft(d["id"], text=req.get("text"))
                 if action == "draft_discard":
                     B.set_draft(d["id"], state="discarded", done_ts=time.time())
+                elif action == "draft_send" and d.get("kind") in bizmod.DRAFT_KINDS:
+                    # a text of the owner's own: approving it files it in the notes folder; publishing stays the owner's act
+                    biz = B.get(d.get("business") or "")
+                    if not biz:
+                        raise RequestError("its project was removed")
+                    try:
+                        path = bizmod.Businesses.file_draft(B, biz, B.draft(d["id"]))
+                    except OSError as exc:
+                        raise RequestError(f"not saved: {exc}") from None
+                    B.set_draft(d["id"], state="sent", sent_url=path, done_ts=time.time())
+                    manager.broadcast_business()
+                    return {"saved": path, **manager.business_state()}
                 elif action == "draft_send":
                     B.set_draft(d["id"], state="sending")      # a second press while GitHub answers finds it gone
                     try:
@@ -3102,6 +3308,11 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                     B.set_draft(d["id"], state="sent", sent_url=url or d.get("url"), done_ts=time.time())
                     manager.broadcast_business()
                     return {"sent": url or d.get("url"), **manager.business_state()}
+            elif action in ("source_add", "source_remove", "source_check", "error_hide", "error_task", "auto",
+                            "hook_add", "hook_update", "hook_remove", "hook_fire"):
+                got = await _business_signals(manager, action, req)
+                if got is not None:
+                    return {**got, **manager.business_state()}
             elif action == "report":
                 r = B.report(str(req.get("report")))
                 if not r:
@@ -3935,6 +4146,75 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
     raise RequestError(f"unknown request type: {t}")
 
 
+async def _business_signals(manager: Manager, action: str, req: dict) -> dict | None:
+    """The business requests about a project's services (signals.py) and what starts work by itself (triggers.py).
+    Returns extra fields for the reply, or None. ValueError becomes the request's error."""
+    loop = asyncio.get_running_loop()
+    B, S, T = manager.business, manager.signals, manager.triggers
+    if action == "source_add":
+        biz = B.get(str(req.get("business")))
+        if not biz:
+            raise RequestError("no such project")
+        src = S.build(biz["id"], str(req.get("kind") or ""), req)
+        try:      # asked once before it is kept: a wrong key is said now, not in tomorrow's report
+            first = await loop.run_in_executor(None, S.read, src)
+        except sigmod.SignalError as exc:
+            if src["kind"] != "url":
+                raise RequestError(f"{sigmod.LABELS[src['kind']]}: {exc}") from None
+            first = None
+        S.add(src, first)
+        return None
+    if action in ("source_remove", "source_check"):
+        src = S.get(str(req.get("source")))
+        if not src:
+            raise RequestError("that service is not connected any more")
+        if action == "source_remove":
+            S.remove(src["id"])
+        else:
+            change = await loop.run_in_executor(None, S.refresh, src["id"])
+            await manager.signal_changed(src, change)
+        return None
+    if action == "error_hide":
+        S.hide(str(req.get("source")), str(req.get("key") or ""))
+        return None
+    if action == "error_task":
+        src, err = S.find_error(str(req.get("key") or ""), str(req.get("business") or "") or None)
+        if not err:
+            raise RequestError("that error is not in the list any more")
+        biz = B.get(src["business"]) or {}
+        return {"task": await manager.error_task_text(src, err), "cwd": next((p for p in biz.get("folders") or [] if os.path.isdir(p)), ""),
+                "step": {"report": f"err:{err['key']}"[:64], "n": 0, "text": err["title"][:300]}}
+    if action == "auto":
+        biz = B.get(str(req.get("business")))
+        if not biz:
+            raise RequestError("no such project")
+        biz["auto"] = {k: bool(req.get(k)) for k in ("errors", "down", "deploy")}
+        B.save()
+        return None
+    if action == "hook_add":
+        biz = B.get(str(req.get("business")))
+        if not biz:
+            raise RequestError("no such project")
+        h = T.add(biz["id"], str(req.get("name") or ""), str(req.get("text") or ""), bool(req.get("signed")))
+        manager.sync_hooks()
+        return {"hook": h["id"]}
+    hook = T.hook(str(req.get("hook") or "")) or (T.by_name(str(req.get("name") or ""), str(req.get("business") or "") or None) if action == "hook_fire" else None)
+    if not hook:
+        raise RequestError("no such hook" + (": name it as it is called on the projects page" if action == "hook_fire" else ""))
+    if action == "hook_update":
+        T.update(hook["id"], **{k: req[k] for k in ("name", "text", "enabled", "signed") if k in req})
+        manager.sync_hooks()
+        return None
+    if action == "hook_remove":
+        T.remove(hook["id"])
+        manager.sync_hooks()
+        return None
+    try:
+        return await manager.fire_hook(hook, str(req.get("text") or "").encode(), {"content-type": "text/plain"}, local=True)
+    except trigmod.TriggerError as exc:
+        raise RequestError(str(exc)) from None
+
+
 def _truncate_events(session: Session, turn: int) -> None:
     """Keep persisted events up to (not including) user turn `turn`."""
     events = session.all_events()
@@ -4587,6 +4867,16 @@ async def _serve(host: str, port: int) -> None:
     manager.start_backfill()
     manager.phone = phonemod.Phone(loop, token, _phone_local_connect(host, port), lambda path: _phone_file(path, token), version=f"{__version__}+{_web_hash()}")
     manager.phone.on_phones = lambda n: manager.loop.call_soon_threadsafe(manager.broadcast_sessions)
+
+    async def on_hook(hash_: str, body: bytes, headers: dict) -> tuple:
+        hook = next((h for h in manager.triggers.hooks if trigmod.token_hash(h["token"]) == hash_), None)
+        try:
+            await manager.fire_hook(hook, body, headers)
+            return 202, "started a session"
+        except trigmod.TriggerError as exc:
+            return exc.status, str(exc)
+    manager.phone.on_hook = on_hook
+    manager.phone.set_hooks(manager.triggers.hashes())
     if manager.phone.enabled():
         manager.phone.start()
 
@@ -4644,13 +4934,14 @@ async def _serve(host: str, port: int) -> None:
         sched = asyncio.create_task(_schedule_loop(manager))
         pv = asyncio.create_task(_kept("previews", _preview_loop, manager))
         dp = asyncio.create_task(_kept("deploys", _deploy_loop, manager))
+        sg = asyncio.create_task(_kept("signals", _signals_loop, manager))
         cond = asyncio.create_task(_conditions_loop(manager))
         awk = asyncio.create_task(_awake_loop(manager))
         bgt = asyncio.create_task(_bgtasks_loop(manager))
         hk = asyncio.create_task(_kept("housekeeping", _housekeeping_loop, manager))
         await stop.wait()
         log.info("shutting down")
-        for task in (updates, prs, sched, pv, dp, cond, awk, bgt, hk):
+        for task in (updates, prs, sched, pv, dp, sg, cond, awk, bgt, hk):
             task.cancel()
         manager.shutdown()
         server.close()
@@ -4809,6 +5100,35 @@ async def _deploy_loop(manager: Manager) -> None:
         wait = float(os.environ.get("KCODER_DEPLOY_POLL") or (60 if building else 300))
         try:
             await asyncio.wait_for(manager.stop.wait(), timeout=wait)
+            return
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _signals_loop(manager: Manager) -> None:
+    """Asks each project's services when they are due (signals.py): numbers and errors every quarter of an hour,
+    a watched address every five minutes. No model is involved; a change is told and may start work (triggers.py)."""
+    loop = asyncio.get_running_loop()
+    try:
+        await asyncio.wait_for(manager.stop.wait(), timeout=float(os.environ.get("KCODER_SIGNALS_DELAY", "25")))
+        return
+    except asyncio.TimeoutError:
+        pass
+    while not manager.stop.is_set():
+        read = False
+        for src in manager.signals.due():
+            if manager.stop.is_set():
+                return
+            change = await loop.run_in_executor(None, manager.signals.refresh, src["id"])
+            read = True
+            try:
+                await manager.signal_changed(src, change)
+            except Exception:  # noqa: BLE001
+                log.exception("signal change for %s", src.get("id"))
+        if read:
+            manager.broadcast_business()
+        try:
+            await asyncio.wait_for(manager.stop.wait(), timeout=float(os.environ.get("KCODER_SIGNALS_TICK", "20")))
             return
         except asyncio.TimeoutError:
             pass

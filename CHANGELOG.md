@@ -5,6 +5,15 @@ is in `git log`.
 
 ## Unreleased
 
+- **Errors, revenue, usage and uptime on the project page.** Connect a project to Sentry, PostHog, Stripe,
+  RevenueCat or a web address and kcoder reads them itself: an errors card where **fix** starts a session with
+  the stack trace, one line of numbers, a dot that says the site is up, and all of it in every report.
+- **Work that starts by itself.** Per project, off by default: fix a new error, look into an outage, fix a
+  failed deploy. And **hooks**: an address a service posts to (through the phone relay, kept for a day while
+  the computer is off) or `kcoder trigger` from a script. Everything such a session does still waits for your
+  review, and a project starts at most six a day.
+- **More routines**: a weekly dependency and security report from the package managers' own audits, and
+  release notes or a post drafted from what shipped, for you to edit and approve.
 - Answering a report with something to do now gets it done. A report's session only reads, so a reply like
   "fix that and push it" used to end with "I can't edit files here". The reply now starts a session in the
   project's folder that can edit and use git, with the report and your words as its first message.

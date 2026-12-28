@@ -1442,6 +1442,26 @@ html[data-phone] .biz-head .path { display: none; }
 .trow .dep.live { background: var(--green); opacity: .75; } .trow .dep.building { background: var(--yellow); } .trow .dep.failed { background: var(--red); }
 .trow .dep.error { background: transparent; box-shadow: inset 0 0 0 1px var(--fg-mute); }
 .trow .kind.draft { color: var(--accent-text); }
+/* what a project's services say: uptime dots beside its name, one line of numbers, and the errors card */
+.biz-head .dep { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-mute); align-self: center; cursor: pointer; }
+.biz-head .dep.live { background: var(--green); opacity: .75; } .biz-head .dep.failed { background: var(--red); }
+.biz-nums { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--fg-dim); margin: 0 0 4px; }
+.biz-nums b { color: var(--fg); font-weight: 600; }
+.biz-nums .warn { color: var(--err, #e06c75); }
+.trow.err .cnt { flex: 0 0 44px; text-align: right; color: var(--err, #e06c75); font-variant-numeric: tabular-nums; }
+.trow.err .who { max-width: 52%; }
+.trow .biz.new { color: var(--err, #e06c75); }
+.trow.off .who, .trow.off .what { opacity: .55; }
+.dialog.connect { width: min(760px, 94vw); }
+.connect .cn-add { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.connect .cn-add select { flex: 0 1 220px; }
+.connect .cn-add input { flex: 1 1 150px; min-width: 0; }
+.connect .cn-hook { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.connect .cn-hook button { align-self: flex-start; }
+.connect .label-h { margin-top: 14px; }
+.connect .label-h:first-child { margin-top: 0; }
+.connect code { background: var(--bg-3); border-radius: 3px; padding: 0 4px; }
+html[data-phone] .connect .cn-add select, html[data-phone] .connect .cn-add input { flex-basis: 100%; }
 .dialog .draft-body { display: flex; flex-direction: column; gap: 10px; }
 .dialog .draft-about { font-size: 12.5px; }
 .dialog .draft-quote { margin-top: 6px; padding: 8px 10px; border-left: 2px solid var(--line); color: var(--fg-dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto; font-size: 12px; }

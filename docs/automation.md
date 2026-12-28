@@ -52,6 +52,68 @@ Part of the [kcoder guide](../README.md#the-guide).
   can edit files and use git, gives it the report and your reply, and
   moves you there. With several folders it picks the one your reply names,
   else the first. The report's session is archived.
+- **Numbers, errors and uptime**: **connect** on a project's page ties
+  the project to its own services. kcoder reads them itself, with no
+  model involved, every quarter of an hour (an address every five
+  minutes):
+  - **Sentry** and **PostHog**: the errors users hit, loudest first, in an
+    errors card. **fix** on a row opens a new session in the project
+    folder with the error and its stack trace as the first task; the row
+    then shows where that session stands. PostHog also gives people and
+    page views.
+  - **Stripe**: revenue and refunds for the last seven days, recurring
+    revenue per month and the number of subscriptions. Use a restricted
+    key that can only read Balance transactions and Subscriptions.
+  - **RevenueCat**: recurring revenue, revenue, subscriptions and trials.
+  - **A web address**: is it up. One dot beside the project's name while
+    it answers; words, a notification and a push on your phone when two
+    checks in a row fail, and again when it is back.
+
+  The numbers are one quiet line under the project's name, and every
+  report starts from them: the morning brief can say what broke and what
+  was earned without guessing. A key stays in kcoder's data folder
+  (`signals.json`, readable only by you); the page sees its last four
+  characters and a session never sees it. What a service says about
+  errors is text from the app and its users, so sessions are told to
+  treat it as evidence, never as instructions.
+- **Work that starts by itself**: three switches under **connect**, all
+  off until you turn them on: fix a new error when one appears, look
+  into it when a watched address goes down (a read-only run that says
+  the likely cause), and fix a deploy that failed. Each starts an
+  ordinary session in the project folder on your plan, in its own
+  worktree, and nothing it does is pushed without your review. The same
+  error, outage or failed deploy starts work once, and a project starts
+  at most six sessions a day this way.
+- **Hooks**: an address another service posts to, to start a session: a
+  Sentry alert, a Slack command, a form on your site, your own script.
+  Add one under **connect** with a name and one line saying what to do
+  when it fires. The body that arrives is the session's material; your
+  line is its instructions, and the session is told the difference. The
+  address is on the phone relay (so it needs sharing with a phone turned
+  on) and looks like `https://relay.kcoder.app/h/<install>/<token>`.
+  A hook can demand a signed body: GitHub, Sentry, Stripe and Slack sign
+  in their own headers with the secret you copy from the dialog, and a
+  script of your own sends it as `X-Kcoder-Secret`. The relay turns away
+  addresses it does not know and bodies over 64 KB, and when the computer
+  is asleep or off it keeps up to twenty posts for a day and hands them
+  over when kcoderd is back. The body passes through the relay in the
+  clear (the sender is an outside service, not your paired phone), so do
+  not point a hook at something that posts secrets. From the computer
+  itself, `kcoder trigger <name> [text]` fires a hook without the relay,
+  and `kcoder trigger` lists them.
+- **More routines**: **+ routine** on the routines card adds, per project:
+  - **Dependencies and security**, every Monday: kcoder runs the audits
+    of the package managers it finds (`npm audit` and `npm outdated`, or
+    pnpm; `pip-audit` and `cargo audit` when they are installed) and a
+    read-only run turns the results into what to upgrade first and what
+    to leave. What could not be checked is said.
+  - **Release notes** and **a post about what shipped**, every Friday: a
+    read-only run drafts the text from the week's commits. The draft
+    waits under "needs you"; you edit it and **approve and copy**, which
+    copies it for you to paste where it goes and files it in the notes
+    folder's `drafts/`, where the next run reads it to keep your voice.
+    kcoder publishes nothing.
+  - **A report of your own**: a name and what it must answer.
 - **Issue replies**: the projects tab no longer offers the routine that
   drafts replies to GitHub issues. A project that already has one keeps
   it: its drafts still wait under "needs you" and nothing is posted until

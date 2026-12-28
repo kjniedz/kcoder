@@ -79,6 +79,20 @@ subscription; "turn off" deletes the install.
   is offline" and retrying forever.
 - `GET /vapid`: the push public key.
 
+## Hooks
+
+`POST /h/<install>/<token>` starts a session on the computer (see
+docs/automation.md, "Hooks"). The computer tells the relay a hash of each
+hook address that exists, so any other address gets a 404 here without
+waking it. A body may be 64 KB, an install may take 120 posts an hour.
+The body goes to the computer over its tunnel and the computer's answer
+(started, refused, already started) goes back to the sender. While the
+computer is offline the relay keeps up to 20 posts for 24 hours and hands
+them over when it reconnects; nothing else of a post is stored. Unlike a
+phone's frames, a hook's body is not sealed: it arrives from an outside
+service in the clear. Slack's address check (`url_verification`) is
+answered by the relay itself.
+
 ## Local test
 
 ```

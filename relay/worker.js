@@ -11,6 +11,10 @@ const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(dat
 const err = (msg, status) => json({ error: msg }, status);
 const rnd = (n) => b64u.enc(crypto.getRandomValues(new Uint8Array(n)));
 const HTTP_TIMEOUT = 25000;
+// hooks: a service posts to /h/<install>/<token> and the body goes to the computer over its tunnel (triggers.py there)
+const HOOK_MAX = 64 * 1024, HOOK_RATE = 120, HOOK_KEEP = 20, HOOK_KEEP_MS = 24 * 3600 * 1000, HOOK_TIMEOUT = 10000;
+const HOOK_HEADERS = /^(content-type|user-agent|x-hub-signature-256|x-github-event|x-github-delivery|sentry-hook-signature|sentry-hook-resource|stripe-signature|x-slack-signature|x-slack-request-timestamp|x-kcoder-secret|authorization)$/;
+const sha256hex = async (text) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const BEAT = '{"op":"ping"}', BEAT_DEAD = 60000;   // the daemon sends BEAT every 20 s
 const PAGE_HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0C0E12"><title>kcoder</title><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><style>
 body{margin:0;background:#0C0E12;color:#D9E2EC;font:16px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;min-height:100vh;align-items:center;justify-content:center}main{max-width:420px;padding:24px;text-align:center}h1{color:#7FC5FF;font-size:18px;margin:0 0 12px}.dim{color:#8597AB;font-size:13px}button{font:inherit;padding:10px 18px;border-radius:8px;border:1px solid #2E4559;background:#151D25;color:#D9E2EC;margin-top:14px}
@@ -41,6 +45,16 @@ export default {
     }
     // the daemon's API and the phones' API on one install
     if (seg[0] === "v1" && seg[1] === "installs" && seg[2]) return env.INSTALLS.get(env.INSTALLS.idFromName(seg[2])).fetch(req);
+    if (seg[0] === "h" && seg[1] && seg[2] && seg.length === 3) {
+      // the body is read here, whole and bounded, before the install's object sees it: an answer sent while a
+      // body is still streaming in breaks the request for the sender
+      const stub = env.INSTALLS.get(env.INSTALLS.idFromName(seg[1]));
+      if (req.method !== "POST") return stub.fetch(new Request(req.url, { method: "GET" }));
+      if (Number(req.headers.get("Content-Length") || 0) > HOOK_MAX) return err("the body is too large (64 KB at most)", 413);
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength > HOOK_MAX) return err("the body is too large (64 KB at most)", 413);
+      return stub.fetch(new Request(req.url, { method: "POST", headers: req.headers, body: buf }));
+    }
     // the app itself, through the Mac: /m/<install>/ is kcoder's own web app served over the tunnel
     if (seg[0] === "m" && seg[1]) {
       if (seg.length === 2 && !p.endsWith("/")) return Response.redirect(url.origin + p + "/" + url.search + url.hash, 302);
@@ -83,6 +97,7 @@ export class Install {
     const phoneWs = seg[0] === "m" && seg.slice(2).join("/") === "ws" && req.headers.get("Upgrade") === "websocket";
     if (!meta && phoneWs) return refuse(4410, "this Mac no longer shares with phones: pair again from kcoder on the Mac");
     if (!meta) return seg[0] === "m" ? page("<h1>unknown install</h1><p class=dim>this link belongs to no Mac on this relay. Pair again from kcoder's phone dialog.</p>", 404) : err("unknown install", 404);
+    if (seg[0] === "h") return this.hook(req, seg[2]);
     const rt = await this.ctx.storage.get("rt");
 
     // ---- the app, for phones: /m/<id>/ws is the live connection, anything else a file from the Mac
@@ -169,6 +184,47 @@ export class Install {
     return err("not found", 404);
   }
 
+  // ---- a hook: the body of a POST goes to the computer, which starts a session with it. The relay knows only
+  // hashes of the addresses that exist, so a stranger is turned away here. The body passes through in the clear
+  // (the sender is an outside service, not a paired phone); it is kept only while the computer is away, for a day.
+  async hook(req, token) {
+    const buf = req.method === "POST" ? new Uint8Array(await req.arrayBuffer()) : new Uint8Array(0);
+    const known = (await this.ctx.storage.get("hooks")) || [];
+    const hash = (await sha256hex(token)).slice(0, 32);
+    if (!known.includes(hash)) return err("no such hook", 404);
+    if (req.method !== "POST") return json({ ok: true, hook: "post to this address to start a session" });
+    const now = Date.now();
+    let rate = (await this.ctx.storage.get("hook_rate")) || { t: now, n: 0 };
+    if (now - rate.t > 3600000) rate = { t: now, n: 0 };
+    rate.n++; await this.ctx.storage.put("hook_rate", rate);
+    if (rate.n > HOOK_RATE) return err("too many posts this hour", 429);
+    if (buf.byteLength > HOOK_MAX) return err("the body is too large (64 KB at most)", 413);
+    const ctype = req.headers.get("Content-Type") || "";
+    if (ctype.includes("json")) {   // Slack checks a new address by asking it to repeat a word
+      try { const j = JSON.parse(new TextDecoder().decode(buf)); if (j && j.type === "url_verification" && typeof j.challenge === "string") return new Response(j.challenge.slice(0, 200), { headers: { "Content-Type": "text/plain" } }); } catch {}
+    }
+    const headers = {};
+    for (const [k, v] of req.headers) { const l = k.toLowerCase(); if (HOOK_HEADERS.test(l)) headers[l] = String(v).slice(0, 600); }
+    const item = { id: rnd(8), hash, body: b64u.enc(buf), headers, at: now };
+    if (this.daemon()) {
+      const r = await this.tunnelHook(item);
+      if (r) return json({ ok: r.status < 300, message: r.text }, r.status === 204 ? 200 : r.status);
+    }
+    const kept = await this.ctx.storage.list({ prefix: "hookq:" });
+    let n = 0;
+    for (const [k, v] of kept) { if (now - (v.at || 0) > HOOK_KEEP_MS) await this.ctx.storage.delete(k); else n++; }
+    if (n >= HOOK_KEEP) return err("the computer is offline and its waiting list is full", 503);
+    await this.ctx.storage.put(`hookq:${item.id}`, item);
+    return json({ ok: true, message: "the computer is offline: kept until it is back, for up to a day" }, 202);
+  }
+  tunnelHook(item) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this.pending.delete(item.id); resolve(null); }, HOOK_TIMEOUT);
+      this.pending.set(item.id, { resolve, timer });
+      if (!this.toDaemon({ op: "hook", id: item.id, hash: item.hash, body: item.body, headers: item.headers, at: item.at })) { clearTimeout(timer); this.pending.delete(item.id); resolve(null); }
+    });
+  }
+
   // ---- a file from the Mac: ask over the tunnel, assemble the chunks, time out if the Mac goes quiet
   tunnelHttp(path) {
     return new Promise((resolve) => {
@@ -192,6 +248,18 @@ export class Install {
         if (m.more) return;
         clearTimeout(pend.timer); this.pending.delete(m.id); this.parts.delete(m.id);
         pend.resolve({ status: m.status, ctype: m.ctype, body: b64u.dec(parts.join("")) });
+        return;
+      }
+      if (m.op === "hooks") { await this.ctx.storage.put("hooks", (Array.isArray(m.hashes) ? m.hashes : []).map(String).slice(0, 64)); return; }
+      if (m.op === "hooks_ready") {   // the computer is back and has said which hooks exist: hand over what was kept for it
+        const kept = await this.ctx.storage.list({ prefix: "hookq:" });
+        for (const [k, v] of kept) { if (Date.now() - (v.at || 0) > HOOK_KEEP_MS) await this.ctx.storage.delete(k); else this.toDaemon({ op: "hook", id: v.id, hash: v.hash, body: v.body, headers: v.headers, at: v.at }); }
+        return;
+      }
+      if (m.op === "hook") {   // the computer's answer: to the poster if it still waits, and the kept copy goes
+        const pend = this.pending.get(m.id);
+        if (pend) { clearTimeout(pend.timer); this.pending.delete(m.id); pend.resolve({ status: Number(m.status) || 200, text: String(m.text || "") }); }
+        await this.ctx.storage.delete(`hookq:${m.id}`);
         return;
       }
       if (m.op === "ping") { try { ws.send(JSON.stringify({ op: "pong" })); } catch {} }

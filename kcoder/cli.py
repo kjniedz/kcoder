@@ -1272,6 +1272,41 @@ def cmd_brief(args) -> int:
     return 0
 
 
+def cmd_trigger(args) -> int:
+    """`kcoder trigger <hook> [text]`: fire one of a project's hooks from this computer (a script, a cron job, a git hook).
+    The text, or what is piped in, is what the session gets as the hook's body."""
+    text = " ".join(args.text or [])
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read()
+    try:
+        client = DaemonClient.connect()
+    except DaemonUnavailable as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]", highlight=False)
+        return 1
+    with client:
+        try:
+            state = client.request("business", 30, action="list")
+            biz = None
+            if args.project:
+                biz = next((b["id"] for b in state.get("businesses") or [] if args.project.lower() in (b["id"], b["name"].lower())), None)
+                if biz is None:
+                    console.print(f"[red]no project called {escape(args.project)}[/red]", highlight=False)
+                    return 1
+            if args.name is None:
+                names = {b["id"]: b["name"] for b in state.get("businesses") or []}
+                for h in state.get("hooks") or []:
+                    console.print(f"{escape(h['name'])}  [dim]{escape(names.get(h['business'], ''))}{'' if h.get('enabled') else '  (off)'}[/dim]", highlight=False)
+                if not state.get("hooks"):
+                    console.print("[dim]no hooks: add one on a project's page[/dim]")
+                return 0
+            reply = client.request("business", 60, action="hook_fire", name=args.name, business=biz, text=text)
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]{escape(str(exc))}[/red]", highlight=False)
+            return 1
+    console.print(f"started: task {reply.get('task')}", highlight=False)
+    return 0
+
+
 def cmd_start(args) -> int:
     """`kcoder start <template>`: start a session from a saved template (repo, model, trust, first task)."""
     try:
@@ -1687,7 +1722,7 @@ def cmd_oneshot(args, prompt_text: str) -> int:
 # entry point
 # ----------------------------------------------------------------------
 
-SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief"}
+SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief", "trigger"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1779,6 +1814,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("plan", help="show the Claude login kcoder uses and any plan limits it is waiting out")
     p.add_argument("--clear", action="store_true", help="forget recorded limits (after you reset one on claude.ai)")
     p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("trigger", help="fire one of a project's hooks from this computer (no name: list them)")
+    p.add_argument("name", nargs="?", help="the hook's name, as on the project's page")
+    p.add_argument("text", nargs="*", help="what the session gets as the hook's body (or pipe it in)")
+    p.add_argument("--project", help="the project, when two have a hook of the same name")
+    p.set_defaults(func=cmd_trigger)
 
     p = sub.add_parser("job", help="background jobs for long commands (run inside a session: kcoder job run -- <cmd>)")
     p.add_argument("action", choices=["run", "ls", "tail", "wait", "stop"])

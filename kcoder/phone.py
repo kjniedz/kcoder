@@ -178,6 +178,8 @@ class Phone:
         self.dropped = 0                      # frames refused as old-form, foreign or repeated (tests read it)
         self._woke = False
         self.on_phones = lambda n: None
+        self.on_hook = None                   # async (hash, body, headers) -> (status, text): something posted to a hook address (triggers.py)
+        self._hooks: list = []                # hashes of the hook addresses that exist; the relay turns every other one away
 
     # -- setup -----------------------------------------------------------
 
@@ -382,6 +384,8 @@ class Phone:
                     self.last_error = None
                     backoff = 2.0
                     await ws.send(json.dumps({"op": "hello", "version": self.version, "beats": True}))
+                    await ws.send(json.dumps({"op": "hooks", "hashes": self._hooks}))      # before anything the relay kept while this computer was away is handed over
+                    await ws.send(json.dumps({"op": "hooks_ready"}))
                     watch = self.loop.create_task(self._watch_wake(ws))
                     try:
                         async for raw in ws:
@@ -458,6 +462,22 @@ class Phone:
                 return
             last = now
 
+    def set_hooks(self, hashes: list) -> None:
+        """The hook addresses that exist, as hashes: sent to the relay now and again on every reconnect."""
+        self._hooks = list(hashes)[:64]
+        if self._ws is not None:
+            self.loop.call_soon_threadsafe(lambda: self.loop.create_task(self._send({"op": "hooks", "hashes": self._hooks})))
+
+    async def _hook(self, m: dict) -> None:
+        status, text = 404, "no such hook"
+        try:
+            if self.on_hook is not None:
+                status, text = await self.on_hook(str(m.get("hash") or ""), _unb64u(str(m.get("body") or "")), m.get("headers") if isinstance(m.get("headers"), dict) else {})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("phone: a hook could not be taken: %s", exc)
+            status, text = 500, "kcoder could not take it"
+        await self._send({"op": "hook", "id": m.get("id"), "status": status, "text": text})
+
     async def _send(self, obj: dict) -> None:
         ws = self._ws
         if ws is not None:
@@ -526,6 +546,8 @@ class Phone:
             await self._drop(ch)
         elif op == "http":
             await self._http(m)
+        elif op == "hook":
+            self.loop.create_task(self._hook(m))
 
     async def _pump(self, ch: str, local) -> None:
         """The daemon's frames for one phone, sealed, to the relay."""
