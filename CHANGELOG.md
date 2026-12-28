@@ -5,6 +5,11 @@ is in `git log`.
 
 ## Unreleased
 
+- Answering a report with something to do now gets it done. A report's session only reads, so a reply like
+  "fix that and push it" used to end with "I can't edit files here". The reply now starts a session in the
+  project's folder that can edit and use git, with the report and your words as its first message.
+- The projects tab no longer offers the routine that drafts replies to GitHub issues. A project that already
+  has one keeps it.
 - Sessions that overlap are easier to tell apart. A session that handed its work to a fresh one no longer comes
   back to sit beside it, and one that is still open shows where the work went. A small mark on a session says
   another session is working in the same folder without a worktree of its own.

@@ -1428,6 +1428,64 @@ class Manager:
                 log.warning("handoff: archive of %s failed: %s", sid, exc)
         self.loop.call_later(0.5, finish)
 
+    # -- a reply to a report becomes work ----------------------------------
+
+    def report_project(self, session: Session) -> dict | None:
+        """The project of a routine's run that has ended. Such a session only reads, and sits in the
+        notes folder: a reply that asks for work cannot be done in it."""
+        task = self.tasks.get(session.meta.get("task") or "")
+        if not task or not task.get("report") or task.get("status") == "running" or session.meta.get("handed_off_to"):
+            return None
+        sched = self.schedules.get(task.get("schedule_id") or "") or {}
+        biz = self.business.get(session.meta.get("business") or task.get("business") or sched.get("business") or "")
+        if biz is None or not [p for p in biz.get("folders") or [] if os.path.isdir(p)]:
+            return None
+        return biz
+
+    def work_from_report(self, old: Session, biz: dict, text: str) -> tuple:
+        """The owner answered a report with something to do. A session that can edit and use git is
+        started in the project's folder, the report session points at it (as after a handoff) and is
+        archived. Returns the new session and its first message: the report, then the request."""
+        meta = old.meta
+        folders = [p for p in biz.get("folders") or [] if os.path.isdir(p)]
+        low = text.lower()
+        cwd = next((p for p in folders if os.path.basename(p.rstrip("/")).lower() in low), folders[0])   # the folder the reply names, else the first
+        new = self.create(cwd=cwd, provider=meta["provider"], model=old.engine.model, name=os.path.basename(cwd.rstrip("/")) or None,
+                          trust=self.cfg.get("default_trust") if self.cfg.get("default_trust") in TRUST_LEVELS else "write",
+                          worktree=None, title="", account=meta.get("account") or accountsmod.DEFAULT)
+        new.meta["business"] = biz["id"]
+        new.meta["from_report"] = {"sid": old.id, "name": meta.get("title") or meta["name"]}
+        extra = [p for p in folders if p != cwd] + ([biz["notes"]] if os.path.isdir(biz.get("notes") or "") else [])
+        if extra:
+            new.meta["extra_dirs"] = extra
+            new.engine.extra_dirs = list(extra)
+        said = [e["text"].strip() for e in (list(old.events) or load_events(old.dir, 400)) if e.get("t") == "assistant_end" and (e.get("text") or "").strip()]
+        first = (bizmod.REPLY_PREFIX + f" \"{meta.get('title') or meta['name']}\" for {biz['name']}. That session could only read. "
+                 f"This one works in {cwd} and can edit files and use git there.]\n\n# The report\n\n" + (said[0][:12000] if said else "(the report could not be read)"))
+        if len(said) > 1:
+            first += "\n\n# What the report session answered last\n\n" + said[-1][:12000]
+        if os.path.isdir(biz.get("notes") or ""):
+            first += f"\n\nThe project's notes and earlier reports are in {biz['notes']}."
+        first += chatlog.HANDOFF_ASK + text.strip()
+        meta["handed_off_to"] = new.id          # messages sent to the report from now on go to the work
+        where = f"{new.meta['cwd']} (branch {new.meta['worktree']['branch']})" if new.meta.get("worktree") else new.meta["cwd"]
+        self._record(old, {"t": "handoff", "ts": time.time(), "to": new.id, "name": new.meta["name"],
+                           "text": f"a report only reads: your reply is being worked on in {new.meta['name']}, in {where}"})
+        self._record(new, {"t": "system", "ts": time.time(), "text": f"started from a reply to the report \"{meta.get('title') or meta['name']}\"; the first message carries the report"})
+        new.save_meta()
+        old.save_meta()
+        self.notify(f"{new.meta['name']}: working on your reply", f"the report only reads, so the work is in {os.path.basename(cwd.rstrip('/'))}", new.id)
+        self.broadcast_sessions()
+        self.broadcast_chats()
+
+        def finish():
+            try:
+                self.archive(old.id, force=True)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("report reply: archive of %s failed: %s", old.id, exc)
+        self.loop.call_later(0.5, finish)
+        return new, first
+
     def _install_hooks(self, meta: dict) -> None:
         info = meta.get("worktree")
         if not info or not wt.is_attached(info):
@@ -3316,6 +3374,16 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             session = manager.sessions[session.meta["handed_off_to"]]
             engine = session.engine
         text = req.get("text") or ""
+        # a reply to a finished report asks for work, and a report session only reads: the work starts in the project's folder
+        biz_ = None if engine.busy or not (text.strip() or req.get("images") or req.get("files")) else manager.report_project(session)
+        if biz_:
+            if manager.cap_reached():
+                raise RequestError(f"daily spend cap of {pricing.fmt_usd(manager.daily_cap())} reached")
+            try:
+                session, text = manager.work_from_report(session, biz_, text)
+            except Exception as exc:  # noqa: BLE001
+                raise RequestError(f"could not start a session in the project's folder for this reply: {exc}")
+            engine = session.engine
         if req.get("images") and not supports_images(engine.provider.id, engine.turn_model if engine.model == routing.AUTO else engine.model):
             raise RequestError(f"{engine.model} can't take images; switch the model (/model) or send without them")
         # an image sent in pieces first (a phone, through the relay) is named here as {"upload": name}

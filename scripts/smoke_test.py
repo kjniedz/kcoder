@@ -591,6 +591,22 @@ def main() -> int:
                 check("a routine's run is filed as a report, in the list and in the notes folder", "hello from the fake claude" in (full.get("text") or "")
                       and bool(full.get("file")) and os.path.isfile(full.get("file") or "") and chat.get("trust") == "read" and not chat.get("worktree")
                       and bool(chat.get("archived")) and work in (chat.get("extra_dirs") or []), json.dumps([full, chat])[:500])
+                # a reply to a report: the report session only reads, so the work starts in the project's folder
+                if full.get("sid"):
+                    req("send", sid=full["sid"], text="fix the first thing and push it")
+                    time.sleep(2)
+                chats = req("history").get("chats") or []
+                rchat = next((m for m in chats if m.get("id") == full.get("sid")), {})
+                wchat = next((m for m in chats if (m.get("from_report") or {}).get("sid") == full.get("sid")), {})
+                try:
+                    wev = open(os.path.join(data, "sessions", wchat.get("id") or "-", "events.jsonl"), encoding="utf-8").read()
+                except OSError:
+                    wev = ""
+                check("a reply to a report is worked on in the project's folder, by a session that can edit, with the report carried along",
+                      bool(full.get("sid")) and rchat.get("handed_off_to") == wchat.get("id") and wchat.get("trust") == "write"
+                      and os.path.realpath((wchat.get("project") or {}).get("path") or "-") == os.path.realpath(work) and wchat.get("business") == full.get("business")
+                      and notes in (wchat.get("extra_dirs") or []) and "The owner replied to the report" in wev and "hello from the fake claude" in wev
+                      and "fix the first thing and push it" in wev and wchat.get("title") == "fix the first thing and push it", json.dumps([rchat, wchat])[:700] + wev[-300:])
                 # drafts: the issue routine is added only when asked for, a draft is posted once at most
                 bid = (r.get("businesses") or [{}])[0].get("id")
                 r2 = req("business", action="routines", business=bid, preset="issues")

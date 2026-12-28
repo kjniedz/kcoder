@@ -46,19 +46,16 @@ Part of the [kcoder guide](../README.md#the-guide).
   The two tabs are linked: in the sessions sidebar a project's name opens
   its page (a number beside it counts what is new there), and on the page
   each folder's session count goes back to its sessions.
-- **Drafts to approve**: a project can also have an **issue replies**
-  routine. Add it from the routines list on the projects tab; kcoder never
-  adds it by itself. Every day at 08:30 kcoder asks GitHub (through `gh`)
-  for the open issues of the project's folders and keeps those where the
-  last word is not yours and not a bot's. With none it stops there and uses
-  nothing of your plan. Otherwise a read-only session reads the code and
-  writes a reply to each, up to eight a run. Each reply waits under "needs
-  you" and in the inbox as a draft: edit it, then **post reply** adds it to
-  the issue as your GitHub account, or **discard** it. Nothing is posted
-  until you press post. An issue is looked at again only when someone
-  writes on it. The text of an issue comes from strangers: the session is
-  told to treat it as material, it can only read, and you see every word
-  before it goes out.
+- **Replying to a report**: a report's session only reads, and it sits in
+  the notes folder. When you answer a report with something to do ("fix
+  that and push it"), kcoder starts a session in the project's folder that
+  can edit files and use git, gives it the report and your reply, and
+  moves you there. With several folders it picks the one your reply names,
+  else the first. The report's session is archived.
+- **Issue replies**: the projects tab no longer offers the routine that
+  drafts replies to GitHub issues. A project that already has one keeps
+  it: its drafts still wait under "needs you" and nothing is posted until
+  you press post. Delete it from the routine's edit dialog.
 - **Auto-fix on CI failure**: kcoder polls the checks of every open PR a
   session opened. When one goes red, it fetches the failing job's log
   (`gh run view --log-failed`) and sends it to that session with "fix the

@@ -57,6 +57,7 @@ KCODER_MESSAGE_PREFIXES = ("Background job ", "Your push ", "Your commit ", "You
 
 HANDOFF_PREFIX = "[Handoff from an earlier session"
 HANDOFF_ASK = "\n\n---\n\nContinue with this request:\n\n"
+REPLY_PREFIX = "[The owner replied to the report"      # business.REPLY_PREFIX: a reply to a report, carried the same way
 
 
 def name_title(title, name) -> bool:
@@ -69,7 +70,7 @@ def auto_title(messages: list, fallback: str = "") -> str:
     for m in messages:
         if is_user_turn(m):
             text = user_text(m).strip()
-            if text.startswith(HANDOFF_PREFIX):      # a handoff's first message: the request it carried names the session, the summary does not
+            if text.startswith((HANDOFF_PREFIX, REPLY_PREFIX)):      # a handoff's first message: the request it carried names the session, the summary does not
                 text = text.rpartition(HANDOFF_ASK)[2].strip() if HANDOFF_ASK in text else ""
                 if text.startswith("Carry on with the next steps"):
                     continue

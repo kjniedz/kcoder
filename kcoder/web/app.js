@@ -2499,7 +2499,7 @@ function promptDialog(title, help, value = '', multiline = false) {
 function mergeDialog(s) {
   return new Promise((resolve) => {
     const d = openDialog(`<h2>${esc(`Merge branch ${s.worktree.branch} into ${s.project.name}?`)}</h2><div class="body"><div class="help">Uncommitted changes in the worktree are committed first. The project folder itself must have no uncommitted changes.</div>
-      <label class="check"><input type="checkbox" id="mg-finish" ${s.step ? 'checked' : ''}> then delete the branch and its worktree (the session carries on in the project folder)</label></div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">merge</button></div>`, 'confirm', true);
+      <label class="check"><input type="checkbox" id="mg-finish" ${s.step || s.from_report ? 'checked' : ''}> then delete the branch and its worktree (the session carries on in the project folder)</label></div><div class="foot"><button data-x="cancel">cancel</button><button class="primary" data-x="ok">merge</button></div>`, 'confirm', true);
     state._dialogReject = resolve;
     d.addEventListener('click', (e) => { const b = e.target.closest('[data-x]'); if (!b) return; const finish = $('#mg-finish', d).checked; state._dialogReject = null; closeDialog(); resolve(b.dataset.x === 'ok' ? { finish } : null); });
   });
@@ -2625,9 +2625,6 @@ function renderTodayView() {
     const running = (s) => !!s.last_run && (!s.last_result || (s.last_result.ts || 0) < s.last_run);
     const routs = routines.map((s) => { const lr = s.last_result; return `<div class="trow rout${s.enabled ? '' : ' off'}"><span class="who">${esc(s.name)}</span>${!sel && list.length > 1 ? `<span class="biz">${esc(bname(s.business))}</span>` : ''}<span class="what">${esc(routineWhen(s))}${s.enabled ? ` <span class="dim">· next ${esc(dayTime(s.next_run))}</span>` : ' <span class="dim">· paused</span>'}${running(s) ? ' <span class="run">· writing now</span>' : lr ? ` <span class="${lr.ok ? 'dim' : 'warn'}">· last ${esc(dayTime(lr.ts))}${lr.ok ? '' : ': ' + esc(lr.text || 'failed')}</span>` : ''}</span><button data-td-run="${s.id}" title="Write this report now"${running(s) ? ' disabled' : ''}>run now</button><button data-td-edit="${s.id}">edit</button></div>`; }).join('') ||
       `<div class="empty-row">no routines${sel ? ` <button data-td-routines="${sel}">add the three routines</button>` : ''}</div>`;
-    // offered once per business, quietly: the routine that drafts replies to GitHub issues
-    const offer = shown.filter((b) => (b.folders || []).length && !(state.biz.routines || []).some((s) => s.business === b.id && s.preset === 'issues'))
-      .map((b) => `<div class="trow offer"><span class="what">Draft replies to new GitHub issues${shown.length > 1 ? ' for ' + esc(b.name) : ''}. Nothing is posted until you approve it.</span><button data-td-issues="${b.id}">add</button></div>`).join('');
     const facts = state.bizFacts || {};
     const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p && !contIn(s)).length;
     const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
@@ -2644,7 +2641,7 @@ function renderTodayView() {
     const all = mine.length;
     mine.splice(0, mine.length, ...mine.filter(({ s, st }) => s.step || (s.last_activity || 0) > fresh || !/^(idle|done|paused)$/.test(st[0])).slice(0, 8));
     const workCard = mine.length ? `<div class="card work-card"><h3>sessions <span class="dim">${all}</span></h3>${mine.slice(0, 8).map(({ s, st }) => `<div class="trow work" data-td-open="${esc(s.id)}"><span class="sst ${st[0]}">${st[1]}</span><span class="who">${esc(s.name)}${matesNod(s)}</span><span class="what">${s.step ? '<span class="dim">step ' + (Number(s.step.n) + 1) + ' · </span>' : ''}${esc(sessDoing(s) || (s.step && s.step.text) || '')}</span><span class="meta">${age(s.last_activity)} ago</span><button>open</button></div>`).join('')}${all > mine.length ? `<div class="empty-row"><button class="link" data-td-live="${esc(firstFolder)}" title="Sessions that have been quiet for a while, in the sessions tab">${all - mine.length} quieter session${all - mine.length === 1 ? '' : 's'}</button></div>` : ''}</div>` : '';
-    html += `<div class="today-biz">${heads}</div>${stepsCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
+    html += `<div class="today-biz">${heads}</div>${stepsCard}${workCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
 }
@@ -2662,7 +2659,6 @@ document.addEventListener('click', async (e) => {
   if ((b = t('[data-td-edit]'))) { routineDialog((state.biz.routines || []).find((s) => s.id === b.dataset.tdEdit)); return; }
   if ((b = t('[data-td-routines]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdRoutines })); } catch (err) { toast(err.message, 'err'); } return; }
   if ((b = t('[data-td-draft]'))) { draftDialog(b.dataset.tdDraft); return; }
-  if ((b = t('[data-td-issues]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdIssues, preset: 'issues' })); toast('added: it runs every day at 08:30, and only when an issue is waiting', 'ok'); } catch (err) { toast(err.message, 'err'); } return; }
   if ((b = t('[data-td-url]'))) { openExternal(b.dataset.tdUrl); return; }
   if ((b = t('[data-td-session]'))) { openNewSession({ cwd: b.dataset.tdSession }); return; }
   if ((b = t('[data-td-copy]'))) { const P = reportPartsOf(b.dataset.tdCopy); if (P) copySteps(P.steps); return; }

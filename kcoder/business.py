@@ -42,6 +42,7 @@ DRAFTS_PATH = os.path.join(paths.DATA_DIR, "drafts.json")
 MAX_REPORTS = 300
 MAX_DRAFTS = 400
 MAX_DRAFT_CHARS = 20_000
+REPLY_PREFIX = "[The owner replied to the report"      # how the first message of the session that does a reply's work starts
 MAX_ISSUES = 8          # issues one run answers; the rest wait for the next run
 MAX_REPORT_CHARS = 60_000
 
