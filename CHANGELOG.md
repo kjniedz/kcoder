@@ -5,6 +5,10 @@ is in `git log`.
 
 ## Unreleased
 
+- **Work with the Mac asleep, or off.** "Wake this Mac for routines" lets the Mac sleep and wakes it a minute
+  before a routine is due, for as long as the routine runs. And kcoder now runs on a computer with no screen:
+  `kcoder daemon install` makes it a service on Linux, `kcoder phone on` draws the pairing code in the terminal,
+  so a home server or a small rented one can run the routines, hooks and phone while the laptop is shut.
 - **Other agents: Codex, Antigravity and OpenCode.** A session can run on any of them, on your own sign-in,
   with everything kcoder adds around it: worktrees, the chat, proof, review, jobs, the phone. And when a plan
   reaches its limit, a session can go on with another agent you are signed in to (a setting, off by default),

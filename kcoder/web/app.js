@@ -4405,6 +4405,10 @@ async function phoneDialog() {
         if (mode !== 'off' && aw && !aw.helper) toast('the Mac asks for its password once, to let kcoder switch sleep off and on', 'warn');
         b.disabled = true; aw = (await request('awake', { action: 'set', mode })).awake; renderAwake();
         toast(mode === 'off' ? 'the Mac sleeps with the lid closed again' : aw.held ? 'the Mac stays awake with the lid closed' : (aw.why || 'keep awake is on'), 'ok');
+      } else if (b.dataset.x === 'awake-wake') {
+        if (b.checked && !(aw.wake || {}).can) toast('the Mac asks for its password once, to let kcoder schedule a wake', 'warn');
+        aw = (await request('awake', { action: 'wake', on: b.checked })).awake; renderAwake();
+        toast(b.checked ? ((aw.wake || {}).at ? 'the Mac wakes for the next routine' : 'on: no routine is scheduled yet') : 'the Mac is not woken for routines', 'ok');
       } else if (b.dataset.x === 'awake-remove') {
         if (await confirmDialog('Remove the keep awake rule?', 'kcoder lets the Mac sleep and removes its sudoers rule (the Mac asks for its password). Turning keep awake on later adds it back.')) { aw = (await request('awake', { action: 'remove' })).awake; renderAwake(); toast('the rule is gone', 'ok'); }
       }
@@ -4421,6 +4425,7 @@ function awakeSectionHtml(aw) {
     <p class="help plain">A MacBook goes to sleep when its lid closes, and an asleep Mac runs nothing: the sessions stop and the phone says the Mac is offline. With this on, kcoder keeps the Mac awake with the lid closed (the screen still goes dark), so the phone can reach it and the sessions keep working. The first time, the Mac asks for its password to add one rule that lets kcoder switch sleep off and on (pmset disablesleep) and nothing else. kcoder lets the Mac sleep again when the setting says so and when kcoderd stops, even if it crashes. A closed Mac in a bag gets warm: on battery, put it on a desk.</p>
     <div class="seg" id="ph-awake-mode">${modes.map(([m, l]) => `<button data-x="awake" data-mode="${m}" class="${aw.mode === m ? 'active' : ''}">${l}</button>`).join('')}</div>
     <p class="help plain">now: ${now}${batt}${aw.sleep_disabled && !aw.held ? ' · sleep was switched off outside kcoder (pmset disablesleep), and kcoder leaves that alone' : ''}</p>
+    <label class="setting"><span>Wake this Mac for routines <span class="help">the Mac sleeps as usual. kcoder asks macOS to wake it a minute before the next routine is due, keeps it awake while the routine runs, then lets it sleep again${(aw.wake || {}).at ? ` · next wake ${esc(dayTime((aw.wake || {}).at))}` : ''}. Plugged in is the dependable case; on battery with the lid closed macOS may wake only briefly. A routine that was missed runs once when the Mac next wakes.</span></span><input type="checkbox" data-x="awake-wake"${(aw.wake || {}).on ? ' checked' : ''}></label>
     ${aw.helper ? '<div class="row"><span class="spacer" style="flex:1"></span><button data-x="awake-remove" class="danger" title="kcoder lets the Mac sleep and deletes /etc/sudoers.d/kcoder-awake">remove the rule</button></div>' : ''}`;
 }
 // on the phone itself: notifications on or off, and forgetting the Mac

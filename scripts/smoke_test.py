@@ -423,7 +423,8 @@ def main() -> int:
             f.write('#!/bin/sh\nD="$(dirname "$0")"\n'
                     'if [ "$1" = "-g" ] && [ "$2" = "batt" ]; then cat "$D/batt.txt"; exit 0; fi\n'
                     'if [ "$1" = "-g" ]; then echo "System-wide power settings:"; [ "$(cat "$D/sleep.txt" 2>/dev/null)" = 1 ] && printf " SleepDisabled\\t\\t1\\n"; echo " sleep 1"; exit 0; fi\n'
-                    'if [ "$1" = "-a" ] && [ "$2" = "disablesleep" ]; then echo "$3" > "$D/sleep.txt"; exit 0; fi\nexit 1\n')
+                    'if [ "$1" = "-a" ] && [ "$2" = "disablesleep" ]; then echo "$3" > "$D/sleep.txt"; exit 0; fi\n'
+                    'if [ "$1" = "schedule" ]; then shift; echo "$*" >> "$D/wake.txt"; exit 0; fi\nexit 1\n')
         os.chmod(os.path.join(fake, "pmset"), 0o755)
 
     def batt(ac: bool, pct: int):
@@ -1207,6 +1208,21 @@ def main() -> int:
                     batt(True, 60)
                     a = req("awake").get("awake") or {}
                     check("keep awake holds again when plugged in", a.get("held") is True and slept() == "1", json.dumps(a)[:300])
+                    # wake for routines: macOS is asked to wake the Mac a minute before the next routine, and not when it is off
+                    soon = time.localtime(time.time() + 3 * 3600)
+                    req("schedules", action="add", name="nightly", repo=work, text="say hi", every="day", at=time.strftime("%H:%M", soon))
+                    nxt = min(x.get("next_run") or 0 for x in req("schedules").get("schedules") or [{}])
+                    w = (req("awake", action="wake", on=True).get("awake") or {}).get("wake") or {}
+                    wakes = rd(fake, "wake.txt").splitlines()
+                    rule = rd(data, "sudoers-kcoder-awake")
+                    w2 = (req("awake", action="wake", on=False).get("awake") or {}).get("wake") or {}
+                    wakes2 = rd(fake, "wake.txt").splitlines()
+                    for x in req("schedules").get("schedules") or []:
+                        req("schedules", action="remove", sched=x["id"])
+                    check("wake for routines asks macOS to wake the Mac a minute before the next routine, and takes it back when turned off",
+                          w.get("on") is True and w.get("can") is True and abs((w.get("at") or 0) - (nxt - 60)) < 2 and len(wakes) == 1 and wakes[0] == "wake " + time.strftime("%m/%d/%y %H:%M:%S", time.localtime(nxt - 60))
+                          and "schedule wake" in rule and w2.get("on") is False and not w2.get("at") and len(wakes2) == 2 and wakes2[1].startswith("cancel wake "),
+                          json.dumps([w, wakes, w2, wakes2, nxt])[:500])
                     # the in-app Claude sign-in: kcoderd runs `claude auth login` under a pty, hands back the link, takes the code
                     r = req("claude_login", action="start")
                     check("claude_login start gives the link", r.get("running") is True and "fake.example/oauth" in str(r.get("url")), json.dumps(r)[:300])
@@ -1779,6 +1795,37 @@ def main() -> int:
         except (ValueError, IndexError):
             pv = []
         check("a phone's page names its scripts under a hash of the web files", pv == [200, True, 200, 404, 0], (pf.stdout or "")[-200:] + (pf.stderr or "")[-300:])
+        # a computer with no screen: the pairing code in the terminal, and kcoderd as a systemd service (both with fakes)
+        if not WINDOWS:
+            for name, body in (("systemctl", 'echo "$*" >> "$(dirname "$0")/systemctl.log"\nexit 0\n'), ("loginctl", 'echo "$*" >> "$(dirname "$0")/loginctl.log"\n[ "$1" = "show-user" ] && echo "Linger=no"\nexit 0\n')):
+                with open(os.path.join(fake, name), "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\n" + body)
+                os.chmod(os.path.join(fake, name), 0o755)
+            sv = subprocess.run([sys.executable, "-c", "import json, hashlib\nfrom kcoder import service, qr\n"
+                                 "info = service.install(); unit = open(service.UNIT_PATH).read(); gone = service.uninstall()\n"
+                                 "t = 'https://relay.kcoder.app/m/abcdef0123456789/#token=' + 't' * 43 + '&key=' + 'k' * 43\n"
+                                 "m = qr.matrix(t)\n"
+                                 "print(json.dumps({'linger': info['linger'], 'exec': 'ExecStart=' in unit and '-m kcoder.daemon' in unit, 'boot': 'WantedBy=default.target' in unit, 'restart': 'Restart=on-failure' in unit,\n"
+                                 "  'gone': gone, 'qr': hashlib.sha256(''.join(''.join(map(str, r)) for r in m).encode()).hexdigest(), 'size': len(m), 'lines': len(qr.terminal(t).splitlines())}))"],
+                                cwd=ROOT, env=dict(env, KCODER_FAKE_SYSTEMCTL=os.path.join(fake, "systemctl"), KCODER_FAKE_LOGINCTL=os.path.join(fake, "loginctl"), KCODER_SYSTEMD_DIR=os.path.join(tmp, "systemd")),
+                                capture_output=True, text=True, timeout=60)
+            try:
+                svo = json.loads((sv.stdout or "").strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                svo = {}
+            try:
+                ctl = open(os.path.join(fake, "systemctl.log"), encoding="utf-8").read().splitlines()
+                lng = open(os.path.join(fake, "loginctl.log"), encoding="utf-8").read()
+            except OSError:
+                ctl, lng = [], ""
+            # the hash is the same code as the app's own QR library draws for this address
+            check("kcoderd installs as a service that starts at boot and outlives a logout, and the pairing code draws in a terminal",
+                  svo.get("exec") and svo.get("boot") and svo.get("restart") and svo.get("linger") is True and svo.get("gone") is True
+                  and ctl[:2] == ["--user daemon-reload", "--user enable --now kcoderd.service"] and "--user disable --now kcoderd.service" in ctl and "enable-linger" in lng
+                  and svo.get("qr") == "2d6c4a8d6967a63f2a09f0975e6d584ac9c93e5a5114ecbbba7027c7af1b850c" and svo.get("size") == 49 and svo.get("lines") == 27,
+                  json.dumps([svo, ctl, lng])[:500] + (sv.stderr or "")[-300:])
+        code, out = kc("phone")
+        check("kcoder phone says how to turn the phone on when it is off", code == 1 and "kcoder phone on" in out, out[-300:])
         code, out = kc("uninstall", "--dry-run")
         check("uninstall dry run", code == 0 and ("Remove-Item" in out if WINDOWS else "rm -rf" in out), out[-300:])
     finally:

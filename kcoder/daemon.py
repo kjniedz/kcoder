@@ -899,6 +899,32 @@ class Manager:
             out.append((prov, backend, routing.model_for(prov, tier, self.cfg)))
         return out
 
+    # -- waking the Mac for routines (awake.py) ------------------------------------------
+
+    def routine_busy(self) -> bool:
+        """A routine or a triggered piece of work is queued or running: what the Mac was woken for."""
+        for t in self.tasks.tasks:
+            if t.get("status") in ("queued", "running") and (t.get("schedule_id") or t.get("trigger") or t.get("report")):
+                if t["status"] == "queued":
+                    return True
+                s = self.sessions.get(t.get("sid") or "")
+                if s is not None and s.engine.busy:
+                    return True
+        return any(s.get("enabled") and (s.get("next_run") or 0) <= time.time() + 75 for s in self.schedules.items)
+
+    def wake_state(self, on: bool) -> dict:
+        """Worker thread. Keeps macOS's wake in step with the next routine; {"on", "can", "at"} for the app."""
+        if not awakemod.supported():
+            return {"on": False, "can": False, "at": None}
+        can = awakemod.can_wake()
+        at = None
+        if on and can:
+            due = [s.get("next_run") or 0 for s in self.schedules.items if s.get("enabled") and (s.get("next_run") or 0) > time.time() + 150]
+            at = awakemod.set_wake(min(due) - 60 if due else None)
+        elif can:
+            awakemod.set_wake(None)
+        return {"on": on, "can": can, "at": at}
+
     def other_agents(self, sid: str) -> list:
         """[(provider, backend, model)]: the agent programs a session may go on with when its plan reached its limit.
         Empty unless the owner turned `agent_fallback` on. Only programs on their own sign-in: never a pay-per-token key."""
@@ -3671,7 +3697,16 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 manager.cfg["keep_awake"] = "off"
                 config.save({"keep_awake": "off"})
                 await loop.run_in_executor(None, awakemod.remove_helper)
-            manager.awake = await loop.run_in_executor(None, awakemod.tick, manager.cfg.get("keep_awake") or "off")
+            elif action == "wake":
+                # wake the Mac for routines: the same rule with two more lines, so an older rule is written again
+                on = bool(req.get("on"))
+                if on and not await loop.run_in_executor(None, awakemod.can_wake):
+                    await loop.run_in_executor(None, awakemod.install_helper)
+                manager.cfg["wake_for_routines"] = on
+                config.save({"wake_for_routines": on})
+            wake_on = bool(manager.cfg.get("wake_for_routines"))
+            manager.awake = await loop.run_in_executor(None, awakemod.tick, manager.cfg.get("keep_awake") or "off", wake_on and manager.routine_busy())
+            manager.awake["wake"] = await loop.run_in_executor(None, manager.wake_state, wake_on)
         except awakemod.AwakeError as exc:
             raise RequestError(str(exc))
         manager.broadcast_sessions()
@@ -5594,7 +5629,9 @@ async def _awake_loop(manager: Manager) -> None:
         manager._awake_wake.clear()
         try:
             before = bool(manager.awake.get("held"))
-            st = await loop.run_in_executor(None, awakemod.tick, manager.cfg.get("keep_awake") or "off")
+            wake_on = bool(manager.cfg.get("wake_for_routines"))
+            st = await loop.run_in_executor(None, awakemod.tick, manager.cfg.get("keep_awake") or "off", wake_on and manager.routine_busy())
+            st["wake"] = await loop.run_in_executor(None, manager.wake_state, wake_on)
             changed = {k: st.get(k) for k in ("held", "ac", "pct")} != {k: manager.awake.get(k) for k in ("held", "ac", "pct")}
             manager.awake = st
             if before and not st.get("held") and st.get("mode") != "off":

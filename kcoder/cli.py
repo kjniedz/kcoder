@@ -1382,6 +1382,44 @@ def cmd_peers(args) -> int:
     return 0
 
 
+def cmd_phone(args) -> int:
+    """`kcoder phone`: pair a phone from the terminal (a QR code to scan), for a computer with no screen.
+    `kcoder phone on` turns the phone on first, `kcoder phone off` turns it off."""
+    try:
+        client = DaemonClient.connect()
+    except DaemonUnavailable as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]", highlight=False)
+        return 1
+    with client:
+        try:
+            if args.action == "off":
+                client.request("phone", 60, action="disable")
+                console.print("[dim]the phone is off: no phone can reach this computer[/dim]")
+                return 0
+            st = client.request("phone", 60, action="status")
+            if not (st.get("phone") or {}).get("enabled"):
+                if args.action != "on":
+                    console.print("the phone is off. [bold]kcoder phone on[/bold] turns it on and shows the code to scan.", highlight=False)
+                    return 1
+                r = client.request("phone", 120, action="enable", relay=args.relay or "")
+            else:
+                r = client.request("phone", 60, action="pair")
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]{escape(str(exc))}[/red]", highlight=False)
+            return 1
+    url = r.get("pair_url") or ""
+    ph = r.get("phone") or {}
+    from . import qr
+    try:
+        print(qr.terminal(url))
+    except qr.QrError:
+        pass
+    console.print("Scan this with the phone's camera, or open the address below on it. Anyone with the address can drive this computer: treat it like a password.", highlight=False)
+    print(url)
+    console.print(f"[dim]relay: {escape(str(ph.get('relay') or ''))} · {'connected' if ph.get('connected') else 'not connected yet: ' + escape(str(ph.get('error') or 'still starting'))} · {len(ph.get('devices') or [])} phone(s) paired[/dim]", highlight=False)
+    return 0
+
+
 def cmd_job(args) -> int:
     """`kcoder job run -- <cmd>` and friends: background jobs managed by kcoderd.
     Meant to be run by an agent from inside a session (KCODER_SESSION is set
@@ -1571,6 +1609,39 @@ def cmd_daemon(args) -> int:
         from .client import ensure_daemon
         info = ensure_daemon()
         console.print(f"[green]✓[/green] kcoderd {__version__} started (pid {info['pid']}, port {info['port']})")
+        return 0
+    if action in ("install", "uninstall") and sys.platform != "darwin":
+        from . import service
+        if action == "uninstall":
+            console.print("[dim]service removed; kcoderd now starts on demand again[/dim]" if service.uninstall() else "[dim]no service installed[/dim]")
+            return 0
+        try:
+            if not service.supported():
+                raise service.ServiceError("a service needs systemd; on Windows kcoderd starts with the app, and `kcoder daemon start` starts it by hand")
+            running = already_running()
+            if running:
+                with DaemonClient.connect(autostart=False, reconcile=False) as client:
+                    busy = [s["name"] for s in client.request("list")["sessions"] if s.get("status") in ("working", "waiting")]
+                    if busy and not args.force:
+                        console.print(f"[yellow]{len(busy)} session(s) still working ({', '.join(busy[:3])}); installing restarts kcoderd - use --force, or wait[/yellow]", highlight=False)
+                        return 1
+                    _stop_daemon(client)
+            info = service.install()
+        except service.ServiceError as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]", highlight=False)
+            return 1
+        for _ in range(100):
+            if already_running():
+                break
+            time.sleep(0.1)
+        up = already_running()
+        if up:
+            console.print(f"[green]✓[/green] kcoderd runs as a service now (pid {up['pid']}, port {up['port']}): it starts at boot and restarts if it stops")
+        else:
+            console.print(f"[yellow]service installed but kcoderd has not answered yet - see {paths.DAEMON_LOG_PATH}[/yellow]")
+        if not info["linger"]:
+            console.print(f"[yellow]One more step so it keeps running after you log out:[/yellow] {escape(info['linger_hint'])}", highlight=False)
+        console.print(f"[dim]{escape(info['unit'])}\nnext: `kcoder phone on` pairs your phone from this terminal[/dim]", highlight=False)
         return 0
     if action == "install":
         try:
@@ -1768,7 +1839,7 @@ def cmd_oneshot(args, prompt_text: str) -> int:
 # entry point
 # ----------------------------------------------------------------------
 
-SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief", "trigger", "peers"}
+SUBCOMMANDS = {"ls", "list", "attach", "rm", "ui", "app", "daemon", "help", "history", "search", "storage", "export", "update", "uninstall", "login", "plan", "job", "start", "brief", "trigger", "peers", "phone"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1866,6 +1937,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="*", help="what the session gets as the hook's body (or pipe it in)")
     p.add_argument("--project", help="the project, when two have a hook of the same name")
     p.set_defaults(func=cmd_trigger)
+
+    p = sub.add_parser("phone", help="pair a phone from the terminal: a QR code to scan (`on` turns the phone on first, `off` turns it off)")
+    p.add_argument("action", nargs="?", choices=["on", "off", "show"], default="show")
+    p.add_argument("--relay", help="on: a relay of your own instead of the hosted one")
+    p.set_defaults(func=cmd_phone)
 
     p = sub.add_parser("peers", help="the other sessions working in this project; `kcoder peers tell <name> <text>` leaves one a note")
     p.add_argument("rest", nargs="*", help="nothing: list them; tell <name> <text>: leave a note")

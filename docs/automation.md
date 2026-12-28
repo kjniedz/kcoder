@@ -190,6 +190,32 @@ Part of the [kcoder guide](../README.md#the-guide).
   daemon beats every 20 seconds) and the phone's page says how long the
   Mac has been offline; on waking, kcoderd reopens the tunnel within a
   few seconds instead of waiting out its retry timer.
+- **Wake this Mac for routines**: the other way round. The Mac sleeps as
+  usual, and kcoder asks macOS to wake it a minute before the next routine
+  is due (`pmset schedule wake`), holds it awake while that routine runs,
+  then lets it sleep again. The switch is in the phone dialog under keep
+  awake; it uses the same rule with two more lines, so the Mac asks for its
+  password once. Plugged in is the dependable case. On battery with the lid
+  closed macOS may wake only briefly, and below 20% kcoder does not hold it.
+  A routine that was missed runs once when the Mac next wakes, never a
+  backlog.
+- **With the computer off: an always-on machine.** What a sleeping or
+  switched-off computer cannot do, a second one can: kcoder runs the same
+  on a Mac mini, a Linux home server or a small rented server, with no
+  screen. Install it there, then:
+
+  ```
+  kcoder daemon install     # Linux: a systemd service that starts at boot. Mac: the login item
+  claude                    # sign in once (or codex login, agy login)
+  kcoder phone on           # draws the pairing code in the terminal: scan it with the phone
+  ```
+
+  From then on the routines, the hooks, the work that starts by itself and
+  the phone all run there, whether or not your laptop is awake. On Linux
+  the service keeps running after you log out once lingering is on
+  (`kcoder daemon install` turns it on, or prints the one `sudo loginctl
+  enable-linger` line when it needs your password). Hooks that arrive while
+  every computer is off wait on the relay for a day.
 - **Daily spend cap**: sessions on paid API keys pause when today's spend
   reaches it. **Automatic handoff**: when a prompt reaches `compact_at`
   tokens (150k) the session writes a handoff summary (goal, what changed

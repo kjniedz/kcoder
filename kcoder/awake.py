@@ -14,7 +14,13 @@ stops. A small guard process puts sleep back if kcoderd dies without stopping, s
 crash never leaves the Mac unable to sleep. A disablesleep someone set by hand is
 left alone.
 
-<data dir>/awake.json: {"held": bool, "guard": pid}
+Wake for routines (config wake_for_routines) is the other half: the Mac sleeps as
+usual, and kcoderd asks macOS to wake it a minute before the next routine is due
+(`pmset schedule wake`, the same sudoers rule with two more lines). Once awake,
+kcoderd holds the Mac awake while that routine runs and lets it sleep again when
+it is done. A routine missed anyway runs once at the next wake, never a backlog.
+
+<data dir>/awake.json: {"held": bool, "guard": pid, "wake": ts}
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import time
 
 from . import paths
 
@@ -65,7 +72,54 @@ def helper_installed() -> bool:
 
 
 def _rule() -> str:
-    return f"{_user()} ALL=(root) NOPASSWD: {PMSET} -a disablesleep 0, {PMSET} -a disablesleep 1\n"
+    return (f"{_user()} ALL=(root) NOPASSWD: {PMSET} -a disablesleep 0, {PMSET} -a disablesleep 1, "
+            f"{PMSET} schedule wake *, {PMSET} schedule cancel wake *\n")
+
+
+def can_wake() -> bool:
+    """Whether the installed rule also lets kcoder schedule a wake (rules from before 1.0 do not)."""
+    if not helper_installed():
+        return False
+    if _FAKE:
+        try:
+            with open(SUDOERS, encoding="utf-8") as f:
+                return "schedule wake" in f.read()
+        except OSError:
+            return False
+    try:
+        r = subprocess.run(["/usr/bin/sudo", "-n", "-l", PMSET, "schedule", "wake", "01/01/30 00:00:00"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def _stamp(ts: float) -> str:
+    return time.strftime("%m/%d/%y %H:%M:%S", time.localtime(ts))
+
+
+def _schedule(*args: str) -> bool:
+    cmd = [PMSET, "schedule", *args]
+    try:
+        r = subprocess.run(cmd if _FAKE else ["/usr/bin/sudo", "-n"] + cmd, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def set_wake(ts: float | None) -> float | None:
+    """Ask macOS to wake the Mac at `ts` (None: no wake). One wake of kcoder's at a time; returns the time now set."""
+    state = _load()
+    old = state.get("wake")
+    if old and (ts is None or abs(float(old) - ts) > 30 or float(old) < time.time()):
+        if float(old) > time.time():
+            _schedule("cancel", "wake", _stamp(float(old)))
+        state.pop("wake", None)
+        old = None
+    if ts and not old and ts > time.time() + 30:
+        if _schedule("wake", _stamp(ts)):
+            state["wake"] = ts
+    _save(state)
+    return state.get("wake")
 
 
 def _admin(script: str, prompt: str) -> None:
@@ -217,12 +271,15 @@ def want(mode: str, pw: dict) -> tuple[bool, str]:
     return True, f"on battery ({pct}%)"
 
 
-def tick(mode: str) -> dict:
-    """Hold or release to match the mode; returns the status."""
+def tick(mode: str, busy: bool = False) -> dict:
+    """Hold or release to match the mode; returns the status. `busy`: a routine the Mac was woken for is running,
+    so it is held awake until that is done (not below the battery floor)."""
     if not supported():
         return status(mode)
     pw = power()
     on, why = want(mode, pw)
+    if not on and busy and not (pw.get("battery") and not pw.get("ac") and (pw.get("pct") or 100) <= FLOOR):
+        on, why = True, "a routine is running"
     is_held = held()
     if on and helper_installed() and not (is_held and sleep_disabled()):
         hold()

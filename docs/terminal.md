@@ -33,6 +33,19 @@ when the turn finishes kcoder prints the exact counts (`✓ 4.2s · 12,043 in �
 587 out tokens`). The banner animation respects "reduce motion" and
 `KCODER_NO_ANIMATION=1`; `NO_COLOR` turns colour off.
 
+## On a computer with no screen
+
+```
+kcoder daemon install     # kcoderd starts at boot and restarts if it stops (systemd on Linux, the login item on a Mac)
+kcoder daemon uninstall   # back to starting on demand
+kcoder phone on           # turn the phone on and draw the pairing code here in the terminal
+kcoder phone              # draw the code again, for another phone
+kcoder phone off          # no phone can reach this computer
+```
+
+The pairing address under the code works like a password: anyone who has it
+can drive this computer until you press "New key" (or `kcoder phone off`).
+
 ## Providers
 
 | Provider | id | Default model | Env var (optional) |
