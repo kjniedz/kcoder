@@ -98,7 +98,7 @@ function themeChoice() { return localStorage.getItem('kcoder.theme') || 'dark'; 
 // [id, name, dark or light, background, text, accent, [keyword, string, number, comment, function, type]];
 // the surfaces, lines and dim text are derived from those, so a theme is nine colours and nothing else.
 const THEMES = [
-  ['legal', 'Legal pad', 'light', '#FBF3A8', '#1E2433', '#2F5FA8', ['#1D4E9E', '#8A3B12', '#7A2E8E', '#857C4A', '#0F6B5C', '#8A5200']],
+  ['legal', 'Legal pad', 'light', '#F8F1C0', '#1E2433', '#3A5F96', ['#1D4E9E', '#8A3B12', '#7A2E8E', '#857C4A', '#0F6B5C', '#8A5200']],
   ['nord', 'Nord', 'dark', '#2E3440', '#D8DEE9', '#88C0D0', ['#81A1C1', '#A3BE8C', '#B48EAD', '#7B88A1', '#88C0D0', '#8FBCBB']],
   ['dracula', 'Dracula', 'dark', '#282A36', '#F8F8F2', '#BD93F9', ['#FF79C6', '#F1FA8C', '#BD93F9', '#6272A4', '#50FA7B', '#8BE9FD']],
   ['tokyo', 'Tokyo Night', 'dark', '#1A1B26', '#C0CAF5', '#7AA2F7', ['#BB9AF7', '#9ECE6A', '#FF9E64', '#565F89', '#7AA2F7', '#2AC3DE']],
@@ -137,7 +137,7 @@ function applyTheme() {
 const LOOK_STYLES = [['classic', 'classic - dense, monospace, square corners'], ['rounded', 'rounded - Poppins, soft corners, roomier'], ['montserrat', 'montserrat - geometric sans, crisp corners']];
 const LOOK_FONTS = { montserrat: ['montserrat', 'https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600&display=swap'] };
 const LOOK_BG = { dark: [['#0C0E12', 'kcoder'], ['#0F172A', 'slate'], ['#0B1A14', 'forest'], ['#1A0F1E', 'plum'], ['#1C1410', 'ember'], ['#000000', 'black']], light: [['#FFFFFF', 'kcoder'], ['#F4F6F8', 'fog'], ['#F7F3EA', 'paper'], ['#EEF5F0', 'mint'], ['#F6EEF5', 'lilac'], ['#FFF8E7', 'cream']] };
-const LOOK_ACCENT = [['#7FC5FF', 'kcoder blue'], ['#4ADE80', 'green'], ['#FB923C', 'orange'], ['#F472B6', 'pink'], ['#A78BFA', 'violet'], ['#FBBF24', 'amber'], ['#F87171', 'red'], ['#E5E7EB', 'silver']];
+const LOOK_ACCENT = [['#7FC5FF', 'kcoder blue'], ['#A7C080', 'moss'], ['#D08770', 'clay'], ['#D27E99', 'heather'], ['#957FB8', 'wisteria'], ['#DBBC7F', 'wheat'], ['#BF616A', 'madder'], ['#DCD7BA', 'linen']];
 // The style nobody chose yet comes from the install's config ("style": rounded on a new install, classic on one
 // from before that changed), kept here so the next load starts in it without waiting for the daemon.
 function adoptStyleDefault() { const d = (state.config || {}).style; if (!d || !LOOK_STYLES.some((x) => x[0] === d) || localStorage.getItem('kcoder.styleDefault') === d) return; localStorage.setItem('kcoder.styleDefault', d); if (!localStorage.getItem('kcoder.style')) applyLook(); }
@@ -1679,8 +1679,9 @@ function renderSidebar() {
     if (!show) { hiddenChats += archived.length; if (!active.length) { hiddenProjects++; return ''; } }
     const open = !collapsed[pid];
     const dep = ((state.projects || []).find((p) => p.id === pid) || {}).deploy;
+    const pb = bizOfPath(g.project.path); const pn = pb ? bizUnread().filter((r) => r.business === pb.id).length + bizDrafts().filter((x) => x.business === pb.id).length : 0;
     const depDot = dep && dep.state && dep.state !== 'untracked' ? `<span class="deploy-dot ${esc(dep.state)}" title="deploy: ${esc(dep.state)}${dep.at ? ' · ' + age(dep.at) + ' ago' : ''}">${DEPLOY_ICON[dep.state] || '?'}</span>` : '';
-    return `<div class="project" data-pid="${esc(pid)}"><div class="project-head" title="${esc(g.project.path)}"><span>${open ? '▾' : '▸'}</span><span class="name">${esc(g.project.name)}</span>${depDot}<span>${active.length}${archived.length ? '+' + archived.length : ''}</span><button class="add" data-new-in="${esc(g.project.path)}" title="new chat in ${esc(g.project.name)}">+</button></div>` +
+    return `<div class="project" data-pid="${esc(pid)}"><div class="project-head" title="${esc(g.project.path)}"><span>${open ? '▾' : '▸'}</span><span class="name"${pb ? ` data-biz-page="${pb.id}" title="Open ${esc(pb.name)}'s page: next steps, reports and routines${pn ? ' (' + pn + ' new)' : ''}"` : ''}>${esc(g.project.name)}</span>${pn ? `<b class="tab-n" data-biz-page="${pb.id}" title="${pn} new on its page">${pn}</b>` : ''}${depDot}<span>${active.length}${archived.length ? '+' + archived.length : ''}</span><button class="add" data-new-in="${esc(g.project.path)}" title="new chat in ${esc(g.project.name)}">+</button></div>` +
       (open ? active.map(chatItemHtml).join('') + (archived.length && show ? `<details class="archived-group"><summary class="chat-item archived"><span class="title">${archived.length} archived</span></summary>${archived.map(chatItemHtml).join('')}</details>` : '') : '') + '</div>';
   }).join('') || `<div class="hit">${hiddenChats ? 'no live chats' : 'no chats yet'} - press + to start one</div>`;
   const b = $('#btn-archived');
@@ -1742,6 +1743,7 @@ $('#projects').addEventListener('click', async (e) => {
   const jmp = e.target.closest('[data-jump]'); if (jmp) { const [sid, turn] = jmp.dataset.jump.split(':'); jumpTo(sid, Number(turn)); return; }
   if (e.target.closest('[data-search-all]')) { searchDialog($('#search').value.trim()); return; }
   const add = e.target.closest('[data-new-in]'); if (add) { openNewSession({ cwd: add.dataset.newIn }); e.stopPropagation(); return; }
+  const bp = e.target.closest('[data-biz-page]'); if (bp) { showProjectPage(bp.dataset.bizPage); return; }
   const head = e.target.closest('.project-head'); if (head) { const pid = head.parentElement.dataset.pid; const c = JSON.parse(localStorage.getItem('kcoder.collapsed') || '{}'); c[pid] = !c[pid]; localStorage.setItem('kcoder.collapsed', JSON.stringify(c)); renderSidebar(); return; }
   const ar = e.target.closest('[data-archive]'); if (ar) { e.stopPropagation(); archiveChat(ar.dataset.archive); return; }
   const item = e.target.closest('.chat-item[data-sid]'); if (item) openChat(item.dataset.sid);
@@ -2520,7 +2522,7 @@ function adoptBusiness(msg) {
   state.biz = { businesses: msg.businesses || [], reports: msg.reports || [], routines: msg.routines || [], drafts: msg.drafts || [] };
   if (msg.today) { state.bizFacts = {}; for (const b of msg.today) state.bizFacts[b.id] = b.folders; }
   applyToday();
-  if (state.view === 'today') renderTodayView();
+  if (state.view === 'today') renderTodayView(); else renderSidebar();
   if (state.dialog === 'inbox') renderInbox();
   renderHeader();
 }
@@ -2531,7 +2533,7 @@ async function loadBusiness() {
 function applyToday() {
   const b = $('.views button[data-view="today"]'); if (!b) return;
   b.hidden = false;      // always in the header: with no business yet, the screen is where one is set up
-  const n = bizWaiting(); const label = 'today' + (n ? ` <b class="tab-n">${n}</b>` : '');
+  const n = bizWaiting(); const label = 'projects' + (n ? ` <b class="tab-n">${n}</b>` : '');
   if (b._label !== label) { b.innerHTML = label; b._label = label; }
 }
 async function refreshToday() {
@@ -2567,10 +2569,10 @@ function renderTodayView() {
   if (state.bizSel && !list.some((b) => b.id === state.bizSel)) state.bizSel = '';
   const sel = state.bizSel || ''; const shown = sel ? list.filter((b) => b.id === sel) : list;
   const date = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
-  let html = `<div class="today-head"><h2>today</h2><span class="dim">${esc(date)}</span>` +
+  let html = `<div class="today-head"><h2>projects</h2><span class="dim">${esc(date)}</span>` +
     (list.length > 1 ? `<div class="seg sm"><button data-td-biz="" class="${sel ? '' : 'active'}">all</button>${list.map((b) => `<button data-td-biz="${b.id}" class="${sel === b.id ? 'active' : ''}">${esc(b.name)}</button>`).join('')}</div>` : '') +
-    `<span class="spacer"></span>${list.length ? '<button data-td="refresh" title="Read the folders again">↻</button>' : ''}${list.length ? '<button data-td="new">+ business</button>' : ''}</div>`;
-  if (!state.biz) html += '<div class="card today-empty"><p>This kcoderd is from before businesses. Restart kcoder to use the today screen.</p></div>';
+    `<span class="spacer"></span>${list.length ? '<button data-td="refresh" title="Read the folders again">↻</button>' : ''}${list.length ? '<button data-td="new">+ project</button>' : ''}</div>`;
+  if (!state.biz) html += '<div class="card today-empty"><p>This kcoderd is from before projects had a page. Restart kcoder to use it.</p></div>';
   else if (!list.length) {
     html += `<div class="card today-empty"><h3>pick a project folder to start</h3>${bizPickHtml()}<p class="dim">kcoder adds a morning brief, a Monday review and a Friday loose ends check: read-only runs on your Claude plan that you can pause or change.</p></div>`;
   } else {
@@ -2593,9 +2595,12 @@ function renderTodayView() {
     const live = (p) => Array.from(state.sessions.values()).filter((s) => (s.project || {}).path === p).length;
     const proj = shown.flatMap((b) => (b.folders || []).map((p) => { const f = (facts[b.id] || []).find((x) => x.path === p); const n = live(p);
       const line = !f ? 'reading…' : !f.exists ? '<span class="warn">this folder is missing</span>' : !f.git ? 'not a git repository' : `<b>${f.commit_count}</b> commit${f.commit_count === 1 ? '' : 's'} this week${f.uncommitted ? ` · <b>${f.uncommitted}</b> uncommitted` : ''}${f.commits && f.commits[0] ? ` · <span class="dim">${esc(f.commits[0].subject)}</span>` : ''}`;
-      return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span>${deployNod(f && f.deploy)}<span class="what">${f && f.deploy && f.deploy.state === 'failed' ? '<span class="warn">deploy failed</span> · ' : ''}${line}</span>${n ? `<span class="meta">${n} live</span>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no project folders: add some with edit</div>';
+      return `<div class="trow"><span class="who">${esc(p.split('/').filter(Boolean).pop() || p)}</span>${deployNod(f && f.deploy)}<span class="what">${f && f.deploy && f.deploy.state === 'failed' ? '<span class="warn">deploy failed</span> · ' : ''}${line}</span>${n ? `<button class="link" data-td-live="${esc(p)}" title="Show these sessions">${n} session${n === 1 ? '' : 's'}</button>` : ''}<button data-td-session="${esc(p)}" title="Start a session in ${esc(shortHome(p))}">+ session</button></div>`; })).join('') || '<div class="empty-row">no folders: add some with edit</div>';
     const heads = shown.map((b) => `<div class="biz-head"><b>${esc(b.name)}</b><span class="dim">${esc(b.about || '')}</span><span class="spacer"></span><span class="dim path" title="The notes folder: about.md and the reports">${esc(shortHome(b.notes))}</span><button data-td-biz-edit="${b.id}">edit</button></div>`).join('');
-    html += `<div class="today-biz">${heads}</div><div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>projects</h3>${proj}</div></div>`;
+    // the newest report's next steps, on the page itself: what to do is read without opening anything
+    const newest = reports[0]; const NP = newest ? reportPartsOf(newest.id) : null; const nb = newest && list.find((x) => x.id === newest.business);
+    const stepsCard = NP && NP.steps.length ? `<div class="card steps-card"><h3>next steps <span class="dim">${esc(newest.name)}${!sel && list.length > 1 ? ' · ' + esc(bname(newest.business)) : ''} · ${esc(dayTime(newest.ts))}</span><span class="spacer"></span><button data-td-copy="${newest.id}" title="Copy only these steps, numbered, without the rest of the report">copy steps</button><button data-td-report="${newest.id}">read</button></h3>${stepsHtml(NP.steps, nb, newest.id)}</div>` : '';
+    html += `<div class="today-biz">${heads}</div>${stepsCard}<div class="today-grid"><div class="card"><h3>needs you <span class="dim">${waiting.length || ''}</span></h3>${needs}</div><div class="card"><h3>reports</h3>${reps}</div><div class="card"><h3>routines</h3>${routs}${offer}</div><div class="card"><h3>folders</h3>${proj}</div></div>`;
   }
   if (box._html !== html) { const top = box.scrollTop; box.innerHTML = html; box._html = html; box.scrollTop = top; }
 }
@@ -2616,21 +2621,75 @@ document.addEventListener('click', async (e) => {
   if ((b = t('[data-td-issues]'))) { try { adoptBusiness(await request('business', { action: 'routines', business: b.dataset.tdIssues, preset: 'issues' })); toast('added: it runs every day at 08:30, and only when an issue is waiting', 'ok'); } catch (err) { toast(err.message, 'err'); } return; }
   if ((b = t('[data-td-url]'))) { openExternal(b.dataset.tdUrl); return; }
   if ((b = t('[data-td-session]'))) { openNewSession({ cwd: b.dataset.tdSession }); return; }
+  if ((b = t('[data-td-copy]'))) { const P = reportPartsOf(b.dataset.tdCopy); if (P) copySteps(P.steps); return; }
+  if ((b = t('[data-step]'))) { const P = reportPartsOf(b.dataset.rep); const r = ((state.biz || {}).reports || []).find((x) => x.id === b.dataset.rep); if (P && r) startStep(P.steps[Number(b.dataset.step)], bizList().find((x) => x.id === r.business)); return; }
+  if ((b = t('[data-td-live]'))) { showProjectSessions(b.dataset.tdLive); return; }
   if ((b = t('[data-td-report]'))) { reportDialog(b.dataset.tdReport); return; }
 });
+// A report is read in three parts: the body, the next steps (the list under a "Next steps" heading; a report
+// from before that heading gives its last numbered list) and how the agent got there. A step is what to do and,
+// when the report gave one, why; only what to do is copied or handed to a new session.
+function reportParts(text) {
+  const lines = String(text || '').split('\n');
+  const isSteps = (t) => /^(next steps?|what to do next|do next|action items?|actions|to do)\b/i.test(t), isHow = (t) => /^(how i got (this|here|there)|how i know|what i read|sources|my thinking)\b/i.test(t);
+  const clean = (s) => s.replace(/\*\*|__|`/g, '').trim();
+  const raw = [], how = [], body = []; let mode = 'body';
+  for (const l of lines) {
+    const h = /^#{1,6}\s+(.*)$/.exec(l.trim());
+    if (h) { const t = h[1].replace(/[*_:#]/g, '').trim(); mode = isSteps(t) ? 'steps' : isHow(t) ? 'how' : 'body'; if (mode !== 'body') continue; }
+    if (mode === 'steps') { const m = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(.*)$/.exec(l); if (m) raw.push(clean(m[1])); else if (l.trim() && raw.length) raw[raw.length - 1] += ' ' + clean(l); else if (l.trim()) body.push(l); }
+    else if (mode === 'how') how.push(l); else body.push(l);
+  }
+  const found = raw.length > 0;
+  if (!found) {
+    let run = [], last = [];
+    for (const l of lines) { const m = /^\s*\d+[.)]\s+(.*)$/.exec(l); if (m) run.push(clean(m[1])); else if (l.trim() && /^\s/.test(l) && run.length) run[run.length - 1] += ' ' + clean(l); else if (l.trim()) { if (run.length) last = run; run = []; } }
+    if (run.length) last = run; raw.push(...last);
+  }
+  const steps = raw.map((s) => { const m = /^(.*?)\s*\((?:why|because):?\s*(.*?)\)\s*\.?$/i.exec(s); return m && m[1] ? { do: m[1].trim(), why: m[2].trim() } : { do: s, why: '' }; });
+  return { steps, how: how.join('\n').trim(), body: (found ? body : lines).join('\n').trim() };
+}
+// a report's parts for the page: the text is fetched once, without marking the report read, and kept
+function reportPartsOf(rid) {
+  const c = state.repParts || (state.repParts = {});
+  if (c[rid] && c[rid] !== 'wait') return c[rid];
+  if (!c[rid]) { c[rid] = 'wait'; request('business', { action: 'report', report: rid, read: false }).then((reply) => { c[rid] = reportParts((reply.report || {}).text); renderTodayView(); }).catch(() => { delete c[rid]; }); }
+  return null;
+}
+const stepsText = (steps) => steps.map((s, i) => `${i + 1}. ${s.do}`).join('\n');
+async function copySteps(steps) { try { await navigator.clipboard.writeText(stepsText(steps)); toast(`copied ${steps.length} step${steps.length === 1 ? '' : 's'}`, 'ok'); } catch (e) { toast('could not copy: ' + e.message, 'err'); } }
+function stepsHtml(steps, biz, rid) {
+  const cwd = biz && (biz.folders || [])[0];
+  return steps.map((s, i) => `<div class="step"><span class="n">${i + 1}</span><span class="do">${esc(s.do)}${s.why ? ` <span class="why">${esc(s.why)}</span>` : ''}</span>${cwd ? `<button data-step="${i}" data-rep="${esc(rid)}" title="Open a new session in ${esc(shortHome(cwd))} with this step as its first task. Nothing runs until you press start.">start</button>` : ''}</div>`).join('');
+}
+// a step becomes the first task of a new session, shown in the dialog to edit: it never starts by itself
+function startStep(step, biz) { const cwd = biz && (biz.folders || [])[0]; if (!step || !cwd) return; if (state.dialog) closeDialog(); openNewSession({ cwd, task: step.do }); }
+// from a project's page to its sessions: the sessions tab, with that folder's group open and in view
+function showProjectSessions(path) {
+  const p = (state.projects || []).find((x) => x.path === path);
+  if (p) { const c = JSON.parse(localStorage.getItem('kcoder.collapsed') || '{}'); if (c[p.id]) { delete c[p.id]; localStorage.setItem('kcoder.collapsed', JSON.stringify(c)); } }
+  setView(localStorage.getItem('kcoder.sessionsView') === 'chat' ? 'chat' : 'wall'); renderSidebar();
+  setTimeout(() => { const el = p && document.querySelector(`.project[data-pid="${CSS.escape(p.id)}"]`); if (el) { el.scrollIntoView({ block: 'nearest' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); } }, 60);
+}
+// from the sessions sidebar to a project's page
+function showProjectPage(bid) { state.bizSel = bid; if (state.view !== 'today') setView('today'); else renderTodayView(); }
+const bizOfPath = (path) => bizList().find((b) => (b.folders || []).includes(path));
 async function reportDialog(rid) {
   let r;
   try { const reply = await request('business', { action: 'report', report: rid }); r = reply.report; adoptBusiness(reply); } catch (e) { toast(e.message, 'err'); return; }
   const b = bizList().find((x) => x.id === r.business);
   const known = r.sid && (state.sessions.has(r.sid) || (state.chats || []).some((c) => c.id === r.sid));
+  const P = reportParts(r.text); (state.repParts || (state.repParts = {}))[r.id] = P;
   const d = openDialog(`<h2>${esc(r.name)}<span class="help">${esc(b ? b.name + ' · ' : '')}${esc(dayTime(r.ts))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
-    <div class="body report-body"><div class="md">${renderMarkdown(r.text || '')}</div></div>
-    <div class="foot"><span class="help plain">${r.file ? 'saved as ' + esc(shortHome(r.file)) : ''}</span><span class="spacer" style="flex:1"></span><button data-x="copy">copy</button>${known ? '<button data-x="run" title="The session that wrote it: open it to ask a follow-up">open the session</button>' : ''}<button data-x="unread">mark unread</button><button class="danger" data-x="delete" title="Takes it out of this list. The copy in the notes folder stays.">remove</button></div>`, 'report');
+    <div class="body report-body">${P.steps.length ? `<div class="steps-box"><div class="steps-h">next steps</div>${stepsHtml(P.steps, b, r.id)}</div>` : ''}<div class="md">${renderMarkdown(P.body || '')}</div>${P.how ? `<details class="how"><summary>how it got this</summary><div class="md">${renderMarkdown(P.how)}</div></details>` : ''}</div>
+    <div class="foot"><span class="help plain">${r.file ? 'saved as ' + esc(shortHome(r.file)) : ''}</span><span class="spacer" style="flex:1"></span>${P.steps.length ? '<button class="primary" data-x="steps" title="Copy only the next steps, numbered, without the rest of the report">copy steps</button>' : ''}<button data-x="copy" title="Copy the whole report">copy all</button>${known ? '<button data-x="run" title="The session that wrote it: everything it read and thought along the way, and where to ask a follow-up">open the run</button>' : ''}<button data-x="unread">mark unread</button><button class="danger" data-x="delete" title="Takes it out of this list. The copy in the notes folder stays.">remove</button></div>`, 'report');
   d.classList.add('reportdlg');
   d.addEventListener('click', async (e) => {
-    const x = e.target.closest('[data-x]'); if (!x) return;
+    const x = e.target.closest('[data-x], [data-step]'); if (!x) return;
     const act = x.dataset.x;
     try {
+      if (x.dataset.step) { startStep(P.steps[Number(x.dataset.step)], b); return; }
+      if (act === 'steps') { copySteps(P.steps); return; }
       if (act === 'copy') { await navigator.clipboard.writeText(r.text || ''); toast('copied', 'ok'); return; }
       if (act === 'run') { closeDialog(); if (state.view !== 'chat') setView('chat'); openChat(r.sid); return; }
       if (act === 'unread') adoptBusiness(await request('business', { action: 'unread', report: r.id }));
@@ -2698,8 +2757,8 @@ function bizPickClick(e) {
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-bz-path]')) { e.preventDefault(); addBusinessFolder(e.target.value); } });
 function businessPickDialog() {
-  const d = openDialog(`<h2>add a business<span class="spacer"></span><button data-x="close">✕</button></h2>
-    <div class="body bizform"><div class="label-h">pick its project folder</div>${bizPickHtml()}
+  const d = openDialog(`<h2>add a project<span class="spacer"></span><button data-x="close">✕</button></h2>
+    <div class="body bizform"><div class="label-h">pick its folder</div>${bizPickHtml()}
     <div class="help plain">The name comes from the folder. More folders, the one-line description and the routines are under edit.</div></div>
     <div class="foot"><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button></div>`, 'business');
   d.addEventListener('click', (e) => { if (bizPickClick(e)) return; if (e.target.closest('[data-x="close"]')) closeDialog(); });
@@ -2711,30 +2770,30 @@ function businessDialog(b) {
   const have = new Set((b && b.folders) || []);
   const paths = Array.from(new Set(recent.map((p) => p.path)));
   const others = Array.from(have).filter((p) => !paths.includes(p));
-  const d = openDialog(`<h2>${b ? 'edit ' + esc(b.name) : 'set up a business'}<span class="spacer"></span><button data-x="close">✕</button></h2>
+  const d = openDialog(`<h2>${b ? 'edit ' + esc(b.name) : 'set up a project'}<span class="spacer"></span><button data-x="close">✕</button></h2>
     <div class="body bizform">
       <label>name<input id="bz-name" value="${esc(b ? b.name : '')}" placeholder="Corner Shop" autocomplete="off"></label>
       <label>what it does, in one line<input id="bz-about" value="${esc(b ? b.about || '' : '')}" placeholder="Sells coffee gear online to home baristas." autocomplete="off"></label>
-      <div class="label-h">project folders</div>
+      <div class="label-h">folders</div>
       <div class="bz-folders">${paths.map((p) => `<label class="check"><input type="checkbox" value="${esc(p)}"${have.has(p) ? ' checked' : ''}> ${esc(shortHome(p))}</label>`).join('') || '<span class="help plain">no recent projects: type the folders below</span>'}</div>
       <label>other folders, one per line<textarea id="bz-more" rows="2" placeholder="~/code/shop-site">${esc(others.join('\n'))}</textarea></label>
       ${b ? `<div class="help plain">notes folder: ${esc(shortHome(b.notes))}</div>` : `<label>notes folder (made for you when left empty)<input id="bz-notes" placeholder="~/kcoder-projects/&lt;name&gt;-notes" autocomplete="off"></label>
       <label class="check"><input type="checkbox" id="bz-routines" checked> add the three routines: morning brief every day at 08:00, weekly review on Monday at 09:00, loose ends on Friday at 15:00</label>
-      <div class="help plain">Each routine is one read-only run on your Claude plan. You can change the times, pause them or run one now from the today screen.</div>`}
+      <div class="help plain">Each routine is one read-only run on your Claude plan. You can change the times, pause them or run one now from the projects tab.</div>`}
     </div>
-    <div class="foot">${b ? '<button class="danger" data-x="delete">delete business</button>' : ''}<span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">${b ? 'save' : 'create'}</button></div>`, 'business');
+    <div class="foot">${b ? '<button class="danger" data-x="delete">remove project</button>' : ''}<span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">${b ? 'save' : 'create'}</button></div>`, 'business');
   d.addEventListener('click', async (e) => {
     const x = e.target.closest('[data-x]'); if (!x) return;
     if (x.dataset.x === 'close') { closeDialog(); return; }
     if (x.dataset.x === 'delete') {
-      if (!(await confirmDialog(`delete ${b.name}?`, 'Its routines and its report list go with it. The notes folder, the reports saved in it and the project folders are not touched.'))) return;
+      if (!(await confirmDialog(`remove ${b.name} from projects?`, 'Its routines and its report list go with it. The notes folder, the reports saved in it, the code folders and their sessions are not touched.'))) return;
       try { adoptBusiness(await request('business', { action: 'remove', business: b.id })); closeDialog(); } catch (err) { toast(err.message, 'err'); }
       return;
     }
     if (x.dataset.x !== 'save') return;
     const folders = $$('.bz-folders input:checked', d).map((i) => i.value).concat($('#bz-more', d).value.split('\n').map((s) => s.trim()).filter(Boolean));
     const fields = { name: $('#bz-name', d).value.trim(), about: $('#bz-about', d).value.trim(), folders };
-    if (!fields.name) { toast('a business needs a name', 'err'); return; }
+    if (!fields.name) { toast('a project needs a name', 'err'); return; }
     try {
       if (b) adoptBusiness(await request('business', { action: 'update', business: b.id, ...fields }));
       else { adoptBusiness(await request('business', { action: 'add', ...fields, notes: $('#bz-notes', d).value.trim() || null, routines: $('#bz-routines', d).checked })); state.bizSel = ''; }
@@ -2750,7 +2809,7 @@ function routineDialog(s) {
       <label>on<select id="rt-weekday">${WEEKDAYS.map((w, i) => `<option value="${i}"${Number(s.weekday) === i ? ' selected' : ''}>${w}</option>`).join('')}</select></label>
       <label>at<input id="rt-at" type="time" value="${esc(s.at || '09:00')}"></label></div>
       <label>${s.preset === 'issues' ? 'how to answer' : 'what the report must answer'}<textarea id="rt-text" rows="6">${esc(s.text || '')}</textarea></label>
-      <div class="help plain">${s.preset === 'issues' ? 'kcoder finds the open GitHub issues in the business\'s projects where the last word is not yours, and a read-only run drafts a reply to each. It runs only when one is waiting, and nothing is posted until you approve it.' : 'kcoder adds the facts by itself: commits, uncommitted work, open pull requests and deploys in the business\'s folders, and what is waiting on you. The run only reads.'}</div>
+      <div class="help plain">${s.preset === 'issues' ? 'kcoder finds the open GitHub issues in the project\'s folders where the last word is not yours, and a read-only run drafts a reply to each. It runs only when one is waiting, and nothing is posted until you approve it.' : 'kcoder adds the facts by itself: commits, uncommitted work, open pull requests and deploys in the project\'s folders, and what is waiting on you. The run only reads.'}</div>
     </div>
     <div class="foot"><button data-x="toggle">${s.enabled ? 'pause' : 'resume'}</button><button class="danger" data-x="delete">delete</button><span class="spacer" style="flex:1"></span><button data-x="close">cancel</button><button class="primary" data-x="save">save</button></div>`, 'routine');
   const sync = () => { $('#rt-weekday', d).closest('label').hidden = $('#rt-every', d).value !== 'week'; }; sync();
@@ -2863,7 +2922,7 @@ async function openNewSession(pre = {}) {
       <input id="ns-cwd" value="${esc(cwd)}" placeholder="/path/to/project  ·  owner/repo  ·  https://github.com/owner/repo" autocomplete="off">
       <div class="menu repo-menu" id="ns-repos" hidden></div>
     </label>
-    <label>first task (optional)<textarea id="ns-task" placeholder="what should it do first? A GitHub issue URL works too: the issue becomes the task and the PR closes it"></textarea></label>
+    <label>first task (optional)<textarea id="ns-task" placeholder="what should it do first? A GitHub issue URL works too: the issue becomes the task and the PR closes it">${esc(pre.task || '')}</textarea></label>
     <details class="ns-more"${moreOpen ? ' open' : ''}><summary><span class="tri"></span>more options</summary>
       <div class="row tplrow"><label>template<select id="ns-tpl"><option value="">none</option>${tpls.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label><button data-x="tpl-save" title="save these fields as a template: one click (or kcoder start NAME) starts a session like this">save as template</button><button data-x="tpl-del" title="delete the selected template" hidden>delete template</button></div>
       <div class="row">
@@ -4253,7 +4312,7 @@ const SHORTCUTS = [
   { id: 'dialog-submit', keys: '⌘↩', label: 'submit a multi-line dialog', scope: 'composer' },
   // palette only
   { id: 'v-stats', palette: 'stats', run: () => setView('stats') },
-  { id: 'v-today', palette: 'today: your businesses, what needs you, reports and routines', run: () => setView('today') },
+  { id: 'v-today', palette: 'projects: what needs you, next steps, reports and routines', run: () => setView('today') },
   { id: 'model', palette: 'switch model (/model)', run: () => modelPicker(state.sid) },
   { id: 'v-fun', palette: 'just for fun', run: () => setView('fun') },
   { id: 'v-mine', palette: 'just for fun: the token mine', run: () => funSelect('mine') },

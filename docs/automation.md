@@ -8,32 +8,44 @@ Part of the [kcoder guide](../README.md#the-guide).
   (changes, open PRs with their checks), plus your plan usage. Every item
   opens the session. Any time: ⌘K → brief, or `kcoder brief` (`--since 72`
   for three days); **copy** gives it as markdown.
-- **Businesses and the today screen**: a business is the project folders it
-  lives in, a notes folder, and routines that report on it. Set one up from
-  the **today** tab: pick a project folder, and kcoder names the business
-  after it and makes a notes folder with an `about.md` for you to fill in
-  (goals, prices, who does what). More folders, the name and a one-line
-  description are under **edit**. The tab then shows four lists: what needs you (approvals,
-  questions, reviews, errors and unread reports), the reports, the routines,
-  and the projects with their commits this week and uncommitted work.
-  Three routines come with a new business: a **morning brief** every day at
+- **Projects**: a project is the folder (or folders) it lives in, a notes
+  folder, and routines that report on it. Set one up from the **projects**
+  tab: pick a folder, and kcoder names the project after it and makes a
+  notes folder with an `about.md` for you to fill in (goals, prices, who
+  does what). More folders, the name and a one-line description are under
+  **edit**. The tab then shows the newest report's **next steps** at the
+  top, and four lists: what needs you (approvals, questions, reviews,
+  errors and unread reports), the reports, the routines, and the folders
+  with their commits this week and uncommitted work.
+  Three routines come with a new project: a **morning brief** every day at
   08:00, a **weekly review** on Monday at 09:00 and **loose ends** on Friday
   at 15:00. When one is due kcoder gathers the facts itself (commits,
   uncommitted files, open pull requests, what waits on you), and a
   read-only session in the notes folder writes the report from them and
-  from your notes. The report lands in the today screen and the inbox, as a
+  from your notes. The report lands in the projects tab and the inbox, as a
   notification on the Mac and the phone, and as a file in the notes folder's
   `reports/`. A routine never changes, sends or publishes anything: it
   drafts, you decide. Each run is one turn on your Claude plan; change the
-  time or the question, pause a routine or run it now from the today
-  screen. The Mac has to be awake for a routine to run; one that was missed
-  runs once when kcoder is next up. A project that deploys somewhere shows
-  a small dot on the today screen (green is live, and it says so only when a
+  time or the question, pause a routine or run it now from the projects
+  tab. The Mac has to be awake for a routine to run; one that was missed
+  runs once when kcoder is next up. A folder that deploys somewhere shows
+  a small dot on the projects tab (green is live, and it says so only when a
   deploy failed); the reports get the same fact.
-- **Drafts to approve**: a business can also have an **issue replies**
-  routine. Add it from the routines list on the today screen; kcoder never
+  Every report ends with its **next steps**: up to five things to do, each
+  with a short reason. **copy steps** copies only the steps, numbered,
+  without the rest of the report. **start** beside a step opens the new
+  session dialog in the project's folder with the step as the first task;
+  nothing runs until you press start there. **how it got this**, folded
+  under the report, says what the agent read and what it could not check,
+  and **open the run** shows the whole session that wrote it. A report from
+  before this gives its last numbered list as the steps.
+  The two tabs are linked: in the sessions sidebar a project's name opens
+  its page (a number beside it counts what is new there), and on the page
+  each folder's session count goes back to its sessions.
+- **Drafts to approve**: a project can also have an **issue replies**
+  routine. Add it from the routines list on the projects tab; kcoder never
   adds it by itself. Every day at 08:30 kcoder asks GitHub (through `gh`)
-  for the open issues of the business's projects and keeps those where the
+  for the open issues of the project's folders and keeps those where the
   last word is not yours and not a bot's. With none it stops there and uses
   nothing of your plan. Otherwise a read-only session reads the code and
   writes a reply to each, up to eight a run. Each reply waits under "needs

@@ -5,6 +5,15 @@ is in `git log`.
 
 ## Unreleased
 
+- The today tab is now **projects**, and a business is now a project. Nothing moves: the same folders, notes,
+  routines and reports under the new names.
+- Reports end with **next steps**. The newest report's steps sit at the top of the projects tab; **copy steps**
+  copies only the steps, and **start** beside one opens a new session with the step as its task (nothing runs
+  until you press start). **how it got this** is folded under each report.
+- Sessions and projects are linked: a project's name in the sessions sidebar opens its page, and a folder's
+  session count on the page goes back to its sessions.
+- The accent swatches are natural colours now (moss, clay, heather, wisteria, wheat, madder, linen), and the
+  legal pad is a paler yellow with softer lines. A colour you already picked stays.
 - Themes: customize starts with a row of tiles, each drawn in its own colours. One click sets the background,
   the text, the accent and the colours of code: kcoder dark and light, auto, Nord, Dracula, Tokyo Night,
   One Dark, Gruvbox, Catppuccin and Solarized. The background and the accent can still be changed on top.

@@ -37,7 +37,7 @@ Kyle Niedzwiecki.
 <td width="50%"><img src="docs/phone.png" alt="kcoder on a phone: the list of sessions, the working one on top"><br><sub><b>Phone</b>: every session on your iPhone through the relay, with push notifications</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/today.png" alt="The today screen: what needs you, the reports, the routines and the projects of a business"><br><sub><b>Today</b>: what needs you, the reports and the routines of a business</sub></td>
+<td width="50%"><img src="docs/today.png" alt="The projects tab: what needs you, the reports, the routines and the folders of a project"><br><sub><b>Projects</b>: what needs you, next steps, the reports and the routines of a project</sub></td>
 <td width="50%"><img src="docs/report.png" alt="A morning brief: what needs you today, what changed since yesterday, three things worth doing"><br><sub><b>Reports</b>: a morning brief, a weekly review and loose ends, written for you</sub></td>
 </tr>
 </table>
@@ -166,7 +166,7 @@ Everything else is in `docs/`:
   accent, both off until you turn them on).
 - [Working safely](docs/safety.md): trust levels, review, checkpoints,
   secrets, plan-only billing, more than one Claude account.
-- [Automation](docs/automation.md): businesses and the today screen, model
+- [Automation](docs/automation.md): projects and their reports, model
   routing, previews, scheduled tasks, the phone.
 - [The terminal client](docs/terminal.md) and the other AI providers.
 - [Updates, uninstall, troubleshooting](docs/troubleshooting.md).

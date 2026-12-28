@@ -15,7 +15,7 @@ you look at it.
   attached.
 - Approve or refuse a command, a push or a site the agent wants to open.
 - Start a new session in any of your projects.
-- Read the reports your business routines wrote, on the today screen.
+- Read the reports your project routines wrote, on the projects tab, and copy their next steps.
 - Get a push notification when an agent asks for approval, has a question,
   or finishes.
 

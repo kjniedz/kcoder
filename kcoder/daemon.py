@@ -1556,7 +1556,7 @@ class Manager:
                 raise RuntimeError(f"run ended with {result}")
             biz = self.business.get(sched.get("business") or "")
             if biz is None:
-                raise RuntimeError("its business was removed")
+                raise RuntimeError("its project was removed")
             text = ""
             for e in reversed(list(session.events) or load_events(session.dir, 400)):
                 if e.get("t") == "assistant_end" and (e.get("text") or "").strip():
@@ -2982,7 +2982,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             elif action == "remove":
                 bid = str(req.get("business"))
                 if not B.remove(bid):
-                    raise RequestError("no such business")
+                    raise RequestError("no such project")
                 for s in [s for s in manager.schedules.items if s.get("business") == bid]:
                     manager.schedules.remove(s["id"])
                 B.reports = [r for r in B.reports if r.get("business") != bid]      # the copies in the notes folder stay
@@ -2992,7 +2992,7 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
             elif action == "routines":
                 b = B.get(str(req.get("business")))
                 if not b:
-                    raise RequestError("no such business")
+                    raise RequestError("no such project")
                 if req.get("preset") == "issues":
                     manager.add_issue_routine(b)
                 else:
