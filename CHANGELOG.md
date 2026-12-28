@@ -3,6 +3,13 @@
 The changes people who use kcoder will notice, newest first. The full history
 is in `git log`.
 
+## Unreleased
+
+- **The brief reads for everyone and fits a phone.** It starts with what needs you, says what got done in
+  plain words (what you asked, what it answered, changes saved) and covers the time since you last saw it.
+- **Phone tabs always fit.** The tab bar no longer scrolls sideways, so no tab is cut off, and a Home Screen
+  app no longer draws it blurred under the status bar.
+
 ## 1.0.0 (2026-12-28)
 
 kcoder 1.0: the agents do the work and you approve it, with proof of what was tested, the project's errors and

@@ -3182,7 +3182,7 @@ async function openNewSession(pre = {}) {
 function paletteItems() {
   const items = SHORTCUTS.filter((sc) => sc.palette && (funOn() || !/^v-(fun|mine|2048|mahjong)$/.test(sc.id))).map((sc) => [sc.palette, () => sc.run({ key: '' }), shortcutKeys(sc)]);
   items.push(
-    ['brief: what every session did, what is in review', () => briefDialog()],
+    ['brief: what needs you and what got done', () => briefDialog()],
     ['storage: what kcoder keeps on disk, clear old archived chats', () => storageDialog()],
     ['background: what every session is doing, its agents and the background jobs', () => setView('background')],
     ['skills: the custom agents Claude Code can use (/reddit, /aso, /tiktok …)', () => skillsDialog()],
@@ -3494,39 +3494,56 @@ async function talkEvent(ev) {
   if (talk.on) talkListen();
 }
 
-// ---- the morning brief: what every session did and what is in review (approvals are not listed: with trust auto there are none) ----
+// ---- the brief: what needs you, then what got done while you were away, in plain words (no turns, tokens or line counts up front) ----
 async function briefDialog(opts = {}) {
   let r; try { r = await request('brief', { since: opts.since || null }); } catch (e) { toast(e.message, 'err'); return; }
-  const b = r.brief, t = b.totals;
-  const when = (ts) => ts ? new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
-  const item = (x) => `<div class="item" data-open="${esc(x.sid)}"><span class="sess">${esc(x.name)}</span><code>${esc(x.kind)}: ${esc(x.text)}${x.checks ? ' · checks ' + esc(x.checks) : ''}${x.draft ? ' · draft' : ''}</code><span class="meta">${x.ts ? age(x.ts) + ' ago' : ''}</span>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">open PR</a>` : ''}<button data-open="${esc(x.sid)}">open</button></div>`;
-  const sess = (s) => `<div class="brief-s"><div class="h"><button class="link" data-open="${esc(s.sid)}">${esc(s.name)}</button>${s.title && s.title !== s.name ? ` · ${esc(s.title)}` : ''}<span class="meta">${esc(s.project)} · ${esc(s.status)} · ${s.last_activity ? age(s.last_activity) + ' ago' : ''}</span></div>
-      ${s.asked ? `<div class="l"><span class="k">asked</span>${esc(s.asked)}</div>` : ''}${s.did ? `<div class="l"><span class="k">last reply</span>${esc(s.did)}</div>` : ''}
-      ${s.commit_count ? `<div class="l"><span class="k">commits</span>${s.commit_count} · ${s.files} file(s) · <span class="add">+${s.added}</span> <span class="del">-${s.removed}</span>: ${esc(s.commits.map((c) => c.subject.slice(0, 70)).join('; '))}</div>` : ''}
-      ${s.pr ? `<div class="l"><span class="k">PR</span><a href="${esc(s.pr.url)}" target="_blank" rel="noopener">#${esc(s.pr.number)}</a> · checks ${esc(s.pr.checks || 'none')}</div>` : ''}${s.needs_review ? `<div class="l"><span class="k">review</span>changes wait for your review <button data-changes="${esc(s.sid)}">changes</button></div>` : ''}
-      ${s.jobs.length ? `<div class="l"><span class="k">jobs</span>${esc(s.jobs.map((j) => j.name + ' (' + j.status + ')').join(', '))}</div>` : ''}${s.handed_off_to ? `<div class="l"><span class="k">handoff</span>continued in a fresh session</div>` : ''}
-      <div class="l dim">${s.turns} turn(s) · ${fmtTokens(s.tokens)} tokens${s.cost ? ' · ' + fmtUsd(s.cost) : ''}</div></div>`;
-  const d = openDialog(`<h2>brief <span class="help">since ${esc(when(b.since))}</span><span class="spacer"></span><button data-b="24">24h</button><button data-b="72">3 days</button><button data-b="168">week</button><button data-b="copy" title="copy as markdown">copy</button><button data-x="close">✕</button></h2>
+  const b = r.brief, t = b.totals, hours = opts.hours || 0;
+  const when = (ts) => ts ? new Date(ts * 1000).toLocaleString([], Date.now() / 1000 - ts > 6 * 86400 ? { month: 'short', day: 'numeric' } : { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const checks = (c) => ({ success: 'checks passed', failure: 'checks failed', pending: 'checks running' }[c] || '');
+  // what needs you: questions, problems and approvals first, then work that is ready to look at (one line per session and kind)
+  const waitingSids = new Set((b.waiting || []).map((w) => w.sid));
+  const needs = [...(b.waiting || []), ...b.review.filter((x) => !(x.kind === 'changes' && waitingSids.has(x.sid)))];
+  const needText = (x) => x.kind === 'approval' ? `wants your OK: ${x.text}` : x.kind === 'question' ? 'has a question for you' : x.kind === 'error' ? 'stopped on a problem' : x.kind === 'changes' ? 'its work is ready for you to check'
+    : x.kind === 'pr' ? [x.text.replace(/^PR /, 'pull request '), x.draft ? 'draft' : '', checks(x.checks)].filter(Boolean).join(' · ') : `waits for your approval: ${x.text}`;
+  const need = (x) => `<div class="brief-n${x.kind === 'error' ? ' bad' : ''}"><div class="w"><button class="link" data-open="${esc(x.sid)}">${esc(x.name)}</button><span class="what">${esc(needText(x))}</span></div>
+      <span class="meta">${x.ts ? age(x.ts) + ' ago' : ''}</span>${x.url ? `<a class="go" href="${esc(x.url)}" target="_blank" rel="noopener">view</a>` : x.kind === 'changes' ? `<button class="go" data-changes="${esc(x.sid)}">check</button>` : `<button class="go" data-open="${esc(x.sid)}">open</button>`}</div>`;
+  const state_ = (s) => ({ working: 'working now', waiting: 'waiting for you', error: 'stopped on a problem', paused: 'paused', archived: 'archived' }[s] || '');
+  const saved = (s) => { const subj = s.commits.map((c) => c.subject).filter((x) => x && !/^kcoder checkpoint/.test(x)); const show = subj.slice(-3).map((x) => x.slice(0, 70)); return n(s.commit_count, 'change', 'changes') + (show.length ? ': ' + show.join('; ') + (subj.length > show.length ? `; and ${subj.length - show.length} more` : '') : ''); };
+  const sess = (s) => `<div class="brief-s"><div class="h"><button class="link" data-open="${esc(s.sid)}">${esc(s.name)}</button>${state_(s.status) ? `<span class="st ${esc(s.status)}">${state_(s.status)}</span>` : ''}<span class="meta" title="${s.turns} turn(s) · ${fmtTokens(s.tokens)} tokens${s.cost ? ' · ' + fmtUsd(s.cost) : ''}">${esc(s.project)}${s.last_activity ? ' · ' + age(s.last_activity) + ' ago' : ''}</span></div>
+      ${s.title && s.title !== s.name ? `<div class="t">${esc(s.title)}</div>` : ''}
+      ${s.asked ? `<div class="l"><span class="k">you asked</span><span>${esc(s.asked)}</span></div>` : ''}${s.did ? `<div class="l"><span class="k">it answered</span><span>${esc(s.did)}</span></div>` : ''}
+      ${s.commit_count ? `<div class="l"><span class="k">saved</span><span title="${s.commit_count} commit(s) · ${s.files} file(s) · +${s.added} -${s.removed} lines">${esc(saved(s))}</span></div>` : ''}
+      ${s.pr ? `<div class="l"><span class="k">pull request</span><span><a href="${esc(s.pr.url)}" target="_blank" rel="noopener">#${esc(s.pr.number)}</a>${checks(s.pr.checks) ? ' · ' + checks(s.pr.checks) : ''}</span></div>` : ''}${s.needs_review ? `<div class="l"><span class="k">to check</span><span>its work waits for your look <button data-changes="${esc(s.sid)}">check</button></span></div>` : ''}
+      ${s.jobs.length ? `<div class="l"><span class="k">still running</span><span>${esc(s.jobs.map((j) => j.name + (j.status === 'running' ? '' : ' (' + j.status + ')')).join(', '))}</span></div>` : ''}${s.handed_off_to ? `<div class="l"><span class="k">continued</span><span>in a fresh session</span></div>` : ''}</div>`;
+  const range = [[0, 'since last visit'], [24, 'day'], [72, '3 days'], [168, 'week']].filter(([h]) => h || opts.away).map(([h, label]) => `<button data-b="${h}"${h === hours ? ' class="on"' : ''}>${label}</button>`).join('');
+  const d = openDialog(`<h2>brief <span class="help">since ${esc(when(b.since))}</span><span class="spacer"></span><button data-x="close">✕</button></h2>
     <div class="body brief">
-      <div class="status"><span><b>${t.sessions}</b> session(s)</span><span><b>${t.turns}</b> turn(s)</span><span><b>${fmtTokens(t.tokens)}</b> tokens</span><span><b>${t.commits}</b> commit(s) · ${t.files} file(s) · <span class="add">+${t.added}</span> <span class="del">-${t.removed}</span></span>${t.cost ? `<span>${fmtUsd(t.cost)} on API keys</span>` : ''}${(b.plan || []).map((p) => `<span>${esc(p.label)} <b>${Math.round(p.utilization * 100)}%</b></span>`).join('')}</div>
-      <div class="label-h">in review · ${b.review.length}</div><div class="list">${b.review.map(item).join('') || '<div class="empty-row">nothing</div>'}</div>
-      <div class="label-h">sessions · ${b.sessions.length}</div>${b.sessions.map(sess).join('') || '<div class="empty-row">no session was active</div>'}
+      <div class="brief-range">${range}<span class="spacer"></span><button data-b="copy" title="copy the whole brief as text">copy</button></div>
+      <div class="brief-sum"><span class="${needs.length ? 'warn' : 'ok'}"><b>${needs.length || '✓'}</b> ${needs.length ? (needs.length === 1 ? 'needs you' : 'need you') : 'nothing needs you'}</span><span><b>${t.sessions}</b> ${t.sessions === 1 ? 'session worked' : 'sessions worked'}</span><span title="${t.commits} commit(s) · ${t.files} file(s) · +${t.added} -${t.removed} lines"><b>${t.commits}</b> ${t.commits === 1 ? 'change saved' : 'changes saved'}</span></div>
+      ${needs.length ? `<div class="label-h">needs you · ${needs.length}</div><div class="brief-needs">${needs.map(need).join('')}</div>` : ''}
+      <div class="label-h">what got done · ${b.sessions.length}</div>${b.sessions.map(sess).join('') || '<div class="empty-row">no session worked in this time</div>'}
+      <div class="brief-foot">${[`${fmtTokens(t.tokens)} tokens used`, t.cost ? `${fmtUsd(t.cost)} on API keys` : '', ...(b.plan || []).map((p) => `${esc(p.label)} ${Math.round(p.utilization * 100)}% of the plan`)].filter(Boolean).join(' · ')}</div>
     </div>`, 'brief');
-  d.classList.add('wide');
   localStorage.setItem('kcoder.brief.seen', String(Date.now()));
   d.addEventListener('click', async (e) => {
-    const bb = e.target.closest('[data-b]'); if (bb) { if (bb.dataset.b === 'copy') { try { await navigator.clipboard.writeText(r.markdown); toast('brief copied as markdown', 'ok'); } catch { toast('copy failed', 'err'); } } else { closeDialog(); briefDialog({ since: Date.now() / 1000 - Number(bb.dataset.b) * 3600 }); } return; }
+    const bb = e.target.closest('[data-b]');
+    if (bb) {
+      if (bb.dataset.b === 'copy') { try { await navigator.clipboard.writeText(r.markdown); toast('brief copied', 'ok'); } catch { toast('copy failed', 'err'); } return; }
+      const h = Number(bb.dataset.b); closeDialog(); briefDialog({ since: h ? Date.now() / 1000 - h * 3600 : opts.away, hours: h, away: opts.away }); return;
+    }
     if (e.target.closest('[data-x]')) { closeDialog(); return; }
     const c = e.target.closest('[data-changes]'); if (c) { closeDialog(); changesDialog(c.dataset.changes); return; }
     const o = e.target.closest('[data-open]'); if (o) { closeDialog(); state.sid = o.dataset.open; if (state.view === 'chat') assignPane(state.layout.focus, o.dataset.open); else { if (state.view !== 'wall') setView('wall'); focusPane(o.dataset.open); } }
   });
 }
 function maybeMorningBrief() {
-  // once a day, on the first open: show the brief when something happened or waits
+  // on the first open of a day: the brief covers the time since it was last shown (two weeks at most), when something happened or waits
   const seen = Number(localStorage.getItem('kcoder.brief.seen') || 0);
   if (seen && new Date(seen).toDateString() === new Date().toDateString()) return;
   if (state.dialog) return;
-  request('brief', {}).then((r) => { const b = r.brief; if (!b.sessions.length && !b.review.length) { localStorage.setItem('kcoder.brief.seen', String(Date.now())); return; } if (!state.dialog) briefDialog(); }).catch(() => {});
+  const away = seen ? Math.max(seen / 1000, Date.now() / 1000 - 14 * 86400) : null;
+  request('brief', { since: away }).then((r) => { const b = r.brief; if (!b.sessions.length && !b.review.length && !(b.waiting || []).length) { localStorage.setItem('kcoder.brief.seen', String(Date.now())); return; } if (!state.dialog) briefDialog(away ? { since: away, away } : {}); }).catch(() => {});
 }
 
 // ---- what went wrong: the last error of a session, with send-again and a copyable report ----

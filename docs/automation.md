@@ -2,12 +2,13 @@
 
 Part of the [kcoder guide](../README.md#the-guide).
 
-- **Morning brief**: the first time you open kcoder each day it shows what
-  every session did since yesterday (what you asked, its last reply, commits
-  with files and lines, PR and checks, running jobs) and what is in review
-  (changes, open PRs with their checks), plus your plan usage. Every item
-  opens the session. Any time: ⌘K → brief, or `kcoder brief` (`--since 72`
-  for three days); **copy** gives it as markdown.
+- **Morning brief**: the first time you open kcoder each day it shows, in
+  plain words, what needs you (a question, a problem, an approval, work
+  ready to check, an open pull request) and what got done since you last
+  saw it, up to two weeks back: what you asked, what it answered, how many
+  changes it saved. It fits a phone screen. Every item opens the session.
+  Any time: ⌘K → brief, or `kcoder brief` (`--since 72` for three days);
+  **copy** gives the full detail as markdown.
 - **Projects**: a project is the folder (or folders) it lives in, a notes
   folder, and routines that report on it. Set one up from the **projects**
   tab: pick a folder, and kcoder names the project after it and makes a

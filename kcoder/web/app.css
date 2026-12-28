@@ -858,17 +858,36 @@ html[data-phone] .br-bar .br-url, html[data-phone] .br-type input { font-size: 1
 .tplrow label { flex: 1; }
 .tplrow button { margin-bottom: 2px; }
 
-.brief .brief-s { border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 10px; margin-top: 8px; font-size: 12px; }
-.brief .brief-s .h { display: flex; gap: 8px; align-items: baseline; font-weight: 600; }
-.brief .brief-s .h .meta { font-weight: 400; color: var(--fg-dim); margin-left: auto; }
-.brief .brief-s .l { display: flex; gap: 8px; margin-top: 3px; line-height: 1.4; }
-.brief .brief-s .l .k { flex: 0 0 70px; color: var(--fg-dim); text-transform: uppercase; font-size: 10px; letter-spacing: .05em; padding-top: 2px; }
-.brief .brief-s .l.dim { color: var(--fg-dim); }
-.brief .add { color: var(--ok, #6fc276); }
-.brief .del { color: var(--err, #e06c75); }
-.brief button.link { background: none; border: none; color: var(--accent-text); padding: 0; font: inherit; font-weight: 600; cursor: pointer; }
-.brief .list .item { display: flex; gap: 10px; align-items: center; padding: 4px 6px; border-bottom: 1px solid var(--line); }
-.brief .list .item code { flex: 1; white-space: normal; }
+.brief { overflow-wrap: anywhere; }
+.brief .brief-range { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.brief .brief-range .spacer { flex: 1; }
+.brief .brief-range button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.brief .brief-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.brief .brief-sum span { border: 1px solid var(--line-2); border-radius: 6px; padding: 8px 10px; font-size: 12px; color: var(--fg-dim); line-height: 1.3; }
+.brief .brief-sum b { display: block; font-size: 20px; color: var(--fg); font-weight: 600; }
+.brief .brief-sum .ok b { color: var(--green); } .brief .brief-sum .warn b { color: var(--waiting); }
+.brief .brief-n { display: flex; gap: 10px; align-items: center; padding: 7px 2px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.brief .brief-n .w { flex: 1; min-width: 0; line-height: 1.4; } .brief .brief-n .what { margin-left: 8px; }
+.brief .brief-n.bad .what { color: var(--red); }
+.brief .brief-n .meta, .brief .brief-s .h .meta { color: var(--fg-mute); font-size: 11px; white-space: nowrap; }
+.brief .brief-n .go { flex: 0 0 auto; }
+.brief .brief-s { border: 1px solid var(--line-2); border-radius: 6px; padding: 8px 10px; font-size: 12.5px; }
+.brief .brief-s .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.brief .brief-s .h .meta { margin-left: auto; }
+.brief .brief-s .st { font-size: 11px; color: var(--fg-dim); } .brief .brief-s .st.working { color: var(--running); } .brief .brief-s .st.waiting { color: var(--waiting); } .brief .brief-s .st.error { color: var(--red); }
+.brief .brief-s .t { font-weight: 600; margin-top: 2px; line-height: 1.4; }
+.brief .brief-s .l { display: flex; gap: 8px; margin-top: 4px; line-height: 1.45; }
+.brief .brief-s .l .k { flex: 0 0 92px; color: var(--fg-dim); text-transform: uppercase; font-size: 10px; letter-spacing: .05em; padding-top: 2px; }
+.brief .brief-s .l > span:last-child { flex: 1; min-width: 0; }
+.brief button.link { background: none; border: none; color: var(--accent-text); padding: 0; font: inherit; font-weight: 600; cursor: pointer; text-align: left; }
+.brief .brief-foot { color: var(--fg-mute); font-size: 11px; }
+html[data-phone] .brief .brief-sum { gap: 6px; } html[data-phone] .brief .brief-sum span { padding: 7px 8px; font-size: 11.5px; }
+html[data-phone] .brief .brief-range button { min-height: 32px; padding: 2px 11px; } html[data-phone] .brief .brief-range [data-b="copy"], html[data-phone] .brief .brief-range .spacer { display: none; }
+html[data-phone] .brief .brief-n { flex-wrap: wrap; gap: 4px 10px; padding: 9px 0; font-size: 13.5px; }
+html[data-phone] .brief .brief-n .w { flex: 1 1 100%; } html[data-phone] .brief .brief-n .what { display: block; margin: 2px 0 0; }
+html[data-phone] .brief .brief-n .meta { margin-right: auto; } html[data-phone] .brief .brief-n .go { min-height: 32px; padding: 2px 14px; }
+html[data-phone] .brief .brief-s { font-size: 13.5px; padding: 10px 12px; }
+html[data-phone] .brief .brief-s .l { flex-direction: column; gap: 0; margin-top: 7px; } html[data-phone] .brief .brief-s .l .k { flex: none; padding: 0; }
 
 .search-results .hit[data-jump] { cursor: pointer; }
 .search-results .hit[data-jump]:hover { color: var(--fg); }
@@ -1111,8 +1130,10 @@ html[data-phone] .banner.compact { display: none; } html[data-phone] .wordmark {
 html[data-phone] .omni, html[data-phone] #cond-tag { display: none; }
 html[data-phone] .phone-only { display: inline-block; }
 html[data-phone] #btn-search { margin-left: auto; font-size: 15px; line-height: 1; padding: 3px 7px; }
-html[data-phone] .views button { padding: 4px 5px; font-size: 12px; white-space: nowrap; }
-html[data-phone] .views { min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; } html[data-phone] .views::-webkit-scrollbar { display: none; }
+/* the tabs always fit: they shrink instead of scrolling sideways (a sideways scroller under the iPhone status bar is drawn blurred by a Home Screen app, and hides the first tab) */
+html[data-phone] .views button { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 4px 5px; font-size: clamp(10.5px, 3.1vw, 12px); white-space: nowrap; }
+html[data-phone] .views { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+@media (max-width: 480px) { html[data-phone] .brand { display: none; } html[data-phone] .views button { padding: 4px; } }
 html[data-phone] .tools { flex-shrink: 0; }
 html[data-phone] .tools button { padding: 4px 7px; font-size: 12px; }
 html[data-phone] .sessions-bar { padding: 3px 8px; }
