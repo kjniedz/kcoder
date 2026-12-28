@@ -3023,7 +3023,8 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 q.update(task["id"], issue=issue)
             asyncio.get_running_loop().create_task(manager.schedule_tasks())
         elif action in ("remove", "cancel"):
-            task = q.get(str(req.get("id")))
+            # "id" on the wire is the request's own number, so the task is named by "task"
+            task = q.get(str(req.get("task") or req.get("id")))
             if task is None:
                 raise RequestError("no such task")
             if task["status"] == "running" and task.get("sid") in manager.sessions:
