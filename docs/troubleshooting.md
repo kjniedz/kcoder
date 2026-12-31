@@ -25,6 +25,16 @@ otherwise. `--dry-run` prints what it would do.
 by itself; a browser tab cannot, so run `kcoder app`. The Claude plan button
 shows `plan ?` meanwhile; Claude is fine, the app just cannot reach kcoderd.
 
+**Turning the phone on says "relay unreachable" with "certificate verify
+failed".** The computer did not trust the certificate it was shown. kcoder
+trusts the system's own certificate store together with certifi's list, and on
+a Mac the roots an administrator added to the System keychain, so an antivirus
+or an office network that inspects secure connections works as long as its
+root is installed on the computer (it is, if browsers work). Update kcoder and
+restart it first: versions before this fix trusted certifi's list alone. If it
+still fails, turn off HTTPS scanning for kcoder in that product, or set
+`SSL_CERT_FILE` to its root certificate before starting kcoder.
+
 **The phone shows nothing, or "your Mac is offline", while the phone dialog
 on the Mac says connected** and the daemon log repeats "phone: could not open
 a local connection: Connection refused": the daemon's own Unix socket file

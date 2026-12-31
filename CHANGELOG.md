@@ -17,6 +17,10 @@ is in `git log`.
 - **Typing on the phone keeps the page still.** With the keyboard up the page fits the space above it: the
   header stays, and the box you type in sits right over the keyboard instead of jumping or hiding behind it. The empty band under
   that box on an iPhone is gone.
+- **The phone connects on computers that inspect secure connections.** Turning the phone on could fail with
+  "relay unreachable ... certificate verify failed" where an antivirus or an office network re-signs sites.
+  kcoder now trusts the system's own certificates together with its bundled list, and says what to do in plain
+  words if the certificate is still refused.
 
 ## 1.0.0 (2026-12-28)
 

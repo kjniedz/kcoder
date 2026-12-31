@@ -62,12 +62,8 @@ class SignalError(Exception):
 
 
 def _ssl_context():
-    import ssl
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:  # noqa: BLE001
-        return ssl.create_default_context()
+    from . import trust
+    return trust.context()
 
 
 def _base(kind: str, src: dict) -> str:

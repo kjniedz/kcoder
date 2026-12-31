@@ -33,7 +33,6 @@ import logging
 import os
 import re
 import secrets
-import ssl
 import threading
 import time
 import urllib.error
@@ -125,13 +124,9 @@ USER_AGENT = f"kcoder/{__version__}"   # Cloudflare turns the default Python age
 
 
 def _ssl_context():
-    """The python.org Python on a Mac ships an often empty trust store: certifi's bundle
-    (installed with kcoder's dependencies) is used when it is there, like conditions does."""
-    try:
-        import certifi  # noqa: PLC0415
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:  # noqa: BLE001
-        return None
+    """The system's trust store and certifi's bundle together (see trust.py for why both)."""
+    from . import trust  # noqa: PLC0415
+    return trust.context()
 
 
 def _call(relay: str, method: str, path: str, token: str | None = None, body: dict | None = None, timeout: int = 20, headers: dict | None = None) -> dict:
@@ -151,6 +146,9 @@ def _call(relay: str, method: str, path: str, token: str | None = None, body: di
             msg = f"HTTP {exc.code}"
         raise PhoneError(f"relay: {msg}")
     except (urllib.error.URLError, OSError) as exc:
+        from . import trust  # noqa: PLC0415
+        if trust.is_cert_error(exc):
+            raise PhoneError("relay unreachable: " + trust.HINT)
         raise PhoneError(f"relay unreachable: {exc}")
 
 

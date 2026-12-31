@@ -1829,6 +1829,14 @@ def main() -> int:
         check("a Mac notification is posted once, a burst arrives as one, a kcoderd under test posts none, and none comes from Script Editor",
               nv == ["off", ["posted", "same", "held", "held", "same", "posted"], [["a", "1"], ["2 things need a look", "b · c"], ["a", "1"]], False]
               and not os.path.exists(os.path.join(osa, "ran")), (nf.stdout or "")[-300:] + (nf.stderr or "")[-300:])
+        # certificates: the system's own list and certifi's together, so a computer whose antivirus re-signs sites still connects
+        tc = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "trust_check.py")], cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
+        try:
+            tv = json.loads((tc.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            tv = []
+        check("a site signed by a root only this computer trusts is accepted (certifi alone refuses it), and certifi's list is kept",
+              tv == ["refused", "refused", "ok", True, True], (tc.stdout or "")[-300:] + (tc.stderr or "")[-300:])
         # a computer with no screen: the pairing code in the terminal, and kcoderd as a systemd service (both with fakes)
         if not WINDOWS:
             for name, body in (("systemctl", 'echo "$*" >> "$(dirname "$0")/systemctl.log"\nexit 0\n'), ("loginctl", 'echo "$*" >> "$(dirname "$0")/loginctl.log"\n[ "$1" = "show-user" ] && echo "Linger=no"\nexit 0\n')):

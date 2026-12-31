@@ -30,7 +30,6 @@ import logging
 import math
 import os
 import shutil
-import ssl
 import subprocess
 import threading
 import time
@@ -128,15 +127,9 @@ def _save(state: dict) -> None:
 # ---- sources ----
 
 def _ssl_context():
-    """The python.org Python on a Mac ships its own (often empty) trust
-    store, so plain urllib fails with "certificate verify failed" on a Mac
-    that has a security proxy or no `Install Certificates` run; certifi's
-    bundle (installed with kcoder's dependencies) is used when it is there."""
-    try:
-        import certifi  # noqa: PLC0415
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:  # noqa: BLE001
-        return None
+    """The system's trust store and certifi's bundle together (see trust.py for why both)."""
+    from . import trust  # noqa: PLC0415
+    return trust.context()
 
 
 def _get_json(url: str) -> dict:

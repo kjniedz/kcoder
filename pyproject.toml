@@ -17,6 +17,8 @@ dependencies = [
     "rich>=13.0.0",
     "pyfiglet>=1.0.0",
     "websockets>=13.0",
+    # the certificate list kcoder trusts beside the system's own (the python.org Python on a Mac ships none)
+    "certifi>=2024.2.2",
     # the phone: AES-GCM for the frames through the relay. cryptography 49 (June 2026) stopped
     # shipping wheels for Intel Macs and 32-bit Windows: there pip would compile it (Rust, OpenSSL)
     # and fail, so those stay on the last version with a ready build
