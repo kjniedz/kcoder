@@ -21,6 +21,8 @@ is in `git log`.
   have the first row. Running jobs, background agents, the deploy and the PR sit on one row below that swipes sideways,
   where they used to stack up, push the name out and cut the close button off. The message box says "Message…" so a
   long session name no longer wraps inside it.
+- **The background tab fits the phone.** Each session and job is a small block (name, time and buttons on top, then
+  its state and what it is doing across the whole width) where a wide table used to slide the page sideways.
 - **The phone connects on computers that inspect secure connections.** Turning the phone on could fail with
   "relay unreachable ... certificate verify failed" where an antivirus or an office network re-signs sites.
   kcoder now trusts the system's own certificates together with its bundled list, and says what to do in plain
