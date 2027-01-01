@@ -4424,6 +4424,9 @@ async def _dispatch(manager: Manager, client: Client, req: dict) -> dict:
                 )
             provider, backend = resolved
             had_history = bool(engine.messages)
+            # back on Claude Code: its own conversation (kept in the session while another provider ran) carries on
+            if hasattr(backend, "session_id") and session.meta.get("claude_session"):
+                backend.session_id = session.meta["claude_session"]
             try:
                 engine.switch_provider(provider, backend, req.get("model"))
             except EngineBusy as exc:

@@ -23,6 +23,10 @@ is in `git log`.
   long session name no longer wraps inside it.
 - **The background tab fits the phone.** Each session and job is a small block (name, time and buttons on top, then
   its state and what it is doing across the whole width) where a wide table used to slide the page sideways.
+- **Leaving your Claude plan always asks first.** In the /model list, providers paid per use through an API key are
+  marked, and moving a session to another provider asks and says who pays; one tap used to move a Claude session
+  onto the Anthropic API with no question. Moving back to Claude Code carries its conversation on. An Anthropic API
+  sign-in that has run out is shown as not set up, and its error says what happened in plain words.
 - **The phone connects on computers that inspect secure connections.** Turning the phone on could fail with
   "relay unreachable ... certificate verify failed" where an antivirus or an office network re-signs sites.
   kcoder now trusts the system's own certificates together with its bundled list, and says what to do in plain

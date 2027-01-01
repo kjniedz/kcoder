@@ -14,6 +14,7 @@ Credentials live in ~/.config/kcoder/credentials.json (chmod 600):
 from __future__ import annotations
 
 import json
+import time
 import os
 import shutil
 import subprocess
@@ -231,10 +232,34 @@ def resolve_backend(provider_id: str):
 
     # 2. saved credentials
     if saved.get("auth") == "profile":
+        if provider_id == "anthropic" and ant_profile_stale():
+            return None
         return provider, make_backend(provider, None)
     if saved.get("api_key") and (provider.base_url or provider.kind == "anthropic"):
         return provider, make_backend(provider, saved["api_key"], saved.get("base_url"))
     return None
+
+
+def ant_profile_path() -> str:
+    base = os.environ.get("ANTHROPIC_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".config", "anthropic")
+    return os.path.join(base, "credentials", (os.environ.get("ANTHROPIC_PROFILE") or "default") + ".json")
+
+
+def ant_profile_stale() -> bool:
+    """True when the `ant auth login` sign-in on this computer is known to be dead: its file holds a token
+    that has run out and nothing to renew it with. The Anthropic API then refuses every turn, so the
+    provider must not be offered as ready. A file that is missing or unreadable is not judged here."""
+    try:
+        with open(ant_profile_path(), "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(d, dict) or d.get("refresh_token"):
+        return False
+    try:
+        return float(d.get("expires_at") or 0) < time.time()
+    except (TypeError, ValueError):
+        return False
 
 
 def has_credentials(provider_id: str) -> bool:

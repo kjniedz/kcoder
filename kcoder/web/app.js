@@ -4340,7 +4340,12 @@ async function switchModel(sid, pid, model) {
   if (pid === s.provider) { await request('set', { sid, model }); toast(`model → ${model === 'default' && pid === 'claude' ? 'default (the plan\'s choice)' : model}`, 'ok'); return; }
   const prov = (state.providers || []).find((x) => x.id === pid) || {};
   if (!prov.configured) { setupDialog(pid); return; }
-  if (s.messages && !(await confirmDialog(`Switch to ${prov.label}?`, 'Message formats differ between providers, so this conversation\'s history is cleared. Files in the worktree are not touched.'))) return;
+  // leaving one provider for another always asks first, and says who pays: one tap in this list once moved a session
+  // off the Claude plan onto the pay-per-use API with no question (a Claude session counts no messages of its own)
+  const paid = prov.kind !== 'claude' && prov.kind !== 'cli';
+  const help = (paid ? `${prov.label} is paid per use through an API key, not your Claude plan. ` : prov.kind === 'claude' ? 'This runs on your Claude plan. ' : `${prov.label} runs on its own sign-in, not your Claude plan. `)
+    + (pid === 'claude' && s.claude_session ? 'This session\'s earlier Claude conversation carries on.' : 'It starts without this conversation\'s history.') + ' Files are not touched.';
+  if (!(await confirmDialog(`Switch to ${prov.label}?`, help))) return;
   await request('set', { sid, provider: pid, model });
   toast(`${prov.label} · ${model}`, 'ok');
 }
@@ -4349,8 +4354,9 @@ function modelRows(sid) {
   const rows = [];
   for (const p of state.providers || []) {
     const models = (p.auto ? ['auto'] : []).concat(p.models || []);
-    if (!p.configured) { rows.push({ pid: p.id, model: p.default_model, label: p.label, meta: 'not set up · connect', off: true }); continue; }
-    for (const m of models) rows.push({ pid: p.id, model: m, label: p.label, meta: m === 'auto' ? `auto (${(p.tiers || {}).small || ''} / ${(p.tiers || {}).large || ''})` : m === 'default' && p.id === 'claude' ? 'default · the plan\'s own choice, as in the terminal' : claudeModelNote(p.id, m) ? `${m} · ${claudeModelNote(p.id, m)}` : m, cur: p.id === s.provider && m === s.model });
+    const paid = p.kind !== 'claude' && p.kind !== 'cli';
+    if (!p.configured) { rows.push({ pid: p.id, model: p.default_model, label: p.label, paid, meta: 'not set up · connect', off: true }); continue; }
+    for (const m of models) rows.push({ pid: p.id, model: m, label: p.label, paid, meta: m === 'auto' ? `auto (${(p.tiers || {}).small || ''} / ${(p.tiers || {}).large || ''})` : m === 'default' && p.id === 'claude' ? 'default · the plan\'s own choice, as in the terminal' : claudeModelNote(p.id, m) ? `${m} · ${claudeModelNote(p.id, m)}` : m, cur: p.id === s.provider && m === s.model });
   }
   return rows;
 }
@@ -4364,7 +4370,7 @@ async function modelPicker(sid) {
   const inp = $('#mp-in', d), list = $('#mp-list', d);
   const render = () => {
     let last = null;
-    list.innerHTML = shown.map((r, i) => { const head = r.pid !== last ? `<div class="group-h">${esc(r.label)}</div>` : ''; last = r.pid; return head + `<div class="item${i === sel ? ' sel' : ''}${r.off ? ' off' : ''}" data-i="${i}"><span>${esc(r.meta)}</span>${r.cur ? '<span class="meta">current</span>' : ''}</div>`; }).join('') || '<div class="empty-row">no match · press enter to use what you typed</div>';
+    list.innerHTML = shown.map((r, i) => { const head = r.pid !== last ? `<div class="group-h">${esc(r.label)}${r.paid ? ' <span class="dim">· paid per use (API key)</span>' : ''}</div>` : ''; last = r.pid; return head + `<div class="item${i === sel ? ' sel' : ''}${r.off ? ' off' : ''}" data-i="${i}"><span>${esc(r.meta)}</span>${r.cur ? '<span class="meta">current</span>' : ''}</div>`; }).join('') || '<div class="empty-row">no match · press enter to use what you typed</div>';
     const el = $('.item.sel', list); if (el) el.scrollIntoView({ block: 'nearest' });
   };
   const filter = () => { const q = inp.value.toLowerCase().trim(); shown = q ? rows.filter((r) => fuzzy((r.label + ' ' + r.pid + ' ' + r.meta).toLowerCase(), q)) : rows; const rank = (r) => { const m = (r.model || '').toLowerCase(); return m === q ? 0 : m.startsWith(q) ? 1 : m.includes(q) ? 2 : 3; }; sel = 0; shown.forEach((r, i) => { if (rank(r) < rank(shown[sel])) sel = i; }); render(); };

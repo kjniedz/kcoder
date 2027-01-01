@@ -626,6 +626,13 @@ class Engine:
                 "error",
                 text="Authentication failed. Run `kcoder --logout` then restart kcoder to reconnect.",
             )
+        except getattr(anthropic, "WorkloadIdentityError", anthropic.AuthenticationError):
+            # the `ant auth login` sign-in on this computer is missing, expired or cannot renew itself
+            result = "error"
+            del self.messages[turn_start:]
+            self.emit("error", text="This session is set to the Anthropic API (paid per use with an API sign-in), not your Claude plan, and that "
+                                    "sign-in on this computer has expired. Nothing ran and nothing was billed. To go back to your plan, type "
+                                    "/model and pick Claude Code, then send again.")
         except (anthropic.NotFoundError, openai.NotFoundError):
             result = "error"
             del self.messages[turn_start:]

@@ -1829,6 +1829,25 @@ def main() -> int:
         check("a Mac notification is posted once, a burst arrives as one, a kcoderd under test posts none, and none comes from Script Editor",
               nv == ["off", ["posted", "same", "held", "held", "same", "posted"], [["a", "1"], ["2 things need a look", "b · c"], ["a", "1"]], False]
               and not os.path.exists(os.path.join(osa, "ran")), (nf.stdout or "")[-300:] + (nf.stderr or "")[-300:])
+        # the pay-per-use Anthropic API is not offered as ready on a sign-in that has run out and cannot renew itself
+        antd = os.path.join(tmp, "antcfg")
+        os.makedirs(os.path.join(antd, "credentials"), exist_ok=True)
+        ap = subprocess.run([sys.executable, "-c", "import json, os, time\nfrom kcoder import auth\n"
+                             "p = auth.ant_profile_path(); out = [auth.ant_profile_stale()]\n"
+                             "def put(d): open(p, 'w').write(json.dumps(d))\n"
+                             "put({'type': 'oauth_token', 'access_token': 'x', 'expires_at': time.time() - 60}); out.append(auth.ant_profile_stale())\n"
+                             "auth.save_config({'providers': {'anthropic': {'auth': 'profile'}}}); out.append(auth.has_credentials('anthropic'))\n"
+                             "put({'type': 'oauth_token', 'access_token': 'x', 'expires_at': time.time() - 60, 'refresh_token': 'r'}); out.append(auth.ant_profile_stale())\n"
+                             "put({'type': 'oauth_token', 'access_token': 'x', 'expires_at': time.time() + 3600}); out.append(auth.ant_profile_stale())\n"
+                             "print(json.dumps(out))"],
+                            cwd=ROOT, env={k: v for k, v in dict(env, ANTHROPIC_CONFIG_DIR=antd, XDG_CONFIG_HOME=os.path.join(tmp, "antkc"), APPDATA=os.path.join(tmp, "antkc")).items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE")},
+                            capture_output=True, text=True, timeout=60)
+        try:
+            av = json.loads((ap.stdout or "").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            av = []
+        check("an Anthropic API sign-in that has run out with nothing to renew it is not offered as set up",
+              av == [False, True, False, False, False], (ap.stdout or "")[-300:] + (ap.stderr or "")[-300:])
         # certificates: the system's own list and certifi's together, so a computer whose antivirus re-signs sites still connects
         tc = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "trust_check.py")], cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
         try:
