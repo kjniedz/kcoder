@@ -1269,6 +1269,16 @@ html[data-phone] .pane-actions { flex-wrap: nowrap; overflow-x: auto; }
 html[data-phone] .pane-actions button, html[data-phone] .pane-actions select { flex: 0 0 auto; white-space: nowrap; }
 html[data-phone] .wall.focus .pane.focused .pane-title .repo, html[data-phone] .wall.focus .pane.focused .pane-title .model { display: none; }
 html[data-phone] .wall.focus .pane.focused .pane-title .name { flex: 1 1 0; min-width: 0; }
+/* the open chat's title on a phone: the name and the three buttons always have the first row. What is running and what
+   waits (jobs, background agents, deploy, PR, review) sits on a row of its own below, on one line that swipes sideways;
+   before, those wrapped into a stack that pushed the name out and the close button off the edge. The instructions chip
+   stays on the computer, and with nothing else to show there is no second row */
+html[data-phone] .wall.focus .pane.focused .pane-title { flex-wrap: wrap; row-gap: 6px; }
+html[data-phone] .wall.focus .pane.focused .pane-title .spacer, html[data-phone] .wall.focus .pane.focused .pane-title .chips .chip[data-act="instructions"] { display: none; }
+html[data-phone] .wall.focus .pane.focused .pane-title .chips { order: 200; flex: 1 0 100%; min-width: 0; margin-left: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+html[data-phone] .wall.focus .pane.focused .pane-title .chips::-webkit-scrollbar { display: none; }
+html[data-phone] .wall.focus .pane.focused .pane-title .chips .chip { flex: 0 0 auto; }
+html[data-phone] .wall.focus .pane.focused .pane-title .chips:not(:has(.chip:not([data-act="instructions"]))) { display: none; }
 
 /* conditions: the three status bar items and their detail views */
 .statusbar .status-cond { display: inline-flex; align-items: center; gap: 0; }

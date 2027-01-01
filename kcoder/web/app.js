@@ -1215,7 +1215,7 @@ function renderPaneChrome(pane, s, num) {
   else if (!slot.hidden) updateComposerState(slot, s.id);
   pane.classList.toggle('compact', !focused);
   if (isPhone() && !focused) phonePreview(pane, s);
-  const ta = $('.composer textarea', slot); if (ta) ta.placeholder = focused && !isPhone() ? 'Message kcoder…  (Enter sends · Shift+Enter newline · / commands · @ files · Esc interrupts)' : 'Message ' + s.name + '…';
+  const ta = $('.composer textarea', slot); if (ta) ta.placeholder = focused && !isPhone() ? 'Message kcoder…  (Enter sends · Shift+Enter newline · / commands · @ files · Esc interrupts)' : isPhone() ? 'Message…' : 'Message ' + s.name + '…';
 }
 
 

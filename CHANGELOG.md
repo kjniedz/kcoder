@@ -17,6 +17,10 @@ is in `git log`.
 - **Typing on the phone keeps the page still.** With the keyboard up the page fits the space above it: the
   header stays, and the box you type in sits right over the keyboard instead of jumping or hiding behind it. The empty band under
   that box on an iPhone is gone.
+- **The open chat's title fits the phone.** The session's name and the full screen, actions and close buttons always
+  have the first row. Running jobs, background agents, the deploy and the PR sit on one row below that swipes sideways,
+  where they used to stack up, push the name out and cut the close button off. The message box says "Message…" so a
+  long session name no longer wraps inside it.
 - **The phone connects on computers that inspect secure connections.** Turning the phone on could fail with
   "relay unreachable ... certificate verify failed" where an antivirus or an office network re-signs sites.
   kcoder now trusts the system's own certificates together with its bundled list, and says what to do in plain
